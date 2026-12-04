@@ -15,20 +15,34 @@ const response = (data, status = 200) => ({ status, ok: status >= 200 && status 
 const ok = (data) => response({ code: 0, data });
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
 
-function setup(responses) {
+const accountsKey = "chatflows-checkin.accounts.v1";
+function createStorage() {
+  const entries = new Map();
+  return {
+    getItem: (key) => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, value),
+  };
+}
+
+function setup(responses, { storage = createStorage(), token = "Authorization: Bearer test.token.value" } = {}) {
   const elements = new Map();
   const calls = [];
-  function element(id) {
-    if (!elements.has(id)) elements.set(id, {
+  function makeElement() {
+    return {
       value: "", textContent: "", className: "", disabled: false, listeners: {}, attributes: {},
       addEventListener(name, callback) { this.listeners[name] = callback; },
       setAttribute(name, value) { this.attributes[name] = value; },
+      replaceChildren(...children) { this.children = children; },
       fire(name) { this.listeners[name]?.({ preventDefault() {} }); },
-    });
+    };
+  }
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, makeElement());
     return elements.get(id);
   }
   vm.runInNewContext(source, {
-    document: { getElementById: element }, Intl, Date, AbortController, setTimeout, clearTimeout,
+    document: { getElementById: element, createElement: makeElement },
+    localStorage: storage, Intl, Date, AbortController, setTimeout, clearTimeout,
     fetch: async (url, options) => {
       calls.push({ url, ...options });
       assert.ok(responses.length, `Unexpected request to ${url}`);
@@ -36,9 +50,18 @@ function setup(responses) {
       return typeof next === "function" ? next() : next;
     },
   });
-  element("token").value = "Authorization: Bearer test.token.value";
-  element("token").fire("input");
-  return { element, calls, query: () => element("tokenForm").fire("submit"), checkin: () => element("checkinButton").fire("click") };
+  if (token !== null) {
+    element("token").value = token;
+    element("token").fire("input");
+  }
+  return {
+    element, calls, storage,
+    query: () => element("tokenForm").fire("submit"),
+    checkin: () => element("checkinButton").fire("click"),
+    save: () => element("saveAccountButton").fire("click"),
+    select: (id) => { element("accountSelect").value = id; element("accountSelect").fire("change"); },
+    saved: () => JSON.parse(storage.getItem(accountsKey))?.accounts,
+  };
 }
 
 test("query displays upstream values and normalizes the Authorization header", async () => {
@@ -159,4 +182,163 @@ test("unavailable does not mean already claimed", async () => {
   assert.equal(app.element("statusBadge").textContent, "不可签到");
   assert.doesNotMatch(app.element("message").textContent, /已签到/);
   assert.equal(app.element("checkinButton").disabled, true);
+});
+
+test("saving verifies the account and restores it in a fresh page", async () => {
+  const app = setup([ok(available)]);
+  app.element("accountName").value = "日常账号";
+  app.save();
+  await settle();
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.calls[0].method, "GET");
+  assert.deepEqual(app.saved(), [{ id: "123", name: "日常账号", email: "demo@example.test", token: "test.token.value" }]);
+  const reopened = setup([], { storage: app.storage, token: null });
+  assert.equal(reopened.element("accountSelect").children.length, 2);
+  assert.equal(reopened.element("token").value, "");
+  reopened.select("123");
+  assert.equal(reopened.element("token").value, "test.token.value");
+  assert.equal(reopened.element("accountName").value, "日常账号");
+  assert.equal(reopened.element("checkinButton").disabled, true);
+});
+
+test("multiple accounts use their own token for querying and checkin", async () => {
+  const second = { ...available, user_id: 456, email: "second@example.test" };
+  const app = setup([ok(available), ok(second), ok(second), ok({ amount: 50 }), ok({ ...second, checked_in: true, can_checkin: false })]);
+  app.save();
+  await settle();
+  app.select("");
+  app.element("token").value = "second.token.value";
+  app.save();
+  await settle();
+  assert.equal(app.saved().length, 2);
+  app.select("123");
+  assert.equal(app.element("token").value, "test.token.value");
+  assert.equal(app.element("account").textContent, "—");
+  app.checkin();
+  assert.equal(app.calls.length, 2, "Switching clears old eligibility");
+  app.select("456");
+  app.query();
+  await settle();
+  app.checkin();
+  await settle();
+  assert.equal(app.calls[3].method, "POST");
+  for (const call of app.calls.slice(1)) assert.equal(call.headers.Authorization, "Bearer second.token.value");
+  assert.equal(app.element("statusBadge").textContent, "已签到");
+});
+
+test("saving a refreshed token updates the same account instead of duplicating it", async () => {
+  const app = setup([ok(available), ok(available)]);
+  app.save();
+  await settle();
+  app.element("token").value = "refreshed.token.value";
+  app.element("token").fire("input");
+  app.element("accountName").value = "更新后的备注";
+  app.save();
+  await settle();
+  assert.equal(app.saved().length, 1);
+  assert.equal(app.saved()[0].token, "refreshed.token.value");
+  assert.equal(app.saved()[0].name, "更新后的备注");
+});
+
+test("a different account token does not overwrite the selected account", async () => {
+  const app = setup([ok(available), ok({ ...available, user_id: 456 })]);
+  app.save();
+  await settle();
+  app.element("token").value = "different.token.value";
+  app.element("token").fire("input");
+  app.save();
+  await settle();
+  assert.deepEqual(app.saved().map(({ id, token }) => ({ id, token })), [
+    { id: "123", token: "test.token.value" }, { id: "456", token: "different.token.value" },
+  ]);
+  assert.equal(app.element("accountSelect").value, "456");
+});
+
+test("failed verification leaves saved credentials intact", async () => {
+  const app = setup([ok(available), response({ code: 401 }, 401)]);
+  app.save();
+  await settle();
+  app.element("token").value = "expired.token.value";
+  app.save();
+  await settle();
+  assert.equal(app.saved()[0].token, "test.token.value");
+  assert.match(app.element("message").textContent, /账号未保存/);
+  assert.equal(app.element("checkinButton").disabled, true);
+});
+
+test("querying alone never persists credentials", async () => {
+  const app = setup([ok(available)]);
+  app.query();
+  await settle();
+  assert.equal(app.storage.getItem(accountsKey), null);
+});
+
+test("deleting one account retains the other account and clears the active credentials", async () => {
+  const app = setup([ok(available), ok({ ...available, user_id: 456 })]);
+  app.save();
+  await settle();
+  app.select("");
+  app.element("token").value = "second.token.value";
+  app.save();
+  await settle();
+  app.select("123");
+  app.element("deleteAccountButton").fire("click");
+  assert.deepEqual(app.saved().map(account => account.id), ["456"]);
+  assert.equal(app.element("token").value, "");
+  assert.equal(app.element("accountName").value, "");
+  assert.equal(app.element("deleteAccountButton").disabled, true);
+  assert.equal(app.element("checkinButton").disabled, true);
+});
+
+test("storage write failure does not claim that an account was saved", async () => {
+  const storage = createStorage();
+  storage.setItem = () => { throw new Error("QuotaExceededError"); };
+  const app = setup([ok(available)], { storage });
+  app.save();
+  await settle();
+  assert.equal(storage.getItem(accountsKey), null);
+  assert.equal(app.element("accountSelect").children.length, 1);
+  assert.match(app.element("message").textContent, /账号保存失败/);
+});
+
+test("corrupt saved data is preserved and manual queries remain usable", async () => {
+  const storage = createStorage();
+  storage.setItem(accountsKey, "not JSON");
+  const app = setup([ok(available), ok(available)], { storage, token: null });
+  assert.match(app.element("message").textContent, /数据格式不正确/);
+  app.element("token").value = "test.token.value";
+  app.query();
+  await settle();
+  assert.equal(app.element("checkinButton").disabled, false);
+  app.save();
+  await settle();
+  assert.equal(storage.getItem(accountsKey), "not JSON");
+  assert.equal(app.element("message").className, "message error");
+});
+
+test("account controls stay disabled while a request is pending", async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const app = setup([() => pending]);
+  app.save();
+  for (const id of ["accountSelect", "accountName", "saveAccountButton", "deleteAccountButton", "queryButton", "token"]) {
+    assert.equal(app.element(id).disabled, true, id);
+  }
+  app.save();
+  assert.equal(app.calls.length, 1);
+  finish(ok(available));
+  await settle();
+  assert.equal(app.element("accountSelect").disabled, false);
+  assert.equal(app.saved().length, 1);
+});
+
+test("saving from another page preserves accounts added since this page opened", async () => {
+  const storage = createStorage();
+  const first = setup([ok(available)], { storage });
+  const second = setup([ok({ ...available, user_id: 456 })], { storage, token: "second.token.value" });
+  first.save();
+  await settle();
+  second.save();
+  await settle();
+  assert.deepEqual(second.saved().map(account => account.id), ["123", "456"]);
 });

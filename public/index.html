@@ -21,13 +21,27 @@
         <span class="eyebrow">连接账户</span>
         <h2 id="credentialsTitle">输入访问 Token</h2>
         <p class="description">使用官网登录后请求头中的 Authorization 值。</p>
+        <div class="saved-accounts">
+          <label for="accountSelect">已保存账号</label>
+          <select id="accountSelect" aria-describedby="savedHelp">
+            <option value="">新增账号</option>
+          </select>
+          <p class="hint" id="savedHelp">选择已保存账号，或选择「新增账号」添加。</p>
+        </div>
         <form id="tokenForm" autocomplete="off">
+          <label for="accountName">账号备注（选填）</label>
+          <input id="accountName" name="accountName" type="text" maxlength="60"
+                 placeholder="例如：日常账号" autocomplete="off">
           <label for="token">访问 Token</label>
           <input id="token" name="token" type="password" required maxlength="8300"
                  placeholder="粘贴 Token 或 Bearer …" autocomplete="off"
                  autocapitalize="off" spellcheck="false" aria-describedby="tokenHelp">
-          <p class="hint" id="tokenHelp">Token 仅在当前页面使用，刷新页面后重新填写。</p>
+          <p class="hint" id="tokenHelp">点击「保存账号」后，Token 将保存在当前浏览器。未保存的 Token 仅在当前页面使用。</p>
           <button type="submit" class="button secondary" id="queryButton">查询状态</button>
+          <div class="account-actions">
+            <button type="button" class="button secondary" id="saveAccountButton">保存账号</button>
+            <button type="button" class="button remove" id="deleteAccountButton" disabled>删除保存</button>
+          </div>
         </form>
         <div class="connection-note"><span class="small-dot" aria-hidden="true"></span>连接 ai.chatflowsai.com</div>
       </section>

@@ -8,7 +8,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 280px; }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 .page { width: min(100% - 48px, 940px); margin: 76px auto 40px; }
 .page-header { display: flex; align-items: center; gap: 16px; margin-bottom: 32px; }
 .brand-mark { display: grid; place-items: center; flex-shrink: 0; width: 48px; height: 48px; border-radius: 15px; background: var(--accent); color: white; font-size: 27px; font-weight: 700; }
@@ -23,9 +23,9 @@ h2 { font-size: 19px; font-weight: 650; }
 .description { margin-top: 12px; color: var(--muted); font-size: 14px; line-height: 1.7; }
 form { margin-top: 28px; }
 label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 10px; }
-input { width: 100%; min-width: 0; padding: 13px 14px; border: 1px solid #d7deea; border-radius: 9px; background: #fbfcfe; color: #1e293b; font-size: 14px; }
+input, select { width: 100%; min-width: 0; padding: 13px 14px; border: 1px solid #d7deea; border-radius: 9px; background: #fbfcfe; color: #1e293b; font-size: 14px; }
 input::placeholder { color: #738196; }
-input:focus-visible, button:focus-visible { outline: 3px solid #b6c0ff; outline-offset: 3px; }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px solid #b6c0ff; outline-offset: 3px; }
 .hint { color: var(--muted); font-size: 12px; line-height: 1.7; margin: 10px 0 20px; }
 .button { width: 100%; border: 1px solid transparent; border-radius: 9px; padding: 13px 16px; font-size: 14px; font-weight: 600; cursor: pointer; transition: background .15s; }
 .primary { background: var(--accent); color: white; }
@@ -33,7 +33,14 @@ input:focus-visible, button:focus-visible { outline: 3px solid #b6c0ff; outline-
 .secondary { color: var(--accent); background: #f0f2ff; border-color: #dee3ff; }
 .secondary:hover:not(:disabled) { background: #e7ebff; }
 button:disabled { background: #edf0f5; border-color: #edf0f5; color: #6b778b; cursor: not-allowed; }
-input:disabled { opacity: .65; }
+input:disabled, select:disabled { opacity: .65; }
+.saved-accounts { margin-top: 24px; }
+.saved-accounts .hint { margin-bottom: 0; }
+#accountName { margin-bottom: 20px; }
+.account-actions { display: flex; gap: 10px; margin-top: 10px; }
+.account-actions .button { padding-inline: 8px; }
+.remove { color: #ad3030; background: #fff; border-color: #ead7d7; }
+.remove:hover:not(:disabled) { background: #fff2f2; }
 .connection-note { display: flex; gap: 7px; align-items: center; margin-top: 28px; padding-top: 21px; border-top: 1px solid #edf0f6; font-size: 12px; color: var(--muted); }
 .small-dot { width: 6px; height: 6px; border-radius: 50%; background: #94a3b8; }
 .status-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

@@ -3,9 +3,14 @@
 const ui = Object.fromEntries([
   "tokenForm", "token", "queryButton", "checkinButton", "statusCard", "statusBadge",
   "reward", "account", "balance", "period", "checkedAt", "nextReset", "timezoneNote", "message",
+  "accountSelect", "accountName", "saveAccountButton", "deleteAccountButton",
 ].map((id) => [id, document.getElementById(id)]));
+const ACCOUNTS_KEY = "chatflows-checkin.accounts.v1";
+const TOKEN_PATTERN = /^[A-Za-z0-9._~-]{1,8192}$/;
+let savedAccounts = [];
 let currentStatus = null;
 let busy = false;
+let activeAction = "";
 
 function tokenValue() {
   return ui.token.value.trim().replace(/^(?:Authorization:\s*)?Bearer\s+/i, "").trim();
@@ -16,16 +21,75 @@ function notify(text, kind = "") {
   ui.message.className = `message ${kind}`.trim();
 }
 
-function syncControls(action = "") {
+function syncControls() {
   ui.token.disabled = busy;
+  ui.accountSelect.disabled = busy;
+  ui.accountName.disabled = busy;
+  ui.saveAccountButton.disabled = busy;
+  ui.deleteAccountButton.disabled = busy || !ui.accountSelect.value;
   ui.queryButton.disabled = busy;
   ui.checkinButton.disabled = busy || !currentStatus?.can_checkin || currentStatus?.checked_in === true;
   ui.statusCard.setAttribute("aria-busy", String(busy));
-  ui.queryButton.textContent = action === "query" ? "查询中…" : "查询状态";
-  ui.checkinButton.textContent = action === "checkin" ? "签到中…"
+  ui.saveAccountButton.textContent = activeAction === "save" ? "验证并保存中…" : "保存账号";
+  ui.queryButton.textContent = activeAction === "query" ? "查询中…" : "查询状态";
+  ui.checkinButton.textContent = activeAction === "checkin" ? "签到中…"
     : !currentStatus ? "请先查询状态"
     : currentStatus.checked_in ? "本轮已签到"
     : currentStatus.can_checkin ? "立即签到" : "当前不可签到";
+}
+
+function readAccounts() {
+  let raw;
+  try {
+    raw = localStorage.getItem(ACCOUNTS_KEY);
+  } catch {
+    throw new Error("浏览器未开放本地存储，账号保存不可用；仍可粘贴 Token 查询和签到。");
+  }
+  if (raw === null) return [];
+  try {
+    const saved = JSON.parse(raw);
+    if (saved?.version !== 1 || !Array.isArray(saved.accounts)) throw new Error();
+    const ids = new Set();
+    for (const account of saved.accounts) {
+      if (!account || typeof account.id !== "string" || !/^[1-9]\d{0,19}$/.test(account.id)
+          || ids.has(account.id) || typeof account.name !== "string" || account.name.length > 60
+          || typeof account.email !== "string" || account.email.length > 254
+          || typeof account.token !== "string" || !TOKEN_PATTERN.test(account.token)) throw new Error();
+      ids.add(account.id);
+    }
+    return saved.accounts;
+  } catch {
+    throw new Error("已保存账号的数据格式不正确。请在浏览器站点设置中清除此页面的数据后重新保存；仍可粘贴 Token 查询和签到。");
+  }
+}
+
+function writeAccounts(accounts) {
+  try {
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify({ version: 1, accounts }));
+  } catch {
+    throw new Error("账号保存失败，请检查浏览器本地存储权限或可用空间。");
+  }
+  savedAccounts = accounts;
+}
+
+function renderAccounts(selectedId = "") {
+  const options = [{ id: "", name: "新增账号" }, ...savedAccounts].map((account) => {
+    const option = document.createElement("option");
+    option.value = account.id;
+    option.textContent = account.id ? `${account.name || account.email || "账号"} · ID ${account.id}` : account.name;
+    return option;
+  });
+  ui.accountSelect.replaceChildren(...options);
+  ui.accountSelect.value = savedAccounts.some((account) => account.id === selectedId) ? selectedId : "";
+  syncControls();
+}
+
+function selectAccount() {
+  const account = savedAccounts.find((item) => item.id === ui.accountSelect.value);
+  ui.accountName.value = account?.name || "";
+  ui.token.value = account?.token || "";
+  renderStatus(null);
+  notify(account ? "已切换账号，请点击「查询状态」。" : "填写新账号的 Token 后，可查询状态或保存账号。");
 }
 
 function number(value) {
@@ -72,7 +136,7 @@ class ApiError extends Error {
 
 async function api(path, method = "GET") {
   const token = tokenValue();
-  if (!token || !/^[A-Za-z0-9._~-]{1,8192}$/.test(token)) {
+  if (!token || !TOKEN_PATTERN.test(token)) {
     throw new ApiError("请填写 Token 或完整的 Authorization: Bearer … 值。", 401);
   }
   const controller = new AbortController();
@@ -121,11 +185,13 @@ async function loadStatus() {
 async function run(action, work) {
   if (busy) return;
   busy = true;
-  syncControls(action);
+  activeAction = action;
+  syncControls();
   try {
     await work();
   } finally {
     busy = false;
+    activeAction = "";
     syncControls();
   }
 }
@@ -133,6 +199,54 @@ async function run(action, work) {
 ui.token.addEventListener("input", () => {
   renderStatus(null);
   notify("Token 已更新，请查询状态。");
+});
+
+ui.accountSelect.addEventListener("change", () => {
+  if (!busy) selectAccount();
+});
+
+ui.saveAccountButton.addEventListener("click", () => {
+  void run("save", async () => {
+    notify("正在验证账号并保存…");
+    try {
+      await loadStatus();
+    } catch (error) {
+      renderStatus(null);
+      notify(`账号未保存：${error.message}`, "error");
+      return;
+    }
+    try {
+      const id = String(currentStatus.user_id ?? "");
+      if (!/^[1-9]\d{0,19}$/.test(id)) throw new Error("接口未返回有效的账号 ID，账号未保存。");
+      const accounts = readAccounts();
+      const entry = {
+        id, name: ui.accountName.value.trim().slice(0, 60),
+        email: String(currentStatus.email || "").slice(0, 254), token: tokenValue(),
+      };
+      const index = accounts.findIndex((account) => account.id === id);
+      if (index < 0) accounts.push(entry);
+      else accounts[index] = entry;
+      writeAccounts(accounts);
+      renderAccounts(id);
+      ui.accountName.value = entry.name;
+      notify(index < 0 ? "账号已保存，可在「已保存账号」中切换。" : "已更新该账号的备注和 Token。", "success");
+    } catch (error) {
+      notify(error.message, "error");
+    }
+  });
+});
+
+ui.deleteAccountButton.addEventListener("click", () => {
+  if (busy || !ui.accountSelect.value) return;
+  try {
+    const accounts = readAccounts().filter((account) => account.id !== ui.accountSelect.value);
+    writeAccounts(accounts);
+    renderAccounts();
+    selectAccount();
+    notify("已删除此账号的本地保存记录。", "success");
+  } catch (error) {
+    notify(error.message, "error");
+  }
 });
 
 ui.tokenForm.addEventListener("submit", (event) => {
@@ -179,3 +293,11 @@ ui.checkinButton.addEventListener("click", () => {
     }
   });
 });
+
+try {
+  savedAccounts = readAccounts();
+  renderAccounts();
+  if (savedAccounts.length) notify(`已加载 ${savedAccounts.length} 个保存账号，请选择账号并查询状态。`);
+} catch (error) {
+  notify(error.message, "warning");
+}
