@@ -10,7 +10,7 @@ The gap is provider-aware multi-account operations and portable account storage.
 | p3 | public/app.js, public/index.html, public/styles.css | Provider UI, branding, accounts, import/export UI, batch |
 | p4 | public/accounts.js, tests/test_accounts.cjs | Schema, migration, validation, identity, duplicate resolution |
 | p5 | tests/test_frontend.cjs, tests/test_server.py | Regression coverage and independent review |
-| coordinator | Task/spec/research records, README/docs, .github/workflows/ci.yml | Contracts, packaging/check registration, Git/PR/CI |
+| coordinator | chatflows.py, tests/test_chatflows.py, task/spec/research records, README/docs, .github/workflows/ci.yml | Chatflows refresh transport, contracts, packaging/check registration, Git/PR/CI |
 
 Workers edit only owned files and report completed coherent chunks. Coordinator serializes staging/commits/pushes, excluding unfinished chunks. Workers never switch branches or commit independently in the shared checkout.
 
@@ -31,6 +31,8 @@ Public production JavaScript inspected on 2026-12-05 establishes POST https://ai
 
 Frontend provides an optional Refresh Token input and explicit renewal action. A status GET rejected with 401 can refresh once then repeat the GET; never automatically repeat a check-in POST. Rotation updates the matching in-memory account and persisted record only after rereading storage and confirming its original credentials/identity still match; refresh must never recreate a deleted record or overwrite another tab's newer credentials. Verify the renewed token's status identity before persisting it. Show the real requirement: refresh_token from the upstream login session is required; access Token alone is insufficient.
 
+Coordinator implements chatflows.request_refresh(refresh_token), returning (http_status, payload), or raising chatflows.RefreshError with status and a safe message. Backend worker imports this helper and wires POST /api/chatflows/refresh without reimplementing its transport. Coordinator owns tests/test_chatflows.py.
+
 Legacy GET /api/checkin/status and POST /api/checkin retain Bearer/no-body behavior and transport injection. New API uses POST /api/newapi/login, /api/newapi/status, /api/newapi/checkin with JSON {site,username,password,verification?}. Success remains {code:0,data:{...}}; failure {code,message} with optional challenge metadata. Status/checkin may establish or renew an in-memory server session. Frontend queries/saves via status and signs only after confirmed eligibility.
 
 Normalized status: user_id,email,balance,amount,can_checkin,checked_in,period_key,checked_in_at,next_reset_at,timezone. Unknown factual fields stay null and display an em dash. New API quota is consistently reported in upstream quota units, with reward_min/reward_max for ranges. Do not invent timezone/reset timestamps. Optional status message explains disabled check-in. Incomplete login challenges never produce authenticated account status. Record exact verification fields from reference source before UI integration.
@@ -44,4 +46,15 @@ Preserve both cards and all actions. Add provider selector, conditional site/use
 ## Validation and rollback
 
 Old storage remains a rollback backup; code rollback uses a revert PR, never data deletion. Hosted Python/JS tests mock transport/DOM/storage; no live credentials. Package every new runtime module and static asset. Coordinator owns hosted workflow registration.
+
+
+## Final New API challenge contract
+
+The supported browser crypto path avoids a password-length regression and custom cryptography. When encryption is enabled and no encrypted payload has been supplied, backend returns HTTP/code 428 with challenge {type:"password_encryption",kid,public_key}. Frontend automatically uses Web Crypto: fresh AES-256-GCM key, 12-byte nonce, AAD UTF-8 "password-v2:<kid>", RSA-OAEP SHA256 to wrap AES key with label "password-v2"; encoded result v2.<base64WrappedKey>.<base64Nonce>.<base64CiphertextAndTag>. Retry the local login/status request once with verification {password_encrypted,encryption_key_id}; never send plaintext upstream when encryption is required. Backend retains the session afterward. If the encryption capability endpoint is genuinely missing (404/405), conventional password login remains supported; network/invalid responses must not silently downgrade encryption.
+
+For user verification, return code 428 and challenge {type:"two_factor",methods:[{method,available,reason?}],expires_at}; retain flow_token in the isolated server session. Frontend submits verification {code} using the same account, and backend continues POST /api/user/login/verify with retained flow_token, method:"2fa", code. Do not restart password login while a challenge remains pending. Only passkey available => challenge {type:"passkey",site}; explain original-site verification is required; no false authenticated status.
+
+For Turnstile, expose challenge {type:"turnstile",operation:"login"|"checkin",site}. Frontend has an optional user-supplied response field, sending verification {turnstile}; each response is consumed once and cleared. User must complete the original-site human challenge; no fabricated widget success or automatic challenge bypass. Login and check-in need distinct responses. Batch records human-verification-required and continues. No challenge material enters saved accounts/export.
+
+Refresh uses new_api_refresh Cookie scoped to the site, X-Auth-Session=session.sid, and upstream site Origin. Lock each isolated account session through renewal; verify refreshed SID/user identity. Conventional cookie sessions use /api/user/self and New-Api-User where needed; customized JWT deployments do not require that legacy header.
 
