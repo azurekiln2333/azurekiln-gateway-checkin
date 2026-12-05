@@ -25,6 +25,12 @@ Module API: read(storage), write(storage,accounts), key(account), normalizeSite(
 
 ## API contract
 
+### Established Chatflows renewal
+
+Public production JavaScript inspected on 2026-12-05 establishes POST https://ai.chatflowsai.com/api/v1/auth/refresh with JSON {refresh_token}. It returns code:0 and data {access_token,refresh_token,expires_in,token_type}. This is separate from the existing /api/checkin routes. Add local POST /api/chatflows/refresh with the same JSON field and a bounded stdin-only upstream request. Chatflows account entries may additionally store optional refresh_token; validate and preserve it in import/export. Legacy entries without it continue unchanged.
+
+Frontend provides an optional Refresh Token input and explicit renewal action. A status GET rejected with 401 can refresh once then repeat the GET; never automatically repeat a check-in POST. Rotation updates the matching in-memory account and persisted record only after rereading storage and confirming its original credentials/identity still match; refresh must never recreate a deleted record or overwrite another tab's newer credentials. Verify the renewed token's status identity before persisting it. Show the real requirement: refresh_token from the upstream login session is required; access Token alone is insufficient.
+
 Legacy GET /api/checkin/status and POST /api/checkin retain Bearer/no-body behavior and transport injection. New API uses POST /api/newapi/login, /api/newapi/status, /api/newapi/checkin with JSON {site,username,password,verification?}. Success remains {code:0,data:{...}}; failure {code,message} with optional challenge metadata. Status/checkin may establish or renew an in-memory server session. Frontend queries/saves via status and signs only after confirmed eligibility.
 
 Normalized status: user_id,email,balance,amount,can_checkin,checked_in,period_key,checked_in_at,next_reset_at,timezone. Unknown factual fields stay null and display an em dash. New API quota is consistently reported in upstream quota units, with reward_min/reward_max for ranges. Do not invent timezone/reset timestamps. Optional status message explains disabled check-in. Incomplete login challenges never produce authenticated account status. Record exact verification fields from reference source before UI integration.
