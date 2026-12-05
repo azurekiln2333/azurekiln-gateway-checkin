@@ -25,7 +25,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 - Canonical checkout: `E:/MyNewProjects/WebProjects/azurekiln-gateway-checkin`. GitHub is the sole remote.
 - Read `C:/Users/lichengyu/.codex/AGENTS.md` when present. These portable rules also apply on other machines.
 - Run all builds, tests, analyzers, dependency installation and packaging only on GitHub-hosted Actions. Local work is limited to source editing, Git, text/metadata/hash inspection and Herdr coordination. Do not download build artifacts locally.
-- Preserve all existing features. Change only the user's requested scope. Feature implementation follows the migration handoff in `.trellis/tasks/12-05-gateway-migration/`.
+- Preserve all existing features. Change only the user's requested scope. Feature implementation follows the migration handoff in `.trellis/tasks/archive/2026-12/12-05-gateway-migration/`.
 - Commit each completed change with an English Conventional Commit of at most 72 characters. Do not add AI authorship or attribution trailers. Check status and stage only the assigned files; push after committing.
 - Code and workflow changes require a branch and PR. Merge only after every PR CI job succeeds. Documentation and Trellis records may go directly to main. Inspect CI using gh; fix failures before reporting completion.
 - Keep only main after integration; delete merged local and remote branches. Archive obsolete branch tips using `archive/<branch>` tags before deleting. Finish with clean checkouts, no open PRs, and successful workflows for the latest main commit.

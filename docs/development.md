@@ -12,4 +12,4 @@ This repository follows qflistudio-next: no production certificates, signing pas
 
 ## Migration
 
-The canonical checkout is `E:/MyNewProjects/WebProjects/azurekiln-gateway-checkin`. The migration task under `.trellis/tasks/12-05-gateway-migration/` records preservation, CI evidence and the authorized feature handoff. Trellis 0.6.17, developer identity and Claude/Codex/Pi integrations are versioned; runtime state, caches and secrets are ignored.
+The canonical checkout is `E:/MyNewProjects/WebProjects/azurekiln-gateway-checkin`. The migration task under `.trellis/tasks/archive/2026-12/12-05-gateway-migration/` records preservation, CI evidence and the authorized feature handoff. Trellis 0.6.17, developer identity and Claude/Codex/Pi integrations are versioned; runtime state, caches and secrets are ignored.

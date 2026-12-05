@@ -19,6 +19,7 @@ Repository `azurekiln2333/azurekiln-gateway-checkin` is PUBLIC. Both fetch and p
 | cac18b8 | 47505933292 | Branch push | success |
 | cac18b8 | 47505935066 | Pull request | success |
 | 649a0fe | 47506059524 | Main push | success |
+| ba16e14 | 47506472044 | Main push | success |
 
 Cloud guard, Ubuntu verification, Windows verification and source package jobs succeeded. Version-tag release publication is conditional and was skipped for these non-tag events. Formal certificate signing is not applicable to this source-only web application; the recorded policy delegates future native signing to private qflistudio-release.
 
@@ -35,3 +36,11 @@ After this record and handoff closeout are committed, the coordinator must pull 
 Old workspace w96: one Codex, four Sol/max Pi workers and DeepSeek watchdog w96:p6. New existing workspace w98: Codex w98:p1 visibly reports gpt-6-astra ultra; four Pi workers configured Sol/max; DeepSeek watchdog w98:p6 added. The four initial Sol workers encountered upstream service failures; recovery was assigned to the watchdog. An independent source/CI review completed successfully while recovery continued.
 
 The complete authorized feature list and protocol findings are in handoff.md. Old-directory source is preserved in GitHub and the new clone. Close old Herdr sessions before removing the old directory; the coordinator does not delete source directories.
+
+## Handoff acknowledgement and final preservation audit
+
+New coordinator w98:p1 acknowledged the complete instructions through Herdr and confirmed clean main at `ba16e149ab5a42139e3027a1bd4527c1d5ced77c`, tree `df7c9e3c7d3f2ebde10f90908427276938689c82`. GitHub's commit API and the old checkout matched both values. The new DeepSeek watchdog w98:p6 acknowledged monitoring all five new agents and the error/100-turn recovery rules. The four worker terminal footers show `newapi / gpt-6.1-sol / max`; the Codex footer shows `gpt-6-astra ultra`.
+
+All 194 tracked files were present in both clones. Text comparison found zero content differences after line-ending normalization; six files differed only in LF/CRLF checkout representation. Re-materializing those clean old-checkout files from the Git index aligned their checkout representation without changing tracked content. There are no untracked source files, auxiliary worktrees or unfinished migration branches. Old/new primary checkouts are independent clones, so removal of the old clone does not affect the new Git repository.
+
+Migration is complete. The new coordinator is authorized to begin the separately scoped feature implementation after the final GO message. Final closeout commit/run IDs and the last byte-hash comparison are supplied in the coordinator's handoff message; no application feature is claimed complete by this migration task.
