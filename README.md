@@ -50,10 +50,6 @@ python -B server.py
 
 ## 验证
 
-```powershell
-python -B -m unittest discover -s tests -v
-node --check public/app.js
-node --test tests/test_frontend.cjs
-```
+验证、构建和打包仅在 GitHub Actions 执行。本机只做源码编辑、Git 操作和文本检查。云端流程、签名政策和产物说明见 [开发说明](docs/development.md)。
 
 自动化测试通过模拟上游响应验证查询、签到、重复签到、失效 Token、超时和本地访问限制，不向真实账号提交签到。Node 仅用于 JavaScript 语法检查和前端测试，运行工具不需要 Node。
