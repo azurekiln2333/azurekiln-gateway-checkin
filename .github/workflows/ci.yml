@@ -56,9 +56,15 @@ jobs:
       - name: Test backend
         run: python -B -m unittest discover -s tests -v
       - name: Check frontend syntax
-        run: node --check public/app.js
+        shell: bash
+        run: |
+          set -euo pipefail
+          for source in public/*.js; do
+            node --check "$source"
+          done
       - name: Test frontend
-        run: node --test tests/test_frontend.cjs
+        shell: bash
+        run: node --test tests/*.cjs
 
   package:
     name: Package verified source
@@ -75,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/gateway-package"
-          git archive --format=zip --output="$RUNNER_TEMP/gateway-package/gateway-checkin-source.zip" HEAD server.py start.cmd public README.md docs
+          git archive --format=zip --output="$RUNNER_TEMP/gateway-package/gateway-checkin-source.zip" HEAD ':(top,glob)*.py' start.cmd public README.md docs
           printf 'revision=%s\nrun_id=%s\nsigning=source-only; no native certificate\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$RUNNER_TEMP/gateway-package/BUILD_INFO.txt"
           cd "$RUNNER_TEMP/gateway-package"
           sha256sum gateway-checkin-source.zip BUILD_INFO.txt > SHA256SUMS.txt
