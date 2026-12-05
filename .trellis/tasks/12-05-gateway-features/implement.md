@@ -2,13 +2,14 @@
 
 - [x] Receive GO, confirm worker configuration, preserve old checkout freeze.
 - [x] Read handoff, rules, baseline source and shared guides; create task and branch.
-- [ ] Record precise upstream research and shared contracts.
-- [ ] Curate manifests and start task under explicit user authorization.
+- [x] Record precise upstream research and shared contracts.
+- [x] Curate manifests and start task under explicit user authorization.
 - [ ] p4 implement schema/migration/import/export module and hosted tests.
 - [ ] p2 implement New API sessions/refresh/challenges and preserve legacy routes.
 - [ ] p3 integrate requested UI, branding, account operations and batch.
 - [ ] p5 extend baseline regression tests and review all preserved functionality.
-- [ ] Coordinator register hosted checks/package modules and update user docs.
+- [x] Coordinator register hosted checks/package modules and draft user docs.
+- [ ] Reconcile user docs against the completed implementation.
 - [ ] Commit/push each completed coherent change after status/diff inspection.
 - [ ] Open PR, inspect cloud jobs, fix failures and complete cross-layer review.
 - [ ] Merge green PR; verify latest main workflows and remove merged branches.
