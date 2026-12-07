@@ -460,6 +460,7 @@ export class Engine {
       session: {
         state,
         expiresAt,
+        issuedAt: account.session?.issuedAt || null,
         autoRenew,
         lastRefreshAt: account.session?.lastRefreshAt || null,
         lastLoginAt: account.session?.lastLoginAt || null,
