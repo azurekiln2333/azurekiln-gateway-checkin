@@ -30,16 +30,17 @@ test("删除账号后回到站点下的空账号状态", async ({ page }) => {
 test("编辑和删除站点更新站点导航", async ({ page }) => {
   await addSite(page, "sub2api", { name: "原始 Sub2API 站点" });
   const nav = page.getByRole("navigation", { name: "站点", exact: true });
-  const siteButton = nav.getByRole("button", { name: "原始 Sub2API 站点", exact: true });
+  const siteButton = nav.locator("button.nav-item").filter({ hasText: "原始 Sub2API 站点" }).first();
   await siteButton.hover();
   await siteButton.getByTitle("编辑站点", { exact: true }).click();
   const edit = page.getByRole("dialog", { name: "编辑站点", exact: true });
   await edit.getByLabel("显示名称").fill("重命名 Sub2API 站点");
   await edit.getByRole("button", { name: "保存", exact: true }).click();
   await expect(edit).toBeHidden();
-  await expect(nav.getByRole("button", { name: "重命名 Sub2API 站点", exact: true })).toBeVisible();
-  await nav.getByRole("button", { name: "重命名 Sub2API 站点", exact: true }).hover();
-  await nav.getByRole("button", { name: "重命名 Sub2API 站点", exact: true }).getByTitle("编辑站点", { exact: true }).click();
+  const renamedSiteButton = nav.locator("button.nav-item").filter({ hasText: "重命名 Sub2API 站点" }).first();
+  await expect(renamedSiteButton).toBeVisible();
+  await renamedSiteButton.hover();
+  await renamedSiteButton.getByTitle("编辑站点", { exact: true }).click();
   const remove = page.getByRole("dialog", { name: "编辑站点", exact: true });
   page.once("dialog", (confirmation) => confirmation.accept());
   await remove.getByRole("button", { name: "删除站点", exact: true }).click();
@@ -67,7 +68,7 @@ test("搜索和筛选只显示符合条件的账号", async ({ page }) => {
   await dialog.getByLabel("邮箱").fill("bob@example.test");
   await dialog.locator("#acc-pass").fill("e2e-only-password");
   await dialog.getByLabel(/2FA 密钥/).fill("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
-  await dialog.getByLabel("每天自动签到").uncheck();
+  await dialog.locator("label.switch").click();
   await dialog.getByLabel(/备注/).fill("其他账号");
   await dialog.getByRole("button", { name: "保存并验证", exact: true }).click();
   await expect(dialog).toBeHidden();
