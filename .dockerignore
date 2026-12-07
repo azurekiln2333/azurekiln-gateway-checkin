@@ -1,0 +1,15 @@
+node_modules
+web/dist
+data
+.git
+.github
+.trellis
+.claude
+.codex
+.agents
+.pi
+docs
+test
+*.md
+*.cmd
+docker-compose.yml

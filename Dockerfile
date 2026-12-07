@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+
+# ---- build the Vue front end ----
+FROM node:24.22.3-alpine3.23 AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY vite.config.js ./
+COPY web ./web
+RUN npm run build
+
+# ---- runtime: zero npm dependencies ----
+FROM node:24.22.3-alpine3.23
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=8765 \
+    DATA_DIR=/data
+WORKDIR /app
+COPY package.json ./
+COPY server ./server
+COPY --from=build /app/web/dist ./web/dist
+RUN mkdir -p /data && chown node:node /data
+USER node
+VOLUME ["/data"]
+EXPOSE 8765
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8765)+'/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+CMD ["node", "server/index.js"]

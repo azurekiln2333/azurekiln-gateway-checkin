@@ -1,0 +1,18 @@
+services:
+  gateway-checkin:
+    build: .
+    image: gateway-checkin:local
+    container_name: gateway-checkin
+    restart: unless-stopped
+    ports:
+      # Only reachable from this machine. To expose it further, set ADMIN_PASSWORD first.
+      - "127.0.0.1:8765:8765"
+    environment:
+      TZ_DEFAULT: Asia/Shanghai
+      # ADMIN_PASSWORD: change-me
+      # ALLOWED_HOSTS: checkin.example.com
+    volumes:
+      - gateway-data:/data
+
+volumes:
+  gateway-data:

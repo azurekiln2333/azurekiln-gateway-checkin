@@ -1,0 +1,265 @@
+<script setup>
+import { computed, reactive, ref, watch } from "vue";
+import BaseModal from "./BaseModal.vue";
+import Icon from "./Icon.vue";
+import { post, put } from "../api.js";
+import { state, replaceAccount, toast } from "../state.js";
+import { GATEWAY_LABEL, hostOf } from "../format.js";
+
+const props = defineProps({
+  account: { type: Object, default: null },
+  presetSiteId: { type: String, default: "" },
+});
+const emit = defineEmits(["close", "add-site", "need-code"]);
+
+// After a first save the dialog keeps editing that account, so a retry never creates a duplicate.
+const current = ref(props.account);
+const editing = computed(() => Boolean(current.value));
+const form = reactive({
+  siteId: props.account?.siteId || props.presetSiteId || state.sites[0]?.id || "",
+  authMode: props.account?.authMode || "password",
+  label: props.account?.label || "",
+  username: props.account?.username || "",
+  password: "",
+  totp: "",
+  userId: props.account?.userId || "",
+  accessToken: "",
+  refreshToken: "",
+  scheduleEnabled: props.account ? Boolean(props.account.schedule?.enabled) : true,
+  time: props.account?.schedule?.time || "08:05",
+  jitter: props.account?.schedule?.jitter ?? 10,
+});
+const showPassword = ref(false);
+const saving = ref(false);
+const result = ref(null);
+
+const site = computed(() => state.sites.find((item) => item.id === form.siteId) || null);
+const gateway = computed(() => site.value?.gateway || "sub2api");
+const has = computed(() => current.value?.has || {});
+const groups = computed(() => ["sub2api", "newapi"].map((id) => ({
+  id, label: GATEWAY_LABEL[id], sites: state.sites.filter((item) => item.gateway === id),
+})).filter((group) => group.sites.length));
+
+watch(() => form.siteId, () => {
+  result.value = null;
+});
+
+const keep = (field) => (editing.value && has.value[field] ? "已保存，留空则保持不变" : "");
+
+const turnstileWarning = computed(() => form.authMode === "password" && site.value?.info?.turnstile);
+
+function payload() {
+  const body = {
+    label: form.label,
+    authMode: form.authMode,
+    schedule: { enabled: form.scheduleEnabled, time: form.time, jitter: Number(form.jitter) },
+  };
+  if (!editing.value) body.siteId = form.siteId;
+  if (form.authMode === "password") {
+    body.username = form.username.trim();
+    if (form.password) body.password = form.password;
+    if (form.totp.trim()) body.totp = form.totp.trim();
+  } else if (gateway.value === "newapi") {
+    body.userId = String(form.userId).trim();
+    if (form.accessToken.trim()) body.accessToken = form.accessToken.trim();
+  } else {
+    if (form.accessToken.trim()) body.accessToken = form.accessToken.trim();
+    if (form.refreshToken.trim()) body.refreshToken = form.refreshToken.trim();
+  }
+  return body;
+}
+
+async function save() {
+  if (saving.value) return;
+  if (!form.siteId) {
+    toast("请先选择站点", "warning");
+    return;
+  }
+  saving.value = true;
+  result.value = null;
+  try {
+    const response = editing.value
+      ? await put(`/api/accounts/${current.value.id}`, payload())
+      : await post("/api/accounts", payload());
+    replaceAccount(response.account);
+    current.value = response.account;
+    const verify = response.verify;
+    if (!verify || verify.ok) {
+      toast(verify ? `已保存 · ${verify.message}` : "已保存", "success");
+      emit("close");
+      return;
+    }
+    result.value = { ok: false, message: verify.message, account: response.account };
+    if (verify.needCode) {
+      emit("need-code", response.account);
+      emit("close");
+    }
+  } catch (error) {
+    result.value = { ok: false, message: error.message, unsaved: true };
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function removeTotp() {
+  if (!editing.value) return;
+  const response = await put(`/api/accounts/${current.value.id}`, { totp: null, verify: false });
+  replaceAccount(response.account);
+  current.value = response.account;
+  toast("已移除 2FA 密钥", "success");
+}
+</script>
+
+<template>
+  <BaseModal
+    :title="editing ? '编辑账号' : '添加账号'"
+    :subtitle="editing ? '修改凭证后会重新登录验证' : '保存后立即登录验证；凭证加密保存在本机服务端'"
+    @close="emit('close')"
+  >
+    <div v-if="!state.sites.length" class="empty">
+      <div class="empty-illustration"><Icon name="server" /></div>
+      <h3>先添加一个站点</h3>
+      <p>账号挂在站点下面。先告诉我站点地址，我会自动识别是 Sub2API 还是 New API。</p>
+      <div class="row"><button class="btn primary" type="button" @click="emit('add-site', '')">添加站点</button></div>
+    </div>
+
+    <template v-else>
+      <div class="field">
+        <label for="acc-site">站点</label>
+        <select id="acc-site" v-model="form.siteId" class="select input" :disabled="editing">
+          <optgroup v-for="group in groups" :key="group.id" :label="group.label">
+            <option v-for="item in group.sites" :key="item.id" :value="item.id">{{ item.name }} — {{ hostOf(item.baseUrl) }}</option>
+          </optgroup>
+        </select>
+        <span v-if="!editing" class="hint">没有想要的站点？<a href="#" @click.prevent="emit('add-site', '')">添加站点</a></span>
+      </div>
+
+      <div class="field">
+        <span class="label">凭证方式</span>
+        <div class="segmented full" role="tablist">
+          <button type="button" role="tab" :class="{ active: form.authMode === 'password' }" @click="form.authMode = 'password'">
+            <Icon name="key" />账号密码 <span class="muted small">推荐</span>
+          </button>
+          <button type="button" role="tab" :class="{ active: form.authMode === 'token' }" @click="form.authMode = 'token'">
+            <Icon name="shield" />令牌
+          </button>
+        </div>
+      </div>
+
+      <template v-if="form.authMode === 'password'">
+        <div class="alert info">
+          <Icon name="info" />
+          <span class="grow">
+            保存{{ gateway === "sub2api" ? "邮箱" : "用户名" }}和密码后全自动：令牌快到期时自动续期，续期失败自动重新登录，不需要再手动复制 Token。
+          </span>
+        </div>
+        <div v-if="turnstileWarning" class="alert">
+          <Icon name="alert" />
+          <span class="grow">这个站点开启了人机验证（Turnstile），密码登录可能会被拦截，建议改用「令牌」方式。</span>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="acc-user">{{ gateway === "sub2api" ? "邮箱" : "用户名" }}</label>
+            <input id="acc-user" v-model="form.username" class="input" :type="gateway === 'sub2api' ? 'email' : 'text'" autocomplete="username" :placeholder="gateway === 'sub2api' ? 'name@example.com' : '用户名或邮箱'" />
+          </div>
+          <div class="field">
+            <label for="acc-pass">密码</label>
+            <div class="input-wrap">
+              <input id="acc-pass" v-model="form.password" class="input" :type="showPassword ? 'text' : 'password'" autocomplete="current-password" :placeholder="keep('password') || '登录密码'" />
+              <button class="icon-btn" type="button" :aria-label="showPassword ? '隐藏密码' : '显示密码'" @click="showPassword = !showPassword">
+                <Icon :name="showPassword ? 'eyeOff' : 'eye'" />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <label for="acc-totp">2FA 密钥 <span class="muted small">（可选，开启了两步验证才需要）</span></label>
+          <div class="input-row">
+            <input id="acc-totp" v-model="form.totp" class="input mono" autocomplete="off" spellcheck="false" :placeholder="keep('totp') || 'Base32 密钥或 otpauth:// 链接'" />
+            <button v-if="editing && has.totp" class="btn danger" type="button" @click="removeTotp">移除</button>
+          </div>
+          <span class="hint">绑定验证器时显示的密钥。保存后可以自动生成验证码；不填的话，遇到两步验证时会提示你输入一次。</span>
+        </div>
+      </template>
+
+      <template v-else-if="gateway === 'newapi'">
+        <div class="alert info">
+          <Icon name="info" />
+          <span class="grow">在站点「个人设置 → 安全设置」生成<b>系统访问令牌</b>，用户 ID 显示在个人设置页。系统访问令牌长期有效，但不能自动续期。</span>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="acc-uid">用户 ID</label>
+            <input id="acc-uid" v-model="form.userId" class="input" inputmode="numeric" placeholder="例如 1024" />
+          </div>
+          <div class="field">
+            <label for="acc-at">系统访问令牌</label>
+            <input id="acc-at" v-model="form.accessToken" class="input mono" autocomplete="off" spellcheck="false" :placeholder="keep('accessToken') || '粘贴令牌'" />
+          </div>
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="alert info">
+          <Icon name="info" />
+          <span class="grow">在站点登录后，从浏览器开发者工具 → Application → Local Storage 复制 <code>auth_token</code> 与 <code>refresh_token</code>。有 Refresh Token 才能自动续期。</span>
+        </div>
+        <div class="field">
+          <label for="acc-at2">Access Token</label>
+          <input id="acc-at2" v-model="form.accessToken" class="input mono" autocomplete="off" spellcheck="false" :placeholder="keep('accessToken') || 'auth_token，可带 Bearer 前缀'" />
+        </div>
+        <div class="field">
+          <label for="acc-rt">Refresh Token</label>
+          <input id="acc-rt" v-model="form.refreshToken" class="input mono" autocomplete="off" spellcheck="false" :placeholder="keep('refreshToken') || 'refresh_token（推荐填写）'" />
+        </div>
+      </template>
+
+      <section class="form-section">
+        <div class="section-title">
+          <label class="switch">
+            <input v-model="form.scheduleEnabled" type="checkbox" />
+            <span class="track"></span>
+            每天自动签到
+          </label>
+        </div>
+        <div v-if="form.scheduleEnabled" class="grid-2">
+          <div class="field">
+            <label for="acc-time">签到时间</label>
+            <input id="acc-time" v-model="form.time" class="input" type="time" step="60" />
+          </div>
+          <div class="field">
+            <label for="acc-jitter">随机延后</label>
+            <select id="acc-jitter" v-model.number="form.jitter" class="select input">
+              <option :value="0">准点执行</option>
+              <option :value="5">0–5 分钟</option>
+              <option :value="10">0–10 分钟</option>
+              <option :value="30">0–30 分钟</option>
+              <option :value="60">0–60 分钟</option>
+            </select>
+          </div>
+        </div>
+        <span class="hint">按「设置」里的时区（当前 {{ state.settings.timezone }}）执行。服务停机错过的签到会在启动后补签，失败会在 5 / 15 / 45 分钟后重试。</span>
+      </section>
+
+      <div class="field">
+        <label for="acc-label">备注 <span class="muted small">（可选）</span></label>
+        <input id="acc-label" v-model="form.label" class="input" maxlength="40" placeholder="例如：主号、小号" />
+      </div>
+
+      <div v-if="result" class="alert" :class="result.unsaved ? 'danger' : ''">
+        <Icon name="alert" />
+        <span class="grow">
+          {{ result.unsaved ? `未保存：${result.message}` : `账号已保存，但验证没有通过：${result.message}` }}
+        </span>
+      </div>
+    </template>
+
+    <template v-if="state.sites.length" #footer>
+      <button v-if="result && !result.unsaved" class="btn left" type="button" @click="emit('close')">稍后处理</button>
+      <button class="btn" type="button" @click="emit('close')">取消</button>
+      <button class="btn primary" type="button" :disabled="saving" @click="save">
+        <Icon :name="saving ? 'loader' : 'check'" />{{ saving ? "登录验证中…" : editing ? "保存" : "保存并验证" }}
+      </button>
+    </template>
+  </BaseModal>
+</template>

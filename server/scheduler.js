@@ -1,0 +1,157 @@
+/**
+ * Time-zone aware daily scheduling without external libraries.
+ */
+
+const formatters = new Map();
+
+function formatter(timeZone) {
+  if (!formatters.has(timeZone)) {
+    formatters.set(timeZone, new Intl.DateTimeFormat("en-US", {
+      timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+    }));
+  }
+  return formatters.get(timeZone);
+}
+
+export function isValidTimeZone(timeZone) {
+  try {
+    formatter(String(timeZone));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function zonedParts(ms, timeZone) {
+  const parts = {};
+  for (const { type, value } of formatter(timeZone).formatToParts(new Date(ms))) {
+    if (type !== "literal") parts[type] = Number(value);
+  }
+  return parts;
+}
+
+function offsetAt(ms, timeZone) {
+  const p = zonedParts(ms, timeZone);
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+/** Convert a wall-clock time in `timeZone` to a UTC epoch (ms). */
+export function zonedToUtc({ year, month, day, hour = 0, minute = 0 }, timeZone) {
+  const guess = Date.UTC(year, month - 1, day, hour, minute);
+  let result = guess - offsetAt(guess, timeZone);
+  const second = guess - offsetAt(result, timeZone);
+  if (second !== result) result = second;
+  return result;
+}
+
+export function dayKey(ms, timeZone) {
+  const p = zonedParts(ms, timeZone);
+  return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+}
+
+export function parseClock(value) {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(value || ""));
+  return match ? { hour: Number(match[1]), minute: Number(match[2]) } : null;
+}
+
+/**
+ * Next run strictly after `now`: today's HH:MM (plus a random delay of
+ * 0..jitter minutes) if still ahead, otherwise tomorrow's.
+ */
+export function nextRunAt(clock, timeZone, now = Date.now(), jitterMinutes = 0, random = Math.random) {
+  const time = parseClock(clock);
+  if (!time) return null;
+  const jitterMs = Math.floor(random() * (Math.max(0, jitterMinutes) + 1)) * 60000;
+  const today = zonedParts(now, timeZone);
+  for (let add = 0; add < 3; add += 1) {
+    const date = new Date(Date.UTC(today.year, today.month - 1, today.day + add));
+    const at = zonedToUtc({
+      year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), ...time,
+    }, timeZone) + jitterMs;
+    if (at > now) return at;
+  }
+  return null;
+}
+
+const RETRY_DELAYS_MIN = [5, 15, 45];
+
+export class Scheduler {
+  constructor({ engine, store, config, log = console }) {
+    this.engine = engine;
+    this.store = store;
+    this.config = config;
+    this.log = log;
+    this.timers = [];
+    this.running = new Set();
+    this.lastSweep = 0;
+  }
+
+  start() {
+    for (const account of this.store.accounts) {
+      if (account.schedule?.enabled && !account.nextRunAt) this.reschedule(account, { save: false });
+    }
+    this.store.save();
+    this.timers.push(setInterval(() => void this.tick(), 20000));
+    // First tick shortly after start: catches up on runs missed while stopped.
+    this.timers.push(setTimeout(() => void this.tick(), 3000));
+    for (const timer of this.timers) timer.unref?.();
+  }
+
+  stop() {
+    for (const timer of this.timers) {
+      clearInterval(timer);
+      clearTimeout(timer);
+    }
+    this.timers = [];
+  }
+
+  reschedule(account, { save = true, after = Date.now() } = {}) {
+    if (!account.schedule?.enabled || account.enabled === false) {
+      account.nextRunAt = null;
+    } else {
+      const at = nextRunAt(account.schedule.time, this.store.settings.timezone, after, account.schedule.jitter || 0);
+      account.nextRunAt = at ? new Date(at).toISOString() : null;
+    }
+    account.retry = 0;
+    if (save) this.store.save();
+  }
+
+  rescheduleAll() {
+    for (const account of this.store.accounts) this.reschedule(account, { save: false });
+    this.store.save();
+  }
+
+  async tick() {
+    const now = Date.now();
+    const due = this.store.accounts.filter((account) => account.enabled !== false
+      && account.schedule?.enabled && account.nextRunAt && Date.parse(account.nextRunAt) <= now
+      && !this.running.has(account.id));
+    for (const account of due) {
+      this.running.add(account.id);
+      try {
+        const updated = await this.engine.checkin(account.id, "schedule");
+        const result = updated?.lastRun?.result;
+        const retry = account.retry || 0;
+        if (result === "failed" && retry < RETRY_DELAYS_MIN.length) {
+          account.nextRunAt = new Date(Date.now() + RETRY_DELAYS_MIN[retry] * 60000).toISOString();
+          account.retry = retry + 1;
+          this.store.save();
+        } else {
+          this.reschedule(account);
+        }
+      } catch (error) {
+        this.log.error(`[scheduler] ${account.id}: ${error.message}`);
+        this.reschedule(account);
+      } finally {
+        this.running.delete(account.id);
+      }
+    }
+    const sweepEvery = this.config.renewIntervalMinutes * 60000;
+    if (now - this.lastSweep >= sweepEvery) {
+      this.lastSweep = now;
+      await this.engine.sweep().catch((error) => this.log.error(`[renew] ${error.message}`));
+    }
+  }
+}
