@@ -17,7 +17,7 @@ export async function addSite(page, gateway, { detect = true, name = "" } = {}) 
   if (name) await dialog.getByLabel("显示名称").fill(name);
   await dialog.getByRole("button", { name: "添加站点", exact: true }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByText(UPSTREAMS[gateway].name, { exact: true })).toBeVisible();
+  await expect(page.getByText(name || UPSTREAMS[gateway].name, { exact: true })).toBeVisible();
 }
 
 export async function closeAccountDialog(page) {
@@ -42,7 +42,7 @@ export async function addAccount(page, gateway, {
   } else {
     await dialog.getByLabel("用户名").fill(username);
   }
-  await dialog.getByLabel("密码").fill(PASSWORD);
+  await dialog.locator("#acc-pass").fill(PASSWORD);
   if (totp) await dialog.getByLabel(/2FA 密钥/).fill(totp);
   if (!schedule) await dialog.getByLabel("每天自动签到").uncheck();
   if (schedule) await dialog.getByLabel("签到时间").fill(time);

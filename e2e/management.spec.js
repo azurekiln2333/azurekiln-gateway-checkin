@@ -65,7 +65,7 @@ test("搜索和筛选只显示符合条件的账号", async ({ page }) => {
   await page.getByRole("button", { name: "添加账号", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "添加账号", exact: true });
   await dialog.getByLabel("邮箱").fill("bob@example.test");
-  await dialog.getByLabel("密码").fill("e2e-only-password");
+  await dialog.locator("#acc-pass").fill("e2e-only-password");
   await dialog.getByLabel(/2FA 密钥/).fill("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
   await dialog.getByLabel("每天自动签到").uncheck();
   await dialog.getByLabel(/备注/).fill("其他账号");
@@ -88,7 +88,7 @@ test("全部签到显示每个账号进度和完成提示", async ({ page, reque
   await page.getByRole("button", { name: "添加账号", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "添加账号", exact: true });
   await dialog.getByLabel("邮箱").fill("bob@example.test");
-  await dialog.getByLabel("密码").fill("e2e-only-password");
+  await dialog.locator("#acc-pass").fill("e2e-only-password");
   await dialog.getByLabel(/2FA 密钥/).fill("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
   await dialog.getByLabel(/备注/).fill("批量已签到");
   await dialog.getByRole("button", { name: "保存并验证", exact: true }).click();
