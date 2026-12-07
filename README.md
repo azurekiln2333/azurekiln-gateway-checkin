@@ -1,55 +1,113 @@
-# ChatflowsAI 本地签到工具
+# 网关签到
 
-一个原生 HTML/CSS/JavaScript 前端和 Python 后端，提供多账号保存与切换、查询签到状态、手动签到、签到后刷新状态。
+一个本地运行的多账号网关签到面板：Node.js 后端负责站点通信、凭证加密、自动续期和定时任务，Vue 3 前端负责管理界面。后端只使用 Node.js 内置模块，运行时不需要 npm 依赖；前端构建使用 Vite。
 
-## 启动
+## 功能和数据层级
 
-需要 Python 3.10 或以上版本，以及 PATH 中可用的 `curl`。本项目没有 pip 或 npm 依赖。
+项目只有两个网关：
 
-Windows 双击 `start.cmd`，或在项目目录运行：
+- **Sub2API**：一个网关下可以添加多个站点；每个站点保存自己的地址和探测到的站点信息。
+- **New API**：一个网关下可以添加多个站点；每个站点独立保存会话和账号。
+
+固定层级是 **网关 → 站点 → 账号**：
+
+- 站点只属于一个网关，`site.gateway` 只能是 `sub2api` 或 `newapi`。
+- 账号通过 `siteId` 挂在一个站点下面，不能跨站点复用会话、Cookie 或令牌。
+- 左侧导航先按两个网关分组，再列出该网关下的站点；账号卡片只显示在所属站点中。
+- 每个账号可以查询状态、手动签到、重新登录、立即续期、启用或停用，并可加入每日定时签到和批量签到。
+
+站点检测支持自动识别，也可以直接选择网关。检测结果写入站点的 `info`，不会新增第三种网关；站点名称只是显示名称，不是网关类型。
+
+## 凭证方式
+
+### Sub2API
+
+- **账号密码**：填写邮箱和密码；如果站点要求两步验证，可保存 Base32 2FA 密钥以自动生成验证码，也可以在需要时输入一次性验证码。
+- **令牌**：填写 Access Token；填写 Refresh Token 后可以在 Access Token 快到期时自动续期。Refresh Token 轮换后会立即保存新的令牌。
+
+### New API
+
+- **账号密码**：填写用户名和密码。支持普通密码登录，也支持站点通过 `/api/user/login/encryption-key` 提供的加密密码登录；两步验证和 Turnstile 等无法自动完成的挑战会显示为需要处理。
+- **令牌**：填写系统访问令牌和用户 ID。令牌不会由本地服务自动刷新；失效后需要更新令牌，或改用账号密码方式。
+
+密码、2FA 密钥、Access Token、Refresh Token 和 Cookie 都只会提交到本地服务端并加密保存，接口只返回 `has` 布尔值，不返回明文秘密。
+
+## 自动续期和自动重新登录
+
+每个账号的操作在服务端按账号串行化，避免并发使用轮换中的 Refresh Token。
+
+1. 查询状态、签到等需要认证的操作开始前，服务检查当前会话是否存在以及是否接近过期。
+2. 如果适配器支持续期，先使用 Refresh Token 或 New API 刷新 Cookie 续期。
+3. 续期返回认证失败时，若账号保存了用户名和密码，则清除旧会话并重新登录；登录成功后再继续当前操作。
+4. 网络错误、限流或其他临时错误不会重复提交不确定的签到请求；服务会先重新查询状态确认结果。
+5. 后台每 `RENEW_INTERVAL_MINUTES` 分钟扫描启用的账号，在会话即将过期或账号缺少会话时执行续期。需要人工处理的账号在短时间内不会被反复请求。
+
+自动续期能力由账号实际保存的凭证决定，面板中的会话状态会显示 `autoRenew` 对应的续期或密码兜底方式。
+
+## 每个账号定时签到
+
+编辑账号时可以开启每日签到，设置 `HH:MM` 时间和 0–120 分钟的随机延后。所有账号使用“设置”中的 IANA 时区，默认是 `Asia/Shanghai`。服务启动时会为启用定时的账号计算下一次运行时间；停机错过的任务会在启动后重新安排。签到失败会按 5、15、45 分钟间隔重试，之后进入下一天的计划。
+
+## 本地运行
+
+要求 Node.js `>=22.12`。在项目根目录执行：
 
 ```powershell
-python -B server.py
+npm ci
+npm run build
+npm start
 ```
 
-浏览器打开 `http://127.0.0.1:8765`，粘贴官网请求头中的 Token，点击「查询状态」，再点击「立即签到」。支持直接粘贴 Token、`Bearer TOKEN` 或 `Authorization: Bearer TOKEN`。
+也可以直接运行 Windows 启动脚本 `start.cmd`（它启动已构建的 `server/index.js`）。浏览器打开 `http://127.0.0.1:8765`。开发前端可使用 `npm run dev:web`，Vite 会把 `/api` 代理到本地后端。
 
-端口被占用时运行 `python -B server.py --port 8766`，然后访问对应端口。终端按 Ctrl+C 停止服务。
+首次启动会创建 `DATA_DIR`、加密密钥和状态文件。若只启动后端而没有 `web/dist`，首页会提示先执行 `npm run build`。
 
-## 保存多个账号
+## Docker
 
-1. 在「已保存账号」中选择「新增账号」，填写 Token 和可选的账号备注，点击「保存账号」。工具先查询官网确认账号身份，再保存。
-2. 在下拉列表选择已保存账号，点击「查询状态」后签到。切换账号会清空上一个账号的状态。
-3. Token 到期后填写新 Token，再点击「保存账号」；同一账号 ID 会更新原记录。填写其他账号的 Token 会保存为另一个账号。
-4. 点击「删除保存」移除当前账号的本地记录。
+使用 Docker Compose 构建并后台启动：
 
-账号和 Token 保存在当前浏览器当前站点的 `localStorage` 中，刷新页面、关闭后重开浏览器或重启服务后仍可选择。请继续使用相同的浏览器、地址和端口：`localhost`、`127.0.0.1` 及不同端口各有独立存储。清除站点数据会移除已保存账号。Token 按原文保存在浏览器站点数据中。
+```powershell
+docker compose up -d --build
+```
 
-## 接口
+默认通过 `http://127.0.0.1:8765` 访问。容器以非 root 用户运行，`/data` 是可写数据卷。停止服务：
 
-| 本地接口 | 官网接口 | 用途 |
+```powershell
+docker compose down
+```
+
+如果要从其他机器访问，先设置 `ADMIN_PASSWORD`，再按部署环境设置 `ALLOWED_HOSTS`；不要把管理密码写入仓库。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `GET /api/checkin/status` | `https://ai.chatflowsai.com/api/checkin/status` | 查询签到状态 |
-| `POST /api/checkin` | `https://ai.chatflowsai.com/api/checkin` | 提交签到，无请求体 |
+| `HOST` | `127.0.0.1` | 监听地址；Docker 默认覆盖为 `0.0.0.0`。 |
+| `PORT` | `8765` | 监听端口；也支持启动参数 `--port` 或 `--port=PORT`。 |
+| `DATA_DIR` | 项目根目录下的 `data/` | `state.json` 和自动生成的 `secret.key` 所在目录。 |
+| `ADMIN_PASSWORD` | 空 | 设置后启用面板管理密码和 HttpOnly 会话 Cookie；为空时只接受回环或 `ALLOWED_HOSTS` 中的 Host。 |
+| `ALLOWED_HOSTS` | 空 | 逗号分隔的 Host 名称；未设置管理密码时用于额外允许访问的 Host。 |
+| `APP_SECRET` | 空 | Base64 编码的 32 字节 AES-256-GCM 密钥；不设置时从 `DATA_DIR/secret.key` 读取或首次启动生成。 |
+| `TZ_DEFAULT` | `Asia/Shanghai` | 新数据的默认 IANA 时区。 |
+| `RENEW_AHEAD_MINUTES` | `30` | 会话预计到期前多少分钟开始续期。 |
+| `RENEW_INTERVAL_MINUTES` | `10` | 后台自动续期扫描间隔。 |
 
-两者均使用 `Authorization: Bearer TOKEN`。账号由 Token 确定，无需填写 `user_id`，无需复制 `Host`、`Connection`、`Sec-Fetch-*` 等浏览器请求头。后端保留官网响应的 HTTP 状态和 JSON 内容。
+服务还支持 `REQUEST_TIMEOUT_MS`（默认 `20000`）控制上游请求超时。
 
-前端展示账号、余额、本轮周期、奖励、签到时间和下次重置时间；奖励、时间和可签到状态均以接口返回值为准。401 提示更新 Token；409 显示本轮已签到并刷新状态；签到请求超时后先查询状态，再决定是否重试。
+## 数据和加密
 
-未点击「保存账号」的 Token 只保留在当前页面和处理请求时的内存中，刷新后需要重新填写。已保存的 Token 在浏览器中持久保留。后端通过 curl 标准输入传递凭证，不写入命令行参数、文件或访问日志。项目没有内置账号或 Token。
+`DATA_DIR/state.json` 保存网关、站点、账号的非秘密元数据、签到状态、历史和计划。秘密字段不会以明文写入：服务使用 AES-256-GCM 加密密码、2FA 密钥、令牌和 Cookie。未提供 `APP_SECRET` 时，首次启动生成 32 字节随机密钥并以受限权限写入 `DATA_DIR/secret.key`；使用 Docker 时请持久化整个 `/data` 卷。丢失密钥会导致已保存的秘密无法解密。
 
-服务仅监听 `127.0.0.1`，固定转发到官网上述两个接口。前端与后端同源；访问网页必须通过 Python 服务。后端使用系统 curl 处理 HTTPS，保留证书校验，不跟随上游重定向，不自动重试签到请求。
+写状态文件采用临时文件加原子替换。API 和活动记录不会返回或记录秘密；上游 HTTPS 保持证书校验，拒绝跟随重定向。
 
-## 文件
+## 文件和接口
 
-- `server.py`：本地 HTTP 服务、静态文件、上游接口转发。
-- `public/index.html`、`public/styles.css`、`public/app.js`：前端。
-- `start.cmd`：Windows 启动入口。
-- `tests/test_server.py`：本地 HTTP 接口和上游失败场景测试。
-- `tests/test_frontend.cjs`：前端查询、签到、防止重复提交和错误状态测试。
+- `server/`：Node.js HTTP 服务、状态存储、加密、调度器和两个网关适配器。
+- `web/`：Vue 3 源码；Vite 构建到 `web/dist`，由 Node 服务提供首页和静态资源。
+- `test/`：Node 内置 `node:test` 测试，使用假上游响应，不向真实账号签到。
+- `docs/api.md`：与 `server/index.js`、`server/engine.js` 当前实现对应的本地 API 契约。
+- `docs/development.md`：Node/Vue 开发约定和 GitHub Actions CI 说明。
 
 ## 验证
 
-验证、构建和打包仅在 GitHub Actions 执行。本机只做源码编辑、Git 操作和文本检查。云端流程、签名政策和产物说明见 [开发说明](docs/development.md)。
-
-自动化测试通过模拟上游响应验证查询、签到、重复签到、失效 Token、超时和本地访问限制，不向真实账号提交签到。Node 仅用于 JavaScript 语法检查和前端测试，运行工具不需要 Node。
+构建、测试、分析和打包只在 GitHub-hosted Actions 执行。本机遵守仓库规则，不运行 `npm ci`、构建或测试。CI 在 Ubuntu 和 Windows 上运行 `npm test` 和 `npm run build`，并额外构建 Docker 镜像、检查容器中的 `/api/health`、首页和 `/data` 权限。
