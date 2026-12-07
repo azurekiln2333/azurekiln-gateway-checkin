@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend adapter, engine, store and API changes must follow repository backend guidance."}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Vue site/account dialog changes must follow repository frontend guidance."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "The feature crosses adapter, persistence, API and Vue boundaries."}
+{"file": ".trellis/spec/guides/cloud-delivery.md", "reason": "Validation and packaging must remain GitHub-hosted."}
