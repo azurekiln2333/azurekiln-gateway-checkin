@@ -43,10 +43,11 @@ export async function refresh() {
     if (data.sites) state.sites = data.sites;
     if (data.accounts) state.accounts = data.accounts;
     if (data.activity) state.activity = data.activity;
+    const wasRunning = lastBatchRunning || Boolean(state.batch?.running);
     state.batch = data.batch || null;
     state.loadError = "";
     const running = Boolean(state.batch?.running);
-    if (lastBatchRunning && !running) batchListener?.(state.batch);
+    if (wasRunning && !running) batchListener?.(state.batch);
     lastBatchRunning = running;
   } catch (error) {
     state.loadError = error.message;
