@@ -5,7 +5,7 @@ export async function addSite(page, gateway, { detect = true, name = "" } = {}) 
   await page.getByRole("button", { name: "添加站点", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "添加站点", exact: true });
   if (gateway === "sub2api" || gateway === "newapi") {
-    await dialog.getByRole("button", { name: gateway === "sub2api" ? "Sub2API" : "New API", exact: true }).click();
+    await dialog.getByRole("button", { name: gateway === "sub2api" ? /Sub2API/ : /New API/ }).click();
   } else {
     await dialog.getByRole("button", { name: "自动识别", exact: true }).click();
   }
