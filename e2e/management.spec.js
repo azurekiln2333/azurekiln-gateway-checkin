@@ -29,6 +29,7 @@ test("删除账号后回到站点下的空账号状态", async ({ page }) => {
 // Protects SiteDialog's edit and delete actions and keeps gateway/site hierarchy.
 test("编辑和删除站点更新站点导航", async ({ page }) => {
   await addSite(page, "sub2api", { name: "原始 Sub2API 站点" });
+  await page.getByRole("dialog", { name: "添加账号", exact: true }).getByRole("button", { name: "关闭", exact: true }).click();
   const nav = page.getByRole("navigation", { name: "站点", exact: true });
   const siteButton = nav.locator("button.nav-item").filter({ hasText: "原始 Sub2API 站点" }).first();
   await siteButton.hover();
