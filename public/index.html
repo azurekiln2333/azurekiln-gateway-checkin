@@ -4,63 +4,241 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>ChatflowsAI 签到</title>
+  <title>网关签到</title>
   <link rel="stylesheet" href="/styles.css">
+  <script src="/accounts.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <main class="page">
-    <header class="page-header">
-      <div class="brand-mark" aria-hidden="true">C</div>
-      <div><h1>ChatflowsAI 签到</h1><p>查询本轮状态，领取每日额度。</p></div>
-      <span class="local-tag">本地工具</span>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand-mark" aria-hidden="true">签</div>
+      <div class="brand-text"><h1>网关签到</h1><p>查询本轮状态，领取每日额度。</p></div>
+      <span class="local-tag"><span class="small-dot" aria-hidden="true"></span><span id="connectionNote">本地服务代理请求</span></span>
     </header>
 
-    <div class="layout">
-      <section class="card credentials" aria-labelledby="credentialsTitle">
-        <span class="eyebrow">连接账户</span>
-        <h2 id="credentialsTitle">输入访问 Token</h2>
-        <p class="description">使用官网登录后请求头中的 Authorization 值。</p>
-        <div class="saved-accounts">
-          <label for="accountSelect">已保存账号</label>
-          <select id="accountSelect" aria-describedby="savedHelp">
-            <option value="">新增账号</option>
-          </select>
-          <p class="hint" id="savedHelp">选择已保存账号，或选择「新增账号」添加。</p>
+    <div class="shell">
+      <aside class="sidebar" aria-labelledby="accountsTitle">
+        <div class="sidebar-head">
+          <h2 id="accountsTitle">账号<span class="count" id="accountCount">0</span></h2>
+          <button type="button" class="button primary small" id="addAccountButton">添加账号</button>
         </div>
-        <form id="tokenForm" autocomplete="off">
+        <!-- Selection state behind the visible list below. -->
+        <select id="accountSelect" hidden tabindex="-1">
+          <option value="">新增账号</option>
+        </select>
+        <ul class="account-list" id="accountList" aria-label="已保存账号"></ul>
+        <div class="account-empty" id="accountEmpty">
+          <div class="empty-mark" aria-hidden="true">+</div>
+          <p>还没有保存的账号</p>
+          <p class="hint">点击「添加账号」填写凭据，验证通过后保存到当前浏览器。</p>
+        </div>
+        <div class="sidebar-foot">
+          <button type="button" class="button primary" id="batchButton" disabled>全部一键签到</button>
+          <p class="hint" id="batchHelp">按顺序处理全部已保存账号：先查询资格，跳过已签到或不可签到的账号，单个失败后继续。</p>
+          <button type="button" class="button ghost" id="transferButton">导入 / 导出账号</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="current">
+          <span class="avatar large empty" id="currentAvatar" aria-hidden="true">+</span>
+          <div class="current-text">
+            <h2 id="currentName">未选择账号</h2>
+            <p id="currentMeta">从账号列表选择已保存账号，或添加新账号。</p>
+          </div>
+          <button type="button" class="button secondary small" id="editAccountButton">填写凭据</button>
+        </div>
+
+        <section class="card status-card" aria-labelledby="statusTitle" aria-busy="false" id="statusCard">
+          <div class="status-heading"><h2 id="statusTitle">本轮签到</h2><span class="badge" id="statusBadge">待查询</span></div>
+          <div class="status-grid">
+            <div class="reward-panel">
+              <div class="reward"><span class="reward-label">本轮可领取额度</span><div><span id="reward">—</span><span class="unit">额度</span></div></div>
+              <button type="button" class="button primary large" id="checkinButton" disabled>请先查询状态</button>
+              <button type="button" class="button secondary" id="queryButton">查询状态</button>
+            </div>
+            <dl class="details">
+              <div><dt>账户</dt><dd id="account">—</dd></div>
+              <div><dt>当前余额</dt><dd id="balance">—</dd></div>
+              <div><dt>本轮周期</dt><dd id="period">—</dd></div>
+              <div><dt>签到时间</dt><dd id="checkedAt">—</dd></div>
+              <div><dt>下次重置</dt><dd id="nextReset">—</dd></div>
+            </dl>
+          </div>
+          <p class="timezone-note" id="timezoneNote">时间按 Asia/Shanghai 显示</p>
+        </section>
+
+        <p id="message" class="message" role="status" aria-live="polite">从账号列表选择账号，或点击「添加账号」填写凭据。</p>
+
+        <section class="card batch-card" id="batchResults" hidden aria-labelledby="batchTitle">
+          <h3 id="batchTitle">批量签到结果</h3>
+          <p class="batch-summary" id="batchSummary"></p>
+          <ul class="batch-list" id="batchList"></ul>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog class="modal" id="credentialDialog" aria-labelledby="dialogTitle">
+    <form id="tokenForm" class="modal-form" autocomplete="off" novalidate>
+      <header class="modal-head">
+        <div>
+          <h2 id="dialogTitle">添加账号</h2>
+          <p class="hint" id="dialogSubtitle">填写凭据并查询状态，确认无误后保存到当前浏览器。</p>
+        </div>
+        <button type="button" class="icon-button" id="closeDialogButton" aria-label="关闭">×</button>
+      </header>
+
+      <div class="modal-body">
+        <div class="field">
+          <label for="providerSelect">供应商</label>
+          <select id="providerSelect" name="provider">
+            <option value="chatflows">ChatflowsAI</option>
+            <option value="newapi">New API</option>
+          </select>
+          <p class="hint" id="providerHelp">选择填写凭据的方式。</p>
+        </div>
+
+        <div id="chatflowsFields" class="provider-fields">
+          <fieldset class="group">
+            <legend>方式一：邮箱密码登录</legend>
+            <div class="row">
+              <div class="field">
+                <label for="chatflowsEmail">邮箱</label>
+                <input id="chatflowsEmail" name="chatflowsEmail" type="email" maxlength="254"
+                       placeholder="官网登录邮箱" autocomplete="username"
+                       autocapitalize="off" spellcheck="false">
+              </div>
+              <div class="field">
+                <label for="chatflowsPassword">密码</label>
+                <input id="chatflowsPassword" name="chatflowsPassword" type="password" maxlength="1024"
+                       placeholder="官网登录密码" autocomplete="current-password"
+                       autocapitalize="off" spellcheck="false">
+              </div>
+            </div>
+            <div class="row action-row">
+              <div class="field">
+                <label for="chatflowsTotp">两步验证码（如开启）</label>
+                <input id="chatflowsTotp" name="chatflowsTotp" type="text" maxlength="8"
+                       inputmode="numeric" placeholder="未开启两步验证可留空" autocomplete="one-time-code"
+                       autocapitalize="off" spellcheck="false" aria-describedby="chatflowsLoginHelp">
+              </div>
+              <button type="button" class="button primary" id="chatflowsLoginButton">邮箱密码登录</button>
+            </div>
+            <p class="hint" id="chatflowsLoginHelp">密码只用于本次登录，不会保存；登录成功后自动填入访问 Token 和 Refresh Token。</p>
+          </fieldset>
+
+          <fieldset class="group">
+            <legend>方式二：直接填写 Token</legend>
+            <div class="field">
+              <label for="token">访问 Token</label>
+              <input id="token" name="token" type="password" maxlength="8300"
+                     placeholder="粘贴 Token 或 Bearer …" autocomplete="off"
+                     autocapitalize="off" spellcheck="false" aria-describedby="tokenHelp">
+              <p class="hint" id="tokenHelp">使用官网登录后请求头中的 Authorization 值。点击「保存账号」后，Token 将保存在当前浏览器。未保存的 Token 仅在当前页面使用。</p>
+            </div>
+            <div class="row action-row">
+              <div class="field">
+                <label for="refreshToken">Refresh Token（选填）</label>
+                <input id="refreshToken" name="refreshToken" type="password" maxlength="8300"
+                       placeholder="官网登录会话中的 refresh_token" autocomplete="off"
+                       autocapitalize="off" spellcheck="false" aria-describedby="refreshHelp">
+              </div>
+              <button type="button" class="button secondary" id="refreshTokenButton" disabled>续期 Token</button>
+            </div>
+            <p class="hint" id="refreshHelp">访问 Token 过期时用 Refresh Token 自动续期；邮箱密码登录会自动填入。</p>
+          </fieldset>
+        </div>
+
+        <div id="newapiFields" class="provider-fields" hidden>
+          <div class="field">
+            <label for="site">站点 / API URL</label>
+            <input id="site" name="site" type="text" maxlength="2048"
+                   placeholder="https://example.com 或 https://example.com/api" autocomplete="off"
+                   autocapitalize="off" spellcheck="false" aria-describedby="siteHelp">
+            <p class="hint" id="siteHelp">支持 HTTPS 站点；本机回环地址可使用 HTTP。以 /api 结尾的地址按站点根地址处理。</p>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label for="username">用户名</label>
+              <input id="username" name="username" type="text" maxlength="8192"
+                     autocomplete="off" autocapitalize="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="password">密码</label>
+              <input id="password" name="password" type="password" maxlength="8192" autocomplete="off"
+                     aria-describedby="passwordHelp">
+            </div>
+          </div>
+          <p class="hint" id="passwordHelp">站点要求加密时，密码由浏览器 Web Crypto 加密后提交。保存账号或导出文件会一并保存此密码。</p>
+          <div class="field">
+            <label for="twoFactorCode">两步验证码（选填）</label>
+            <input id="twoFactorCode" name="twoFactorCode" type="text" maxlength="64"
+                   placeholder="登录要求时填写" autocomplete="off" autocapitalize="off" spellcheck="false"
+                   aria-describedby="twoFactorHelp">
+            <p class="hint" id="twoFactorHelp">站点返回两步验证挑战后，用同一账号提交验证码；验证完成前不会重新提交密码。</p>
+          </div>
+          <div class="field">
+            <label for="turnstileToken">Turnstile 验证结果（选填）</label>
+            <input id="turnstileToken" name="turnstileToken" type="password" maxlength="4096"
+                   placeholder="在站点完成人机验证后填入" autocomplete="off"
+                   autocapitalize="off" spellcheck="false" aria-describedby="turnstileHelp">
+            <p class="hint" id="turnstileHelp">人机验证需在站点原始页面完成，本地页面不代为完成。每次验证结果只使用一次，登录与签到分别填写。</p>
+          </div>
+        </div>
+
+        <div class="field">
           <label for="accountName">账号备注（选填）</label>
           <input id="accountName" name="accountName" type="text" maxlength="60"
                  placeholder="例如：日常账号" autocomplete="off">
-          <label for="token">访问 Token</label>
-          <input id="token" name="token" type="password" required maxlength="8300"
-                 placeholder="粘贴 Token 或 Bearer …" autocomplete="off"
-                 autocapitalize="off" spellcheck="false" aria-describedby="tokenHelp">
-          <p class="hint" id="tokenHelp">点击「保存账号」后，Token 将保存在当前浏览器。未保存的 Token 仅在当前页面使用。</p>
-          <button type="submit" class="button secondary" id="queryButton">查询状态</button>
-          <div class="account-actions">
-            <button type="button" class="button secondary" id="saveAccountButton">保存账号</button>
-            <button type="button" class="button remove" id="deleteAccountButton" disabled>删除保存</button>
-          </div>
-        </form>
-        <div class="connection-note"><span class="small-dot" aria-hidden="true"></span>连接 ai.chatflowsai.com</div>
-      </section>
+        </div>
+      </div>
 
-      <section class="card status-card" aria-labelledby="statusTitle" aria-busy="false" id="statusCard">
-        <div class="status-heading"><h2 id="statusTitle">本轮签到</h2><span class="badge" id="statusBadge">待查询</span></div>
-        <div class="reward"><span class="reward-label">本轮可领取额度</span><div><span id="reward">—</span><span class="unit">额度</span></div></div>
-        <dl class="details">
-          <div><dt>账户</dt><dd id="account">—</dd></div>
-          <div><dt>当前余额</dt><dd id="balance">—</dd></div>
-          <div><dt>本轮周期</dt><dd id="period">—</dd></div>
-          <div><dt>签到时间</dt><dd id="checkedAt">—</dd></div>
-          <div><dt>下次重置</dt><dd id="nextReset">—</dd></div>
-        </dl>
-        <button type="button" class="button primary" id="checkinButton" disabled>请先查询状态</button>
-        <p class="timezone-note" id="timezoneNote">时间按 Asia/Shanghai 显示</p>
-      </section>
+      <p id="dialogMessage" class="message" role="status" aria-live="polite" hidden></p>
+
+      <footer class="modal-foot">
+        <button type="button" class="button remove" id="deleteAccountButton" disabled>删除保存</button>
+        <span class="spacer"></span>
+        <button type="submit" class="button secondary" id="dialogQueryButton">查询状态</button>
+        <button type="button" class="button primary" id="saveAccountButton">保存账号</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="modal narrow" id="transferDialog" aria-labelledby="transferTitle">
+    <div class="modal-form">
+      <header class="modal-head">
+        <div>
+          <h2 id="transferTitle">导入与导出</h2>
+          <p class="hint" id="transferHelp">导出的 JSON 保留供应商、站点、账号 ID、备注和凭据；文件包含账号凭据，请只保存在自己控制的位置。</p>
+        </div>
+        <button type="button" class="icon-button" id="closeTransferButton" aria-label="关闭">×</button>
+      </header>
+      <div class="modal-body">
+        <fieldset class="group">
+          <legend>导出</legend>
+          <button type="button" class="button secondary" id="exportButton" disabled>导出账号</button>
+        </fieldset>
+        <fieldset class="group">
+          <legend>导入</legend>
+          <div class="field">
+            <label for="importFile">导入账号文件（JSON）</label>
+            <input id="importFile" name="importFile" type="file" accept="application/json,.json" aria-describedby="importHelp">
+          </div>
+          <div class="field">
+            <label for="importPolicy">重复账号处理</label>
+            <select id="importPolicy" name="importPolicy" aria-describedby="importHelp">
+              <option value="skip">保留现有账号</option>
+              <option value="replace">用导入账号替换</option>
+            </select>
+          </div>
+          <p class="hint" id="importHelp">先完整校验文件再写入；重复按供应商、规范化站点和账号 ID 判断。</p>
+          <button type="button" class="button primary" id="importButton" disabled>导入账号</button>
+        </fieldset>
+      </div>
+      <p id="transferMessage" class="message" role="status" aria-live="polite" hidden></p>
     </div>
-    <p id="message" class="message" role="status" aria-live="polite">填写 Token 后，点击「查询状态」。</p>
-  </main>
+  </dialog>
 </body>
 </html>

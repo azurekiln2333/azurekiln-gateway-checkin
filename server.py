@@ -5,14 +5,20 @@ import json
 import re
 import shutil
 import subprocess
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import chatflows
+import providers
 
 
 UPSTREAM = "https://ai.chatflowsai.com"
 PUBLIC = Path(__file__).resolve().parent / "public"
 MAX_RESPONSE_BYTES = 1024 * 1024
+MAX_REQUEST_BYTES = 64 * 1024
+MAX_CONCURRENT_REQUESTS = 32
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) "
     "Gecko/20100101 Firefox/161.0"
@@ -20,9 +26,31 @@ USER_AGENT = (
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/accounts.js": ("accounts.js", "text/javascript; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
 }
-API_METHODS = {"/api/checkin/status": "GET", "/api/checkin": "POST"}
+API_METHODS = {
+    "/api/checkin/status": "GET",
+    "/api/checkin": "POST",
+    "/api/chatflows/refresh": "POST",
+    "/api/chatflows/login": "POST",
+    "/api/chatflows/login/2fa": "POST",
+    "/api/newapi/login": "POST",
+    "/api/newapi/status": "POST",
+    "/api/newapi/checkin": "POST",
+}
+# Routes that read a bounded JSON body instead of an Authorization header.
+JSON_ROUTES = {
+    "/api/newapi/login": providers.login,
+    "/api/newapi/status": providers.status,
+    "/api/newapi/checkin": providers.checkin,
+}
+NO_BODY_ROUTES = {"/api/checkin/status", "/api/checkin"}
+# Generic sub2api session login: exact body fields and the fixed handler.
+CHATFLOWS_LOGIN_ROUTES = {
+    "/api/chatflows/login": (("email", "password"), chatflows.request_login),
+    "/api/chatflows/login/2fa": (("temp_token", "totp_code"), chatflows.request_login_2fa),
+}
 
 
 class UpstreamError(Exception):
@@ -33,7 +61,7 @@ class UpstreamError(Exception):
 
 def request_upstream(method, path, token):
     """Use curl's TLS stack; credentials go through stdin, never argv or a file."""
-    if API_METHODS.get(path) != method:
+    if API_METHODS.get(path) != method or path not in NO_BODY_ROUTES:
         raise UpstreamError(400, "不支持的上游请求")
     if not re.fullmatch(r"[A-Za-z0-9._~-]{1,8192}", token):
         raise UpstreamError(400, "Token 格式不正确")
@@ -89,6 +117,7 @@ class CheckinServer(ThreadingHTTPServer):
     def __init__(self, address, transport=request_upstream):
         super().__init__(address, Handler)
         self.transport = transport
+        self.slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
         port = self.server_port
         self.allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
@@ -98,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
 
     def log_message(self, *_args):
-        # Request URLs and headers are not written to logs.
+        # Request URLs, headers and bodies are never written to logs.
         pass
 
     def send_content(self, status, body, content_type):
@@ -127,6 +156,27 @@ class Handler(BaseHTTPRequestHandler):
     def fail(self, status, message):
         self.send_json(status, {"code": status, "message": message})
 
+    def read_json_body(self):
+        """Read one bounded JSON object, or raise a client-safe rejection."""
+        if self.headers.get("Transfer-Encoding"):
+            raise ValueError("请求体必须使用 Content-Length")
+        raw_length = self.headers.get("Content-Length", "0")
+        if not re.fullmatch(r"[0-9]{1,8}", raw_length):
+            raise ValueError("请求体长度无效")
+        length = int(raw_length)
+        if length <= 0:
+            raise ValueError("缺少请求体")
+        if length > MAX_REQUEST_BYTES:
+            raise ValueError("请求体超过大小限制")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw)
+        except (ValueError, UnicodeError) as error:
+            raise ValueError("请求体必须是有效的 JSON") from error
+        if not isinstance(data, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        return data
+
     def dispatch(self):
         host = self.headers.get("Host", "").lower()
         if host not in self.server.allowed_hosts:
@@ -134,9 +184,17 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and origin not in {f"http://{item}" for item in self.server.allowed_hosts}:
             return self.fail(403, "仅接受本地页面发起的请求")
+        if not self.server.slots.acquire(blocking=False):
+            return self.fail(503, "本地服务正忙，请稍后重试")
+        try:
+            return self.route()
+        finally:
+            self.server.slots.release()
+
+    def route(self):
         target = urlsplit(self.path)
         if target.scheme or target.netloc or target.query or target.fragment:
-            return self.fail(400, "请使用页面操作；Token 通过 Authorization 请求头传递")
+            return self.fail(400, "请使用页面操作；凭据通过请求体或 Authorization 请求头传递")
         path = target.path
         if path in STATIC_FILES:
             if self.command not in {"GET", "HEAD"}:
@@ -151,6 +209,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(404, "接口不存在")
         if self.command != API_METHODS[path]:
             return self.fail(405, "请求方法不支持")
+        if path in JSON_ROUTES:
+            return self.handle_json_route(path)
+        if path == "/api/chatflows/refresh":
+            return self.handle_refresh()
+        if path in CHATFLOWS_LOGIN_ROUTES:
+            return self.handle_chatflows_login(path)
+        return self.handle_legacy(path)
+
+    def handle_legacy(self, path):
         if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length", "0") != "0":
             return self.fail(400, "该接口无需请求体")
         auth = self.headers.get("Authorization", "")
@@ -161,7 +228,57 @@ class Handler(BaseHTTPRequestHandler):
             status, data = self.server.transport(self.command, path, match.group(1))
         except UpstreamError as error:
             return self.fail(error.status, str(error))
+        except providers.ProviderError as error:
+            return self.send_json(error.status, error.payload)
+        if not isinstance(data, dict):
+            return self.fail(502, "上游响应格式不正确")
         return self.send_json(status, data)
+
+    def handle_json_route(self, path):
+        try:
+            body = self.read_json_body()
+        except ValueError as error:
+            return self.fail(400, str(error))
+        try:
+            status, payload = JSON_ROUTES[path](body)
+        except providers.ProviderError as error:
+            return self.send_json(error.status, error.payload)
+        except Exception:  # pragma: no cover - defensive boundary
+            # Never surface a traceback that could quote request content.
+            return self.fail(502, "New API 请求处理失败，请稍后重试")
+        return self.send_json(status, payload)
+
+    def handle_refresh(self):
+        # chatflows.request_refresh owns the established renewal transport; the
+        # server never reimplements it.
+        try:
+            body = self.read_json_body()
+        except ValueError as error:
+            return self.fail(400, str(error))
+        if set(body) != {"refresh_token"}:
+            return self.fail(400, "请求体只能包含 refresh_token")
+        try:
+            status, payload = chatflows.request_refresh(body["refresh_token"])
+        except chatflows.RefreshError as error:
+            return self.fail(error.status, str(error))
+        return self.send_json(status, payload)
+
+    def handle_chatflows_login(self, path):
+        fields, request = CHATFLOWS_LOGIN_ROUTES[path]
+        try:
+            body = self.read_json_body()
+        except ValueError as error:
+            return self.fail(400, str(error))
+        if set(body) != set(fields):
+            return self.fail(400, "请求体字段不正确")
+        try:
+            status, payload = request(*(body[name] for name in fields))
+        except chatflows.RefreshError as error:
+            return self.fail(error.status, str(error))
+        except Exception:  # pragma: no cover - defensive boundary
+            # Never surface a traceback that could quote the submitted password.
+            return self.fail(502, "登录请求处理失败，请稍后重试")
+        return self.send_json(status, payload)
 
     do_GET = dispatch
     do_HEAD = dispatch
