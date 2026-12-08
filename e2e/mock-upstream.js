@@ -16,7 +16,7 @@ export function createMockUpstream(gateway) {
       user, access: "", refresh: "", cookie: "", sid: "", checkedIn: false,
       balance: gateway === "sub2api" ? 12.5 : 1000000,
       require2fa: gateway === "sub2api", mode: "cookie", duplicateNext: false,
-      checkinDelayMs: 0, enabled: true,
+      checkinDelayMs: 0, enabled: true, variant: "legacy", checkinRoute: "standard",
       counts: { login: 0, twoFactor: 0, refresh: 0, status: 0, checkin: 0, rejectedAuth: 0 },
     }]));
   };
@@ -33,14 +33,14 @@ export function createMockUpstream(gateway) {
     gateway === "sub2api" ? { code: status, message } : { success: false, message });
   const cookies = (req) => Object.fromEntries((req.headers.cookie || "").split(";").filter((item) => item.includes("="))
     .map((item) => item.trim().split(/=(.*)/s).slice(0, 2)));
-  const issue = (res, account) => {
+  const issue = (res, account, extra = {}) => {
     account.access = token("access");
     account.refresh = token("refresh");
     if (gateway === "sub2api") {
       return ok(res, { access_token: account.access, refresh_token: account.refresh,
         expires_in: 3600, token_type: "Bearer", user: account.user });
     }
-    const user = { ...account.user, quota: account.balance };
+    const user = { ...account.user, quota: account.balance, ...extra };
     if (account.mode === "cookie") {
       account.cookie = token("session");
       return ok(res, user, { "Set-Cookie": `session=${account.cookie}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000` });
@@ -73,6 +73,22 @@ export function createMockUpstream(gateway) {
   const summary = () => Object.fromEntries([...accounts].map(([name, account]) => [name, {
     checkedIn: account.checkedIn, balance: account.balance, counts: { ...account.counts },
   }]));
+  /** Sub2API check-in route families. `legacy` is ChatflowsAI's pair; the others only exist when enabled. */
+  const checkinRoutes = (account) => {
+    if (gateway !== "sub2api") return null;
+    if (account.variant === "v1") return { status: "/api/v1/check-in/status", submit: "/api/v1/check-in", family: "v1" };
+    if (account.variant === "user") return { status: "/api/v1/user/checkin", submit: "/api/v1/user/checkin", family: "user" };
+    return { status: "/api/checkin/status", submit: "/api/checkin", family: "legacy" };
+  };
+  const userRouteStatus = (account) => ({
+    enabled: account.enabled, claimed_today: account.checkedIn, amount: 25,
+    balance: account.balance, total_count: account.checkedIn ? 2 : 1, total_amount: account.checkedIn ? 50 : 25,
+  });
+  const v1RouteStatus = (account) => ({
+    enabled: account.enabled, checked_in_today: account.checkedIn, today_reward: 25, base_reward: 25,
+    current_streak: 1, check_in_date: day(), balance: account.balance,
+  });
+  const loginAsCheckin = (account) => gateway === "newapi" && account.checkinRoute === "login";
 
   async function handle(req, res) {
     const url = new URL(req.url, UPSTREAMS[gateway].url);
@@ -91,7 +107,7 @@ export function createMockUpstream(gateway) {
         const targets = body.username ? [accounts.get(body.username)] : [...accounts.values()];
         if (targets.some((item) => !item)) return fail(res, 400, "unknown mock user");
         for (const account of targets) {
-          for (const key of ["checkedIn", "balance", "require2fa", "mode", "duplicateNext", "checkinDelayMs", "enabled"]) {
+          for (const key of ["checkedIn", "balance", "require2fa", "mode", "duplicateNext", "checkinDelayMs", "enabled", "variant", "checkinRoute"]) {
             if (body[key] !== undefined) account[key] = body[key];
           }
           if (body.invalidateAccess) { account.access = ""; account.cookie = ""; }
@@ -106,7 +122,12 @@ export function createMockUpstream(gateway) {
     }
     if (gateway === "newapi" && route === "GET /api/status") {
       return ok(res, { system_name: UPSTREAMS.newapi.name, quota_per_unit: 500000,
-        quota_display_type: "USD", password_login_enabled: true, turnstile_check: false });
+        quota_display_type: "USD", password_login_enabled: true, turnstile_check: false,
+        checkin_enabled: true, pow_enabled: false });
+    }
+    // Login-as-check-in deployments deny the standard route to everyone, including anonymous callers.
+    if (gateway === "newapi" && route === "GET /api/user/checkin" && loginAsCheckin([...accounts.values()][0])) {
+      return send(res, 200, { success: false, message: "无权进行此操作，权限不足" });
     }
     if (gateway === "newapi" && route === "GET /api/user/login/encryption-key") return fail(res, 404, "not found");
     const loginPath = gateway === "sub2api" ? "/api/v1/auth/login" : "/api/user/login";
@@ -116,6 +137,16 @@ export function createMockUpstream(gateway) {
         ? item.user.email === body.email : item.user.username === body.username);
       if (!account || body.password !== PASSWORD) return fail(res, 401, "邮箱、用户名或密码错误");
       account.counts.login += 1;
+      // A login-as-check-in site grants the daily credit on a successful password login.
+      let granted = null;
+      if (loginAsCheckin(account)) {
+        granted = !account.checkedIn;
+        if (granted) {
+          account.checkedIn = true;
+          account.balance += 250000;
+        }
+        if (!account.require2fa) return issue(res, account, { checked_in: true });
+      }
       if (!account.require2fa) return issue(res, account);
       const challenge = token("challenge");
       pending.set(challenge, account);
@@ -145,8 +176,15 @@ export function createMockUpstream(gateway) {
       return issue(res, account); // Both old credentials become invalid immediately.
     }
     const protectedPaths = gateway === "sub2api"
-      ? ["/api/v1/auth/me", "/api/checkin/status", "/api/checkin"] : ["/api/user/self", "/api/user/checkin"];
+      ? ["/api/v1/auth/me", "/api/checkin/status", "/api/checkin", "/api/v1/check-in/status", "/api/v1/check-in",
+        "/api/v1/user/checkin"]
+      : ["/api/user/self", "/api/user/checkin"];
     if (!protectedPaths.includes(url.pathname)) return fail(res, 404, "not found");
+    // A route family that the mock site does not speak answers 404, as a real site would.
+    const family = checkinRoutes([...accounts.values()][0]);
+    if (gateway === "sub2api" && ["/api/checkin/status", "/api/checkin", "/api/v1/check-in/status", "/api/v1/check-in",
+      "/api/v1/user/checkin"].includes(url.pathname)
+      && url.pathname !== family.status && url.pathname !== family.submit) return fail(res, 404, "not found");
     const account = authenticated(req);
     if (!account) {
       for (const item of accounts.values()) item.counts.rejectedAuth += 1;
@@ -157,6 +195,12 @@ export function createMockUpstream(gateway) {
     }
     if (req.method === "GET") {
       account.counts.status += 1;
+      if (loginAsCheckin(account)) {
+        return ok(res, { enabled: true, min_quota: 0, max_quota: 0,
+          stats: { checked_in_today: account.checkedIn, records: [] } });
+      }
+      if (gateway === "sub2api" && account.variant === "user") return ok(res, userRouteStatus(account));
+      if (gateway === "sub2api" && account.variant === "v1") return ok(res, v1RouteStatus(account));
       if (gateway === "sub2api") return ok(res, {
         can_checkin: account.enabled && !account.checkedIn, checked_in: account.checkedIn,
         balance: account.balance, amount: account.checkedIn ? 50 : null, reward_min: 10, reward_max: 50,
@@ -173,6 +217,18 @@ export function createMockUpstream(gateway) {
       account.counts.checkin += 1;
       if (account.checkinDelayMs) await new Promise((resolve) => setTimeout(resolve, account.checkinDelayMs));
       if (!account.enabled) return fail(res, 200, "Check-in feature is not enabled");
+      if (account.variant === "user") {
+        if (account.checkedIn) return ok(res, { ...userRouteStatus(account), reason: "CHECKIN_ALREADY_CLAIMED" });
+        account.checkedIn = true;
+        account.balance += 25;
+        return ok(res, userRouteStatus(account));
+      }
+      if (account.variant === "v1") {
+        if (account.checkedIn) return fail(res, 409, "Already checked in today");
+        account.checkedIn = true;
+        account.balance += 25;
+        return ok(res, v1RouteStatus(account));
+      }
       if (account.checkedIn || account.duplicateNext) {
         account.checkedIn = true;
         account.duplicateNext = false;
