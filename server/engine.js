@@ -313,7 +313,7 @@ export class Engine {
       this.store.record(account, "checkin", result === "success" || result === "already",
         `${sourceText}：${message || RESULT_TEXT[result]}`);
       const outcome = this.captureNotification(account, result, source, ctx, account.lastRun.message, scheduleRunDate);
-      await this.store.save();
+      await this.store.save({ notificationDaily: outcome?.daily });
       this.notifyResult(account, result, source, ctx, account.lastRun.message, outcome);
       return account;
     });

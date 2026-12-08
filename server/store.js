@@ -32,18 +32,22 @@ export class Store {
   }
 
   /** Snapshot at execution so an older queued save cannot overwrite a commit. */
-  save({ notificationConfig, notificationReceipt } = {}) {
+  save({ notificationConfig, notificationReceipt, notificationDaily } = {}) {
     const candidate = notificationConfig === undefined ? null : JSON.parse(JSON.stringify({
       channels: notificationConfig.channels, events: notificationConfig.events,
     }));
     const receipt = notificationReceipt === undefined ? null : { ...notificationReceipt };
+    const daily = notificationDaily ? structuredClone(notificationDaily) : null;
     const write = this.writing.then(() => {
       const notifications = this.state.notifications;
-      const state = candidate || receipt ? {
+      const state = candidate || receipt || daily ? {
         ...this.state,
         notifications: {
           ...notifications, ...candidate,
           ...(receipt ? { [receipt.kind]: { ...notifications[receipt.kind], [receipt.key]: receipt.at } } : {}),
+          ...(daily ? { daily: { ...notifications.daily, [daily.date]: {
+            ...notifications.daily?.[daily.date], [daily.accountId]: daily.record,
+          } } } : {}),
         },
       } : this.state;
       const snapshot = JSON.stringify(state, null, 2);
@@ -60,6 +64,10 @@ export class Store {
       // Keep the live notification object and its receipts/aggregates connected.
       if (candidate) Object.assign(this.state.notifications, candidate);
       if (receipt) this.state.notifications[receipt.kind][receipt.key] = receipt.at;
+      if (daily) {
+        this.state.notifications.daily[daily.date] ||= {};
+        this.state.notifications.daily[daily.date][daily.accountId] = daily.record;
+      }
     });
     this.writing = write.catch(() => {});
     return write;

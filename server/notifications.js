@@ -209,19 +209,20 @@ export class NotificationService {
     const event = result === "attention" ? "attention" : result === "failed" ? "failure" : null;
     const payload = { event, title: event === "attention" ? "网关签到 · 需要处理" : "网关签到 · 签到失败", message: reason,
       at: new Date(at).toISOString(), account: accountInfo };
-    if (source === "schedule") {
-      this.state.daily[date] ||= {};
-      this.state.daily[date][account.id] = {
-        result: ["success", "already"].includes(result) ? result : "failed",
-        reason: ["success", "already"].includes(result) ? "" : reason, label: accountInfo.label, at,
-      };
-    }
-    return { at, event, payload };
+    const daily = source === "schedule" ? { date, accountId: account.id, record: {
+      result: ["success", "already"].includes(result) ? result : "failed",
+      reason: ["success", "already"].includes(result) ? "" : reason, label: accountInfo.label, at,
+    } } : null;
+    return { at, event, payload, daily };
   }
 
   enqueueResult(account, result, source = "manual", options = {}) {
-    const { at, event, payload } = options.outcome || this.captureResult(account, result, source, options);
+    const outcome = options.outcome || this.captureResult(account, result, source, options);
+    const { at, event, payload } = outcome;
+    const daily = options.outcome ? null : outcome.daily;
     return this.enqueue(async () => {
+      // Engine-provided outcomes are already committed with the account save.
+      if (daily) await this.store.save({ notificationDaily: daily });
       if (event && this.state.events[event]) {
         for (const channel of CHANNELS) {
           const prepared = this.prepareChannel(channel);

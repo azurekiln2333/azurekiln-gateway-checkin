@@ -818,6 +818,129 @@ test("scheduled outcomes persist before a blocked notification transport can dra
   } finally { release(); await h.app.notifications.flush(); }
 });
 
+test("Store daily candidates are detached and merge with concurrent notification commits", async () => {
+  const h = harness({ clock: () => Date.parse("2026-12-08T12:00:00Z") });
+  await h.app.notifications.update(webhookOnly());
+  const a = account(h.app, "acct_first");
+  const b = account(h.app, "acct_second");
+  a.scheduleRunDate = b.scheduleRunDate = "2026-12-08";
+  await h.app.store.save({ notificationDaily: h.app.notifications.captureResult(a, "already", "schedule").daily });
+  const live = h.app.notifications.state;
+  const dailyMap = live.daily;
+  const sent = live.sent;
+  const first = h.app.notifications.captureResult(a, "success", "schedule").daily;
+  const second = h.app.notifications.captureResult(b, "failed", "schedule", { message: "synthetic reason" }).daily;
+  assert.equal(live.daily["2026-12-08"][a.id].result, "already", "capture alone never publishes a candidate");
+  assert.equal(live.daily["2026-12-08"][b.id], undefined);
+
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  h.app.store.writing = h.app.store.writing.then(() => gate);
+  const config = structuredClone({ channels: live.channels, events: live.events });
+  config.events.summaryTime = "22:30";
+  const writes = [
+    h.app.store.save(),
+    h.app.store.save({ notificationDaily: first }),
+    h.app.store.save({ notificationConfig: config }),
+    h.app.store.save({ notificationReceipt: { kind: "sent", key: "webhook:2026-12-07", at: 123 } }),
+    h.app.store.save({ notificationDaily: second }),
+    h.app.store.save(),
+  ];
+  first.record.result = "failed";
+  second.record.reason = "mutated after submission";
+  live.daily["2026-12-07"] = { retained: { result: "success", reason: "", label: "retained", at: 123 } };
+  live.dedup.retained = 456;
+  assert.equal(live.daily["2026-12-08"][a.id].result, "already");
+  assert.equal(live.daily["2026-12-08"][b.id], undefined);
+  assert.equal(live.events.summaryTime, "20:00");
+  try { release(); await Promise.all(writes); }
+  finally { release(); }
+  assert.equal(h.app.notifications.state, live);
+  assert.equal(h.app.store.state.notifications, live);
+  assert.equal(live.daily, dailyMap);
+  assert.equal(live.sent, sent);
+  const disk = JSON.parse(fs.readFileSync(h.app.store.file, "utf8")).notifications;
+  assert.equal(disk.daily["2026-12-08"][a.id].result, "success");
+  assert.equal(disk.daily["2026-12-08"][b.id].reason, "synthetic reason");
+  assert.equal(disk.daily["2026-12-07"].retained.result, "success");
+  assert.equal(disk.dedup.retained, 456);
+  assert.equal(disk.sent["webhook:2026-12-07"], 123);
+  assert.equal(disk.events.summaryTime, "22:30");
+  assert.deepEqual(live.daily, disk.daily);
+});
+
+test("failed daily captures cannot leak through an unrelated save, reload or summary tick", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T16:10:00Z") });
+  for (const previousResult of [null, "already"]) {
+    const h = harness();
+    await h.app.notifications.update({ ...webhookOnly(), events: {
+      failure: false, attention: false, dailySummary: true, summaryTime: "23:59",
+    } });
+    const entry = account(h.app);
+    entry.scheduleRunDate = "2026-12-08";
+    if (previousResult) {
+      h.mode.result = previousResult;
+      await h.app.engine.checkin(entry.id, "schedule");
+      await h.app.notifications.flush();
+    } else await h.app.store.save();
+    const previousDaily = structuredClone(h.app.notifications.state.daily);
+    const before = fs.readFileSync(h.app.store.file, "utf8");
+    const rename = fs.renameSync;
+    let failed = false;
+    let pending;
+    let dailyAtRename;
+    const renameMock = t.mock.method(fs, "renameSync", (...args) => {
+      if (!failed && args[1] === h.app.store.file) {
+        failed = true;
+        pending = JSON.parse(fs.readFileSync(args[0], "utf8"));
+        dailyAtRename = structuredClone(h.app.notifications.state.daily);
+        throw Object.assign(new Error("synthetic disk failure"), { code: "EIO" });
+      }
+      return rename(...args);
+    });
+    h.mode.result = "success";
+    const readStatus = h.app.engine.readStatus.bind(h.app.engine);
+    const statusMock = t.mock.method(h.app.engine, "readStatus", async (account, ctx, adapter) => {
+      const status = await readStatus(account, ctx, adapter);
+      ctx.session.accessToken = "synthetic-rotated-credential";
+      return status;
+    });
+    try {
+      await assert.rejects(h.app.engine.checkin(entry.id, "schedule"), { code: "STORE_WRITE_FAILED" });
+    } finally {
+      renameMock.mock.restore();
+      statusMock.mock.restore();
+    }
+    assert.equal(failed, true);
+    assert.equal(pending.notifications.daily["2026-12-08"][entry.id].result, "success");
+    assert.deepEqual(dailyAtRename, previousDaily, "candidate is not live even during rename");
+    await h.app.notifications.flush();
+    assert.equal(h.deliveries.length, 0);
+    assert.deepEqual(h.app.notifications.state.daily, previousDaily);
+    assert.equal(fs.readFileSync(h.app.store.file, "utf8"), before, "failed replacement leaves the disk unchanged");
+    assert.equal(entry.lastRun.result, "success", "keep the base Engine's existing live result semantics");
+    assert.equal(h.app.store.secrets(entry).accessToken, "synthetic-rotated-credential");
+    h.app.scheduler.reschedule(entry, { save: false });
+    h.app.store.site(entry.siteId).name = "unrelated site edit";
+    await h.app.store.save();
+    const reloaded = harness({ dataDir: h.dataDir });
+    assert.deepEqual(reloaded.app.notifications.state.daily, previousDaily, "later saves cannot revive a rejected aggregate");
+    const restored = reloaded.app.store.account(entry.id);
+    assert.equal(restored.lastRun.result, "success", "a later successful save may persist the prior live account result");
+    assert.equal(reloaded.app.store.secrets(restored).accessToken, "synthetic-rotated-credential", "never roll back rotated grants");
+    assert.equal(restored.history[0].kind, "checkin");
+    await reloaded.app.notifications.tick();
+    assert.equal(reloaded.deliveries.length, previousResult ? 1 : 0);
+    if (previousResult) assert.deepEqual(reloaded.deliveries[0].body.summary, {
+      date: "2026-12-08", success: 0, already: 1, failed: 0, failures: [],
+    });
+    const again = harness({ dataDir: h.dataDir });
+    await again.app.notifications.tick();
+    assert.equal(again.deliveries.length, 0, "no failed capture is published by summary ticks or restart");
+    assert.deepEqual(again.app.notifications.state.daily, previousDaily);
+  }
+});
+
 test("outcome capture precedes the account save without hiding save failure", async (t) => {
   const h = harness({ clock: () => Date.parse("2026-12-08T12:00:00Z") });
   await h.app.notifications.update(webhookOnly());
@@ -830,9 +953,12 @@ test("outcome capture precedes the account save without hiding save failure", as
     return capture(...args);
   });
   t.mock.method(h.app.notifications, "enqueueResult", () => { order.push("enqueue"); });
-  t.mock.method(h.app.store, "save", async () => {
+  t.mock.method(h.app.store, "save", async (options) => {
     order.push("save");
-    assert.equal(h.app.notifications.state.daily["2026-12-08"][entry.id].result, "success");
+    assert.equal(options.notificationDaily.date, "2026-12-08");
+    assert.equal(options.notificationDaily.accountId, entry.id);
+    assert.equal(options.notificationDaily.record.result, "success");
+    assert.equal(h.app.notifications.state.daily["2026-12-08"], undefined, "capture is detached until a successful save");
     throw Object.assign(new Error("synthetic disk failure"), { code: "STORE_WRITE_FAILED" });
   });
   await assert.rejects(h.app.engine.checkin(entry.id, "schedule"), { code: "STORE_WRITE_FAILED" });
