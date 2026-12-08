@@ -20,11 +20,18 @@ import { totp } from "../totp.js";
  *
  * Check-in: GET /api/user/checkin?month=YYYY-MM -> {enabled,min_quota,max_quota,stats:{checked_in_today,records}}
  *           POST /api/user/checkin -> {quota_awarded,checkin_date}; duplicates answer success:false.
+ *
+ * Login-as-check-in sites (e.g. agentrouter.org) have no usable check-in controller: the
+ * standard route answers success:false "无权进行此操作，权限不足", and the daily credit is
+ * granted by a *fresh password login*. Detection is public (no credentials): the standard
+ * route's permission-denied answer is the signal. For such a site the adapter clears the
+ * old session, logs in once, and derives the reward from the /api/user/self quota delta.
  */
 
 const DUPLICATE = /already checked in|已经签到|已签到|今日已签/i;
 const DISABLED = /not enabled|未启用|未开启|功能已关闭/i;
 const TURNSTILE = /turnstile/i;
+const PERMISSION_DENIED = /无权进行此操作|权限不足|permission denied|forbidden/i;
 const FLOW_WINDOW_MS = 5 * 60 * 1000;
 
 function toMs(value) {
@@ -91,6 +98,16 @@ function loginFailure(error) {
     return new GatewayError("attention", "站点拒绝了登录参数（可能要求加密密码或已关闭密码登录）");
   }
   return new GatewayError("attention", `登录失败：${error.message}`);
+}
+
+/** Sites whose daily credit comes from a fresh password login instead of /api/user/checkin. */
+function loginCheckin(ctx) {
+  return ctx.site.info?.loginCheckin === true;
+}
+
+function dayKey(timezone, now = Date.now()) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: timezone || "Asia/Shanghai" })
+    .format(new Date(now));
 }
 
 export function encryptPassword(password, { kid, publicKey }) {
@@ -181,6 +198,69 @@ async function completeLegacy2fa(ctx, code) {
   }
 }
 
+/** Quota of the signed-in account, used to measure the login reward. */
+async function quotaOf(ctx) {
+  const res = await call(ctx, "GET", "/api/user/self");
+  const data = unwrap(res, "读取账号信息失败");
+  const user = data.user && typeof data.user === "object" ? data.user : data;
+  if (user.id !== undefined && user.id !== null) ctx.session.userId = String(user.id);
+  return finiteNumber(user.quota);
+}
+
+/**
+ * Status of a login-as-check-in site. The day's result is the persisted mark written by
+ * the last successful fresh login, so reading status never logs in or consumes a reward.
+ */
+async function loginCheckinStatus(ctx) {
+  const mark = ctx.mark || {};
+  const today = dayKey(ctx.timezone);
+  const doneToday = mark.day === today;
+  let balanceText = null;
+  try {
+    balanceText = quotaText(await quotaOf(ctx), ctx.site.info);
+  } catch (error) {
+    if (error.kind === "auth") throw error;
+  }
+  return {
+    enabled: true,
+    checkedIn: doneToday,
+    canCheckin: !doneToday,
+    balanceText,
+    todayRewardText: doneToday ? (mark.rewardText || null) : null,
+    rewardRangeText: null,
+    periodKey: doneToday ? today : null,
+    checkedInAt: doneToday ? (mark.at || null) : null,
+    nextResetAt: null,
+    message: doneToday ? null : "该站点以重新登录作为签到，点击签到会强制重新登录一次",
+  };
+}
+
+/**
+ * Perform the site's check-in: clear every cached session, log in once, and compare quota.
+ * The mark is written only after a successful login so a failure cannot look like a win.
+ */
+async function loginCheckinSubmit(ctx) {
+  const before = await quotaOf(ctx).catch(() => null);
+  const s = ctx.session;
+  s.cookies = new CookieJar();
+  s.accessToken = "";
+  s.refreshToken = "";
+  s.sessionId = "";
+  s.expiresAt = 0;
+  s.issuedAt = 0;
+  await newapi.login(ctx);
+  const after = await quotaOf(ctx).catch(() => null);
+  const delta = before !== null && after !== null ? after - before : null;
+  const rewardText = delta !== null && delta > 0 ? `+${quotaText(delta, ctx.site.info)}` : null;
+  const at = new Date().toISOString();
+  if (ctx.mark) {
+    ctx.mark.day = dayKey(ctx.timezone);
+    ctx.mark.at = at;
+    ctx.mark.rewardText = rewardText;
+  }
+  return { rewardText };
+}
+
 export const newapi = {
   id: "newapi",
   label: "New API",
@@ -224,8 +304,16 @@ export const newapi = {
       usdExchangeRate: finiteNumber(d.usd_exchange_rate),
       customCurrencySymbol: typeof d.custom_currency_symbol === "string" ? d.custom_currency_symbol.slice(0, 4) : "",
       customCurrencyRate: finiteNumber(d.custom_currency_exchange_rate),
-      checkin: null,
+      checkinEnabled: d.checkin_enabled === true,
+      powEnabled: d.pow_enabled === true,
+      loginCheckin: false,
     };
+    // Public probe of the standard check-in route: an anonymous denial that names missing
+    // permission (rather than a credential) identifies a login-as-check-in deployment.
+    const probe = await call(ctx, "GET", "/api/user/checkin");
+    const raw = typeof probe.data?.message === "string" ? probe.data.message : "";
+    const denied = probe.data?.success === false && PERMISSION_DENIED.test(raw);
+    if (denied) info.loginCheckin = true;
     return { name: info.systemName, info };
   },
 
@@ -313,6 +401,7 @@ export const newapi = {
   },
 
   async status(ctx) {
+    if (loginCheckin(ctx)) return loginCheckinStatus(ctx);
     const res = await call(ctx, "GET", `/api/user/checkin?month=${currentMonth(ctx.timezone)}`);
     let data;
     let disabledMessage = "";
@@ -363,6 +452,7 @@ export const newapi = {
   },
 
   async checkin(ctx) {
+    if (loginCheckin(ctx)) return loginCheckinSubmit(ctx);
     const res = await call(ctx, "POST", "/api/user/checkin", { body: {} });
     let data;
     try {

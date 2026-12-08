@@ -98,6 +98,7 @@ export class Engine {
         email: account.identity?.email || "",
         username: account.identity?.username || "",
       },
+      mark: { ...(account.mark || {}) },
       notes,
       note: (kind, ok, message) => notes.push({ kind, ok, message }),
       setPending: (value) => this.pending.set(account.id, value),
@@ -132,6 +133,12 @@ export class Engine {
     if (s.userId || s.email || s.username) {
       account.identity = { userId: s.userId || "", email: s.email || "", username: s.username || "" };
     }
+    if (Object.keys(ctx.mark).length) {
+      const { siteInfo, ...mark } = ctx.mark;
+      if (Object.keys(mark).length) account.mark = mark;
+    }
+    // The follow-up store.save() persists the adapter's live site metadata too.
+    ctx.mark.siteInfo = false;
   }
 
   /**

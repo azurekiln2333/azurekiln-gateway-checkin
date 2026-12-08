@@ -12,13 +12,26 @@ import { totp } from "../totp.js";
  *   POST /api/v1/auth/refresh     {refresh_token}            -> {code:0,data:{access_token,refresh_token,expires_in}}
  *   GET  /api/v1/auth/me          Bearer                     -> {code:0,data:user}
  *   GET  /api/v1/settings/public                             -> {code:0,data:{site_name,turnstile_enabled,...}}
- *   GET  /api/checkin/status      Bearer                     -> {code:0,data:{can_checkin,checked_in,balance,...}}
- *   POST /api/checkin             Bearer                     -> {code:0,data:{amount}} | 409 already
  * Refresh tokens rotate: every successful refresh returns a new pair that must be stored at once.
+ *
+ * Check-in is capability-selected per site, because Sub2API deployments differ:
+ *   legacy  GET  /api/checkin/status  -> {can_checkin,checked_in,balance,amount,reward_min,reward_max,period_key}
+ *           POST /api/checkin         -> {amount} | 409 already
+ *   v1      GET  /api/v1/check-in/status -> {enabled,checked_in_today,today_reward,current_streak,balance}
+ *           POST /api/v1/check-in        -> {today_reward} | duplicate answer
+ * A site whose public bundle keeps check-in on an external page has neither route; the
+ * adapter then reports `disabled` with the site's own wording instead of guessing a POST.
  */
 
 const API = "/api/v1";
 const TWO_FA_WINDOW_MS = 5 * 60 * 1000;
+const CHECKIN_VARIANTS = {
+  legacy: { status: "/api/checkin/status", submit: "/api/checkin" },
+  v1: { status: `${API}/check-in/status`, submit: `${API}/check-in` },
+};
+const DUPLICATE = /already|已签到|重复|今日已/i;
+const DISABLED = /not enabled|未启用|未开启|已关闭|没有签到/i;
+const TURNSTILE = /turnstile|captcha|人机|验证码/i;
 
 function jwtExpiry(token) {
   const part = String(token || "").split(".")[1];
@@ -66,6 +79,91 @@ function loginFailure(error) {
     return new GatewayError("attention", `站点要求人机验证，无法自动登录：${error.message}`);
   }
   return new GatewayError("attention", `登录失败：${error.message}`);
+}
+
+/** Which check-in route family a site speaks, from `site.info` or a live detection. */
+function checkinVariant(ctx) {
+  const info = ctx.site.info || {};
+  const stored = info.checkin;
+  if (stored === null) return null;
+  if (stored && CHECKIN_VARIANTS[stored.variant]) return CHECKIN_VARIANTS[stored.variant];
+  return CHECKIN_VARIANTS.legacy;
+}
+
+function rememberVariant(ctx, variant) {
+  const info = ctx.site.info || {};
+  if (info.checkin?.variant === variant) return;
+  info.checkin = { variant };
+  ctx.site.info = info;
+  if (ctx.mark) ctx.mark.siteInfo = true;
+}
+
+/** Ask both known route families which one this site speaks (no credentials needed). */
+async function detectCheckin(ctx) {
+  for (const [variant, routes] of Object.entries(CHECKIN_VARIANTS)) {
+    const res = await call(ctx, "GET", routes.status);
+    if (res.status === 404 || res.status === 405) continue;
+    if (res.data?.code === 0 || res.status === 401 || res.data?.code === 401) return { variant };
+  }
+  return null;
+}
+
+async function readStatus(ctx, routes) {
+  const res = await call(ctx, "GET", routes.status, { auth: true });
+  return unwrap(res, "查询签到状态失败");
+}
+
+function emptyStatus(message, enabled) {
+  return {
+    enabled, checkedIn: false, canCheckin: false, balanceText: null, todayRewardText: null,
+    rewardRangeText: null, periodKey: null, checkedInAt: null, nextResetAt: null, message,
+  };
+}
+
+function legacyStatus(data) {
+  if (typeof data.can_checkin !== "boolean" && typeof data.checked_in !== "boolean") {
+    throw new GatewayError("upstream", "签到状态数据不完整");
+  }
+  const checkedIn = typeof data.checked_in === "boolean" ? data.checked_in : !data.can_checkin;
+  const min = finiteNumber(data.reward_min);
+  const max = finiteNumber(data.reward_max);
+  const amount = finiteNumber(data.amount);
+  return {
+    enabled: data.enabled !== false,
+    checkedIn,
+    canCheckin: data.can_checkin === true && !checkedIn,
+    balanceText: formatAmount(data.balance),
+    todayRewardText: checkedIn && amount !== null ? `+${formatAmount(amount)}` : null,
+    rewardRangeText: min !== null && max !== null && min !== max
+      ? `${formatAmount(min)} – ${formatAmount(max)}` : formatAmount(max ?? min),
+    periodKey: typeof data.period_key === "string" ? data.period_key.slice(0, 32) : null,
+    checkedInAt: isoOrNull(data.checked_in_at),
+    nextResetAt: isoOrNull(data.next_reset_at),
+    message: typeof data.message === "string" ? cleanMessage(data.message) : null,
+  };
+}
+
+function v1Status(data) {
+  if (typeof data.checked_in_today !== "boolean") throw new GatewayError("upstream", "签到状态数据不完整");
+  const checkedIn = data.checked_in_today;
+  const reward = finiteNumber(data.today_reward);
+  const base = finiteNumber(data.base_reward);
+  return {
+    enabled: data.enabled !== false,
+    checkedIn,
+    canCheckin: data.enabled !== false && !checkedIn,
+    balanceText: formatAmount(data.balance),
+    todayRewardText: checkedIn && reward !== null ? `+${formatAmount(reward)}` : null,
+    rewardRangeText: formatAmount(reward ?? base),
+    periodKey: typeof data.check_in_date === "string" ? data.check_in_date.slice(0, 32) : null,
+    checkedInAt: null,
+    nextResetAt: null,
+    message: typeof data.message === "string" ? cleanMessage(data.message) : null,
+  };
+}
+
+function rawMessage(res) {
+  return typeof res.data?.message === "string" ? res.data.message : "";
 }
 
 function adopt(ctx, data) {
@@ -116,22 +214,17 @@ export const sub2api = {
   },
 
   async probe(ctx) {
-    const info = { checkin: null };
-    let name = "";
     const res = await call(ctx, "GET", `${API}/settings/public`);
     if (res.data?.code !== 0) {
       throw new GatewayError("upstream", "这不像是 Sub2API 站点（/api/v1/settings/public 无效）");
     }
     const data = res.data.data || {};
-    name = typeof data.site_name === "string" ? data.site_name.slice(0, 40) : "";
-    info.systemName = name;
-    info.turnstile = data.turnstile_enabled === true;
-    try {
-      const status = await call(ctx, "GET", "/api/checkin/status");
-      info.checkin = status.status === 401 || status.data?.code === 401 || status.data?.code === 0;
-    } catch {
-      info.checkin = null;
-    }
+    const name = typeof data.site_name === "string" ? data.site_name.slice(0, 40) : "";
+    const info = {
+      systemName: name,
+      turnstile: data.turnstile_enabled === true,
+      checkin: await detectCheckin(ctx),
+    };
     return { name, info };
   },
 
@@ -193,39 +286,50 @@ export const sub2api = {
   },
 
   async status(ctx) {
-    const res = await call(ctx, "GET", "/api/checkin/status", { auth: true });
-    let data;
-    try {
-      data = unwrap(res, "查询签到状态失败");
-    } catch (error) {
-      if (error.kind === "missing") throw new GatewayError("disabled", "该站点没有签到功能");
-      throw error;
+    const info = ctx.site.info || {};
+    const variant = checkinVariant(ctx);
+    if (!variant) {
+      return emptyStatus("该站点使用外部自定义签到页面，网关无法自动签到；请在站点页面手动签到", false);
     }
-    if (typeof data.can_checkin !== "boolean") throw new GatewayError("upstream", "签到状态数据不完整");
-    if (data.user_id !== undefined && data.user_id !== null) ctx.session.userId = String(data.user_id);
-    if (typeof data.email === "string" && data.email) ctx.session.email = data.email;
-    const checkedIn = typeof data.checked_in === "boolean" ? data.checked_in : !data.can_checkin;
-    const min = finiteNumber(data.reward_min);
-    const max = finiteNumber(data.reward_max);
-    return {
-      enabled: true,
-      checkedIn,
-      canCheckin: data.can_checkin === true && !checkedIn,
-      balanceText: formatAmount(data.balance),
-      todayRewardText: checkedIn && finiteNumber(data.amount) !== null ? `+${formatAmount(data.amount)}` : null,
-      rewardRangeText: min !== null && max !== null && min !== max
-        ? `${formatAmount(min)} – ${formatAmount(max)}` : formatAmount(max ?? min),
-      periodKey: typeof data.period_key === "string" ? data.period_key.slice(0, 32) : null,
-      checkedInAt: isoOrNull(data.checked_in_at),
-      nextResetAt: isoOrNull(data.next_reset_at),
-      message: typeof data.message === "string" ? cleanMessage(data.message) : null,
-    };
+    let data;
+    let used = info.checkin?.variant === "v1" ? "v1" : info.checkin?.variant === "legacy" ? "legacy" : null;
+    try {
+      data = await readStatus(ctx, variant);
+    } catch (error) {
+      if (error.kind !== "missing") throw error;
+      // Route family moved (or was never detected): try the other one once, then remember it.
+      const other = variant === CHECKIN_VARIANTS.legacy ? "v1" : "legacy";
+      try {
+        data = await readStatus(ctx, CHECKIN_VARIANTS[other]);
+        rememberVariant(ctx, other);
+        used = other;
+      } catch (second) {
+        if (second.kind !== "missing") throw second;
+        info.checkin = null;
+        if (ctx.mark) ctx.mark.siteInfo = true;
+        throw new GatewayError("disabled", "该站点没有标准签到接口（可能使用外部签到页面），无法自动签到");
+      }
+    }
+    if (used === "legacy" || (used === null && variant === CHECKIN_VARIANTS.legacy)) return legacyStatus(data);
+    return v1Status(data);
   },
 
   async checkin(ctx) {
-    const res = await call(ctx, "POST", "/api/checkin", { auth: true });
-    const data = unwrap(res, "签到失败");
-    const amount = finiteNumber(data.amount);
+    const info = ctx.site.info || {};
+    if (info.checkin === null) throw new GatewayError("disabled", "该站点没有标准签到接口，无法自动签到");
+    const variant = checkinVariant(ctx);
+    const res = await call(ctx, "POST", variant.submit, { auth: true });
+    let data;
+    try {
+      data = unwrap(res, "签到失败");
+    } catch (error) {
+      const raw = `${error.message} ${rawMessage(res)}`;
+      if (DUPLICATE.test(raw)) throw new GatewayError("already", "今天已经签到过了");
+      if (DISABLED.test(raw)) throw new GatewayError("disabled", "站点未开启签到功能");
+      if (TURNSTILE.test(raw)) throw new GatewayError("attention", "站点要求人机验证，无法自动签到");
+      throw error;
+    }
+    const amount = finiteNumber(data.today_reward ?? data.amount ?? data.reward);
     return { rewardText: amount === null ? null : `+${formatAmount(amount)}` };
   },
 };
