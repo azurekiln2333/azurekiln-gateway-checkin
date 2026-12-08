@@ -69,7 +69,18 @@ test("protectFetch records auth headers, request secrets, Set-Cookie and respons
   assert.match(rendered.data.message, /contact support/);
 });
 
-test("session identifiers are sealed and legacy plaintext layout is migrated on persist", async () => {
+test("requestJson redacts bare response authorization tokens while retaining diagnostics", async () => {
+  const scope = new SecretScope();
+  const fetch = protectFetch(async () => new Response(JSON.stringify({ message: "rejected issued-short" }), {
+    status: 400, headers: { "Content-Type": "application/json", Authorization: "Bearer issued-short" },
+  }), () => scope);
+  const response = await requestJson("https://upstream.invalid/auth", { fetchImpl: fetch });
+  const rendered = scope.safeMessage(response.data.message);
+  assert.match(rendered, /rejected/);
+  assert.ok(!rendered.includes("issued-short"));
+});
+
+
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-secret-boundary-"));
   const box = SecretBox.load(root);
   const store = new Store(root, box, { timezone: "UTC" });

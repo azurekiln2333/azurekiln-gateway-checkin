@@ -79,9 +79,68 @@ export class Store {
     }
   }
 
+  #captureCandidate(items, current) {
+    if (!Array.isArray(items)) throw new TypeError("candidate collections must be arrays");
+    const currentById = new Map(current.map((item) => [item.id, item]));
+    const seen = new Set();
+    return items.map((item) => {
+      if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id) {
+        throw new TypeError("candidate items must have a non-empty id");
+      }
+      if (seen.has(item.id)) throw new TypeError(`duplicate candidate id: ${item.id}`);
+      seen.add(item.id);
+      const live = currentById.get(item.id);
+      return live === item
+        ? { id: item.id, live: true, value: null }
+        : { id: item.id, live: false, value: structuredClone(item) };
+    });
+  }
+
+  #materializeCandidate(plan, current) {
+    const currentById = new Map(current.map((item) => [item.id, item]));
+    return plan.map(({ id, live, value }) => {
+      if (live) {
+        const currentItem = currentById.get(id);
+        if (!currentItem) throw Object.assign(new Error(`candidate conflict: ${id}`), { code: "STORE_CANDIDATE_CONFLICT" });
+        return currentItem;
+      }
+      return structuredClone(value);
+    });
+  }
+
+  #publishCollection(name, nextItems) {
+    const current = this.state[name];
+    const currentById = new Map(current.map((item) => [item.id, item]));
+    this.state[name] = nextItems.map((item) => {
+      const live = currentById.get(item.id);
+      if (!live || live === item) return item;
+      for (const key of Object.keys(live)) delete live[key];
+      Object.assign(live, item);
+      return live;
+    });
+  }
+
   /** Serialize writes; snapshot current state when the queue reaches this write. */
   save() {
     const write = this.writing.then(() => this.#writeSnapshot(this.#snapshotState(this.state)));
+    this.writing = write.catch(() => {});
+    return write;
+  }
+
+  /** Atomically persist site/account candidates, publishing only after rename succeeds. */
+  commitAccounts({ sites, accounts }) {
+    const sitePlan = this.#captureCandidate(sites, this.sites);
+    const accountPlan = this.#captureCandidate(accounts, this.accounts);
+    const write = this.writing.then(() => {
+      const nextSites = this.#materializeCandidate(sitePlan, this.sites);
+      const nextAccounts = this.#materializeCandidate(accountPlan, this.accounts);
+      const nextState = structuredClone(this.state);
+      nextState.sites = nextSites;
+      nextState.accounts = nextAccounts;
+      this.#writeSnapshot(this.#snapshotState(nextState, this.state));
+      this.#publishCollection("sites", nextSites);
+      this.#publishCollection("accounts", nextAccounts);
+    });
     this.writing = write.catch(() => {});
     return write;
   }

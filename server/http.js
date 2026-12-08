@@ -67,7 +67,11 @@ export class SecretScope {
   rememberResponse(headers, data) {
     this.#rememberCookies(typeof headers.getSetCookie === "function" ? headers.getSetCookie() : []);
     for (const [key, value] of headers) {
-      if (/^(?:authorization|proxy-authorization|x-auth-session|x-access-token|x-refresh-token)$/i.test(key)) this.remember(value);
+      if (/^(?:authorization|proxy-authorization)$/i.test(key)) {
+        this.remember(value, value.replace(/^(?:Bearer|Basic)\s+/i, ""));
+      } else if (/^(?:x-auth-session|x-access-token|x-refresh-token)$/i.test(key)) {
+        this.remember(value);
+      }
     }
     this.rememberFields(data);
   }
