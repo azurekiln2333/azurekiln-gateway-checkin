@@ -71,8 +71,10 @@ against new ideas.
   `238efb4` PR browser job `147555218548` and `58ea246` PR browser job
   `147562599427` each passed 58/58, including the five new cases. This does not
   certify either whole run or the installed-extension gate.
-- [ ] Obtain a complete successful exact-head hosted run including packaging.
-- [ ] Complete installed-extension validation after the serialized bridge
+- [x] Obtain a complete successful exact-head hosted run including packaging:
+  `8c37fb2` PR `48118440489` and push `48118424771`, both OS suites 448/448,
+  browser 58/58, installed Chrome 2/2, Docker and packaging all successful.
+- [x] Complete installed-extension validation after the serialized bridge
   key-order repair; keep two trusted approvals and every strong assertion.
 - [ ] Obtain actual user-completed Cloudflare and cross-egress/session redemption
   acceptance. Synthetic helper/widget tests do not meet this separate gate.

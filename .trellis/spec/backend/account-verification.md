@@ -107,6 +107,17 @@ Retain cancel-B/retry-C and A/B replay assertions. Keep the original 14-case pan
 suite unchanged; installed-MV3 two-approval and live user acceptance are separate.
 Run all executable checks on GitHub-hosted Actions, never locally.
 
+The installed-extension fixture must prove its synthetic document was served:
+require a successful response with the fixed fixture header, exactly one matched
+and fulfilled document request, the HTML marker and script-ready flag, and zero
+owned renders before the second trusted approval. An extension-created window's
+initial navigation can precede Playwright interception. After its actual Page is
+attached, install the fixture with one exact same-origin `/login` navigation;
+keep DNS/network fail-closed guards and bind the subsequent approval to the new
+browser document ID. Never inject fallback globals or retry navigation until it
+passes. This exercises the real two-approval IPC path, not initial-navigation
+interception or live Cloudflare acceptance.
+
 ## 7. Wrong vs correct
 
 ```js

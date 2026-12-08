@@ -4,15 +4,29 @@
 - [x] Obtain user consent to create the parent and continue existing work.
 - [x] Notify all four workers of coordinator wA6:p8, original ownership and hosted-only validation.
 - [x] Complete base verification/fixes and preserve the finding-to-test matrix.
-- [ ] Confirm parity and adapter owners cover their review findings.
+- [x] Confirm parity and adapter owners cover their review findings.
 - [x] Re-review and merge PR #3 only after successful applicable jobs.
 - [x] Update and merge PR #4 with browser coverage.
-- [ ] Integrate adapters, parity, then notifications; reconcile shared contracts at each step.
-- [ ] Link existing task records after integration; retain incomplete status honestly.
-- [ ] Update Node/Vue specs and journal using verified contracts.
+- [x] Integrate adapters, parity, then notifications; reconcile shared contracts at each step.
+- [x] Link existing task records after integration; retain incomplete status honestly.
+- [x] Update Node/Vue specs and journal using verified contracts.
 - [ ] Audit legacy features and redacted live outcomes; handle required human challenges as blockers.
 - [ ] Verify latest main workflows; close superseded PRs only after parity; clean branches/worktrees per policy.
-- [ ] Deliver the authorized GHCR pull Compose, build override and scoped Watchtower configuration; verify both configurations on hosted CI and publish the tested image.
+- [x] Deliver the authorized GHCR pull Compose, build override and scoped Watchtower configuration; verify both configurations on hosted CI and publish the tested image.
+
+## Delivery checkpoint: 2026-12-09
+
+PR #7 merged as `d6fa166ed98b6696a2dd7942dd860771b03d9aa0` after exact-head
+`8c37fb2` passed PR `48118440489` and push `48118424771`. Both OS suites passed
+448/448, browser 58/58, installed Chrome 2/2, Docker and package jobs succeeded.
+Main push `48120414497` then passed all applicable jobs, including publication
+and an anonymous exact-digest pull under an empty Docker configuration.
+
+The first published image digest is
+`sha256:432ebe4ff2bd6d284602952e294fc546a81a990908b04c15c97882bd9ade6446`,
+172230692 bytes (164.25 MiB), linux/amd64. It is the parity delivery, not evidence
+for the subsequent notification integration. Real user-completed Cloudflare and
+cross-egress acceptance remain unverified and are not inferred from hosted mocks.
 
 ## Validation
 
@@ -40,4 +54,5 @@ These checkpoints do not certify later revisions or integrated main.
 - The 24-finding base matrix has been refreshed from p2's expanded source review. Shared contracts remain in the base child's research/context-contract.md.
 - p4 was restarted after repeated UND_ERR_SOCKET failures, restored to Sol/max and given the full notification task and ownership boundaries. Existing uncommitted implementation was preserved.
 - No feature PR has been merged at this checkpoint. Adapter review and notification implementation remain active.
+
 

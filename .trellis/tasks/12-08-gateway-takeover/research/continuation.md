@@ -1,5 +1,35 @@
 # Continuation and delegation contract
 
+## Current coordinator checkpoint — 2026-12-09
+
+This section supersedes all earlier ownership/status below. Coordinator wA6:p9
+merged #7 as d6fa166ed98b6696a2dd7942dd860771b03d9aa0, then #6 as
+d2b9d2500147829e3aca195a9ac7bb2acdcf60cb. PR #7 head8c37fb2 passed both
+48118440489/48118424771 (448/448 each OS, browser58/58, installed2/2,
+Docker/package). PR #6 head527a788 passed both48123149646/48123142695
+(491/491 each OS plus browser, installed, Docker/package). Minimal merged
+notification hooks preserve parity ephemeral lifetimes, no-replay, checkpoints,
+confirmed timelines and the shared Store FIFO; independent source review passed.
+
+Main d6fa166 run48120414497 succeeded including GHCR publication and a fresh,
+anonymous exact-digest pull. Published digest432ebe4ff2bd6d284602952e294fc546a81a990908b04c15c97882bd9ade6446
+has size172230692bytes (164.25MiB), linux/amd64. No public-visibility manual
+bootstrap was needed. The final notification main still needs its own completed
+publication run/digest; read current GitHub state rather than reuse this image.
+
+All source windows have been handed back. Parity worktree is detached/recycled
+and its local/remote branch removed. Legacy tip37761be87b2f415aaa545353296cf69847006d30
+is preserved by remote archive/feat/gateway-accounts. Remaining mechanical
+cleanup is legacy PR/branch closure and notify worktree recycle after final main
+publication. Keep exact final main/run/image evidence in the final delivery.
+No new features or extra tests are authorized by this closeout.
+
+Real user-completed Cloudflare and cross-egress acceptance remain unobserved;
+synthetic hosted success is not real upstream acceptance. No production host was
+specified or deployed. The release consists of publicly pullable image plus
+revision-matched extension source and documented Compose instructions.
+
+
 ## Current coordinator checkpoint — 2026-12-08 19:46 +08
 
 This section supersedes older ownership and status below. Continue the user's
