@@ -51,6 +51,7 @@ export class VerificationBroker {
 
   begin({ panel, request, userGesture }) {
     if (userGesture !== true) throw new TypeError("Explicit toolbar approval is required");
+    this.snapshot(); // A stale slot must not block the next explicit approval.
     if (this.#entry) throw new Error("Cancel the current verification before starting another");
     const normalized = normalizeRequest(request);
     const identity = documentIdentity(panel);

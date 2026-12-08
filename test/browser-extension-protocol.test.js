@@ -138,6 +138,16 @@ test("worker restart and closed-popup cancellation require fresh authorization",
   assert.throws(() => freshWorker.arm({ upstream, userGesture: true }), { code: "SESSION_LOST" });
 });
 
+test("expired slot permits a new explicit approval without requiring cancellation", () => {
+  let now = 1000;
+  const broker = begin(() => now);
+  now += REQUEST_TTL_MS;
+  const next = request({ requestNonce: "anotherrequestabcdefghij" });
+  broker.begin({ panel, request: next, userGesture: true });
+  assert.equal(broker.snapshot().request.requestNonce, next.requestNonce);
+  assert.equal(broker.snapshot().expiresAt, now + REQUEST_TTL_MS);
+});
+
 test("broker snapshots are copies, not authority that callers can mutate", () => {
   const broker = arm();
   const snapshot = broker.snapshot(); snapshot.request.accountId = "other"; snapshot.panel.documentId = "other";
