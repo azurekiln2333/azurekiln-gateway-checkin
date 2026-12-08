@@ -19,7 +19,7 @@ services:
       APP_SECRET: "${APP_SECRET:-}"
     ports:
       # 保持默认只监听宿主机回环；对外开放前设置 ADMIN_PASSWORD 并配置 HTTPS。
-      - "${GATEWAY_BIND_HOST:-127.0.0.1}:${GATEWAY_PORT:-8765}:${PORT:-8765}"
+      - "${GATEWAY_BIND_HOST:-127.0.0.1}:${GATEWAY_PORT:-21831}:${PORT:-8765}"
     volumes:
       - gateway-data:/data
     labels:
