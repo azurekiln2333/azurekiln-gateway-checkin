@@ -95,7 +95,8 @@ export class Engine {
         password: secrets.password,
         totp: secrets.totp,
         userId: account.userId || "",
-        // One-shot Turnstile response for this call only; never persisted.
+        // One-shot Turnstile answer for this call only; never persisted, never
+        // logged, and cleared when the operation ends.
         turnstile: "",
       },
       session: {

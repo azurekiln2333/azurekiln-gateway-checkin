@@ -70,10 +70,11 @@ Activity event: `{ id, at, accountId, siteId, kind, ok, message }` (newest first
 | PUT | /api/sites/:id | `{ name?, baseUrl? }` | `{ site }` |
 | DELETE | /api/sites/:id | – | `{ ok: true }` (also deletes its accounts) |
 | POST | /api/accounts | AccountInput + `{ siteId }` | `{ account, verify }` |
+| POST | /api/accounts/preview | AccountInput + `{ siteId }` | `{ status, ok, message, needCode, needTurnstile, turnstileKind }` |
+| POST | /api/accounts/checkin-once | AccountInput + `{ siteId }` | `{ status, ok, message, rewardText, checkedInAt, needCode, needTurnstile, turnstileKind }` |
 | PUT | /api/accounts/:id | AccountInput (partial) | `{ account, verify }` |
 | DELETE | /api/accounts/:id | – | `{ ok: true }` |
-| POST | /api/accounts/:id/status | – | `{ account }` |
-| POST | /api/accounts/:id/checkin | `{ turnstile? }` | `{ account }` |
+| POST | /api/accounts/:id/status | – | `{ account }` || POST | /api/accounts/:id/checkin | `{ turnstile? }` | `{ account }` |
 | POST | /api/accounts/:id/login | `{ code?, turnstile? }` | `{ account }` |
 | POST | /api/accounts/:id/refresh | `{ turnstile? }` | `{ account }` |
 | POST | /api/checkin-all | – | `202 { batch }` (runs in background) |
@@ -88,10 +89,20 @@ every other endpoint answers 401 `AUTH_REQUIRED` and `/api/state` returns only `
 `batch = { running: bool, total, done, startedAt, finishedAt, results: [{ accountId, siteId, label, siteName, gateway, currentLabel, result, message, rewardText: string|null, at }] }`.
 Each account appends one result as it is processed, which the UI shows as an expandable list.
 
-`turnstile` is an optional, single-use human-verification result (≤4096 chars, no whitespace).
-The New API server reads it from the `?turnstile=` query parameter, so the local server forwards
-it as-is to the upstream request. It is never stored, persisted or echoed back; a malformed value
-returns `400 BAD_REQUEST`. `POST`/`PUT /api/accounts` also accept the field for post-save verification.
+`turnstile` is forwarded for **every** auth mode, including `token`. The New API
+check-in middleware guards check-in as well as login, so a token account still
+needs a human result; refusing it would drop a capability the previous page had.
+
+`code` on `/api/accounts/:id/login` accepts a 6–8 digit authenticator code **or** an alphanumeric
+recovery code (for example `ABCD-EF12`), matching the reference `VerifyTwoFactorCode()`. Anything
+else is refused locally with `400` before reaching the site.
+
+`POST /api/accounts/preview` checks credentials without storing anything: it builds an ephemeral
+account, reads the live status and returns it. The account is never written to `state.json`, no
+activity entry is recorded, and a rotated token is discarded with the request. `POST
+/api/accounts/checkin-once` does the same for a single manual check-in: it reads the status, submits
+one check-in when eligible, reports the reward, and still writes nothing. Together they cover the
+“query / check in without saving” path the previous page offered.
 
 ## Import and export
 

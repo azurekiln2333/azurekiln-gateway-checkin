@@ -63,16 +63,13 @@ function turnstileValue(value) {
 }
 
 /**
- * Turnstile only guards a password login. A token account has no login step, so
- * a one-shot result is refused instead of being forwarded to an endpoint that
- * never reads it.
+ * Turnstile answers are forwarded for every auth mode. The New API check-in
+ * middleware (`middleware/turnstile-check.go`) guards check-in too, so a token
+ * account provably still needs the one-shot result; refusing it here would
+ * remove a capability the previous page had.
  */
-function actionTurnstile(account, body) {
-  const value = turnstileValue(body.turnstile);
-  if (value && account.authMode !== "password") {
-    throw bad("该账号使用令牌方式，无需也无法提供人机验证结果");
-  }
-  return value;
+function actionTurnstile(body) {
+  return turnstileValue(body.turnstile);
 }
 
 function send(res, status, body, headers = {}) {
@@ -285,6 +282,32 @@ export function createApp(options = {}) {
         throw bad("请至少填写 Access Token 或 Refresh Token");
       }
     }
+  }
+
+  /** A throwaway account used only by the one-off preview / check-in endpoints. */
+  function ephemeralAccount(site) {
+    return {
+      id: `preview_${randomId("acct")}`,
+      siteId: site.id,
+      createdAt: new Date().toISOString(),
+      enabled: true,
+      username: "",
+      userId: "",
+      secrets: {},
+      history: [],
+    };
+  }
+
+  /** Public shape shared by the one-off endpoints; never includes secrets. */
+  function previewView(account, ok, message) {
+    return {
+      status: account.status || null,
+      needCode: Boolean(account.needCode),
+      needTurnstile: Boolean(account.needTurnstile),
+      turnstileKind: account.turnstileKind || null,
+      ok,
+      message,
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -624,6 +647,66 @@ export function createApp(options = {}) {
       await store.save();
       return { ok: true };
     }],
+    ["POST", /^\/api\/accounts\/preview$/, async (req, res, body) => {
+      // One-off query: nothing is written to state.json, the account is never
+      // stored, and only the public status view is returned. The legacy page
+      // offered this so a token could be checked before saving it.
+      const site = store.site(body.siteId);
+      if (!site) throw bad("请选择站点");
+      const account = ephemeralAccount(site);
+      applyAccountInput(account, body, { creating: true });
+      const ctx = engine.context(account);
+      ctx.creds.turnstile = actionTurnstile(body);
+      const adapter = engine.adapter(ctx.site);
+      let ok = true;
+      let message = "查询成功";
+      try {
+        await engine.readStatus(account, ctx, adapter);
+      } catch (error) {
+        ok = false;
+        message = error.message;
+        engine.setAttention(account, error);
+      }
+      // Intentionally no engine.persist / store.save: the rotated credentials and
+      // this account are discarded with the request.
+      return previewView(account, ok, message);
+    }],
+    ["POST", /^\/api\/accounts\/checkin-once$/, async (req, res, body) => {
+      // One-off manual check-in on unsaved credentials. Like `preview`, nothing
+      // reaches state.json: the legacy page could sign in and check in without
+      // storing an account, and that path must stay available.
+      const site = store.site(body.siteId);
+      if (!site) throw bad("请选择站点");
+      const account = ephemeralAccount(site);
+      applyAccountInput(account, body, { creating: true });
+      const ctx = engine.context(account);
+      ctx.creds.turnstile = actionTurnstile(body);
+      const adapter = engine.adapter(ctx.site);
+      let ok = true;
+      let message = "签到成功";
+      let rewardText = null;
+      try {
+        const before = await engine.readStatus(account, ctx, adapter);
+        if (before.checkedIn) {
+          message = "今天已签到";
+          rewardText = before.todayRewardText || null;
+        } else if (!before.canCheckin) {
+          ok = false;
+          message = before.message || "当前不可签到";
+        } else {
+          const done = await adapter.checkin(ctx);
+          rewardText = done.rewardText || null;
+          message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
+          // Confirm by reading status, exactly like the stored-account path.
+          await engine.readStatus(account, ctx, adapter).catch(() => null);
+        }
+      } catch (error) {
+        ok = false;
+        message = error.message;
+        engine.setAttention(account, error);
+      }
+      return { ...previewView(account, ok, message), rewardText, checkedInAt: account.status?.checkedInAt || null };
+    }],
     ["POST", /^\/api\/accounts$/, async (req, res, body) => {
       const site = store.site(body.siteId);
       if (!site) throw bad("请选择站点");
@@ -675,14 +758,16 @@ export function createApp(options = {}) {
     ["POST", /^\/api\/accounts\/([\w-]+)\/checkin$/, async (req, res, body, [, id]) => {
       const account = store.account(id);
       if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      return { account: engine.view(await engine.checkin(id, "manual", { turnstile: actionTurnstile(account, body) })) };
+      return { account: engine.view(await engine.checkin(id, "manual", { turnstile: actionTurnstile(body) })) };
     }],
     ["POST", /^\/api\/accounts\/([\w-]+)\/login$/, async (req, res, body, [, id]) => {
       const account = store.account(id);
       if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
       const code = typeof body.code === "string" ? body.code.trim() : "";
-      if (code && !/^\d{6,8}$/.test(code)) throw bad("验证码应为 6–8 位数字");
-      const turnstile = actionTurnstile(account, body);
+      // Accept a 6–8 digit code or an alphanumeric recovery code (the New API
+      // reference accepts `VerifyTwoFactorCode()` recovery codes such as ABCD-EF12).
+      if (code && !/^[A-Za-z0-9][A-Za-z0-9-]{3,62}$/.test(code)) throw bad("验证码或恢复码格式不正确");
+      const turnstile = actionTurnstile(body);
       let message = "登录成功";
       let ok = true;
       await engine.login(id, { code, turnstile }).catch((error) => {
@@ -694,7 +779,7 @@ export function createApp(options = {}) {
     ["POST", /^\/api\/accounts\/([\w-]+)\/refresh$/, async (req, res, body, [, id]) => {
       const account = store.account(id);
       if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      const turnstile = actionTurnstile(account, body);
+      const turnstile = actionTurnstile(body);
       let message = "凭证已续期";
       let ok = true;
       await engine.renew(id, { turnstile }).catch((error) => {
