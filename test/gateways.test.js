@@ -290,6 +290,26 @@ test("New API: encrypted password, login verification flow and session refresh",
   }
 });
 
+test("New API: login-as-check-in is detected and can be toggled per site", async () => {
+  const routes = {
+    "GET /api/status": () => json(200, { success: true, data: { system_name: "Agent Router", turnstile_check: false } }),
+    "GET /api/user/checkin": () => json(200, { success: false, message: "无权进行此操作，权限不足" }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const { app } = tempApp(fetchImpl);
+  const http = await listen(app);
+  try {
+    let res = await http.call("POST", "/api/sites", { gateway: "newapi", baseUrl: "https://agentrouter.org" });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.site.info.loginCheckin, true);
+    res = await http.call("PUT", `/api/sites/${res.data.site.id}`, { loginCheckin: false });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.site.info.loginCheckin, false);
+  } finally {
+    await http.close();
+  }
+});
+
 function rawRequest(port, { method = "GET", path: pathname = "/", headers = {} }) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port, method, path: pathname, headers }, (res) => {
