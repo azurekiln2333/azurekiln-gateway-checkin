@@ -165,7 +165,10 @@ function retainedSession(f, loginAnswer, checkinAnswers) {
 }
 async function binding(page, kind) {
   await expect(page.getByRole("dialog", { name: "人机验证", exact: true })).toBeVisible();
-  if (kind) await expect(page.locator("#gc-verification-request")).toContainText(`"kind":"${kind}"`);
+  if (kind) await expect.poll(async () => {
+    const request = JSON.parse(await page.locator("#gc-verification-request").textContent());
+    return request.kind;
+  }).toBe(kind);
   return JSON.parse(await page.locator("#gc-verification-request").textContent());
 }
 async function deliver(page, request, token) {
