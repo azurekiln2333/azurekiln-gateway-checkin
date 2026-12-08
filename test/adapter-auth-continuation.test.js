@@ -144,3 +144,76 @@ for (const source of ["explicit code", "saved TOTP"]) {
     assert.equal(clears, 1);
   });
 }
+
+for (const source of ["explicit code", "saved TOTP"]) {
+  test(`Sub2API initial inline ${source} rejection resumes the same temp token without another login`, async () => {
+    const tempToken = "synthetic-inline-temp-token";
+    let pending = null;
+    let loginCount = 0;
+    let factorCount = 0;
+    let clearCount = 0;
+    const saved = [];
+    const calls = [];
+    const ctx = {
+      site: { baseUrl: "https://sub2api.example.test", info: {} },
+      creds: {
+        username: "synthetic@example.test", password: "synthetic-password", totp: source === "saved TOTP" ? SEED : "",
+        turnstile: A,
+      },
+      session: { accessToken: "", refreshToken: "", cookies: new CookieJar() },
+      timeoutMs: 5000, note() {}, rememberSecrets() {},
+      setPending(value) { pending = value; saved.push(value); },
+      takePending() { return pending; },
+      clearPending() { pending = null; clearCount += 1; },
+      fetch: async (input, init) => {
+        const url = new URL(input);
+        const body = init.body ? JSON.parse(init.body) : null;
+        calls.push({ path: url.pathname, body, input: ctx.creds.turnstile, pending });
+        if (url.pathname === "/api/v1/auth/login") {
+          loginCount += 1;
+          if (loginCount !== 1) return json(401, { code: 401, message: "unexpected password login retry" });
+          return json(200, { code: 0, data: { requires_2fa: true, temp_token: tempToken } });
+        }
+        if (url.pathname === "/api/v1/auth/login/2fa") {
+          factorCount += 1;
+          assert.equal(body.temp_token, tempToken, "resume the original temporary token");
+          if (factorCount === 1) return json(400, { code: 400, message: "验证码错误" });
+          assert.equal(source === "explicit code" ? body.totp_code === CODE
+            : [-30000, 0, 30000].some((offset) => body.totp_code === totp(SEED, Date.now() + offset)), true);
+          return json(200, { code: 0, data: { access_token: "synthetic-inline-access", refresh_token: "synthetic-inline-refresh", expires_in: 3600 } });
+        }
+        return json(404, null);
+      },
+    };
+    const firstCode = source === "explicit code" ? "000000" : "";
+    const retryCode = source === "explicit code" ? CODE : "";
+    await assert.rejects(() => sub2api.login(ctx, { code: firstCode }), (error) => error.kind === "attention");
+    const retained = pending;
+    const beforeRetry = Date.now();
+    assert.equal(retained?.token, tempToken, "store the challenge before the first inline factor POST");
+    assert.ok(retained.expiresAt > beforeRetry && retained.expiresAt <= beforeRetry + 5 * 60000);
+    assert.equal(calls.find((call) => call.path === "/api/v1/auth/login/2fa").pending, retained);
+    assert.equal(clearCount, 0, "a rejected factor must preserve pending");
+    assert.equal(ctx.creds.turnstile, "", "the password login answer remains consumed");
+    assert.deepEqual(calls[0].body, { email: "synthetic@example.test", password: "synthetic-password", turnstile_token: A });
+    assert.deepEqual(calls[1].body, { temp_token: tempToken, totp_code: calls[1].body.totp_code });
+    assert.equal(typeof calls[1].body.totp_code, "string");
+    assert.equal(calls[1].body.totp_code.length, 6, "inline factor uses explicit code or calculated TOTP");
+    if (source === "explicit code") assert.equal(calls[1].body.totp_code, "000000");
+    else assert.ok([-30000, 0, 30000].some((offset) => calls[1].body.totp_code === totp(SEED, Date.now() + offset)));
+    assert.equal(Object.hasOwn(retained, "code"), false, "never persist a manual code in pending state");
+
+    await sub2api.login(ctx, { code: retryCode });
+    assert.equal(loginCount, 1, "corrected code must not send another password login");
+    assert.equal(factorCount, 2);
+    assert.equal(saved.length, 1, "retry must retain the same pending deadline");
+    assert.equal(pending, null, "successful adoption clears pending");
+    assert.equal(clearCount, 1);
+    assert.equal(ctx.session.accessToken, "synthetic-inline-access");
+    assert.deepEqual(calls.map(({ path }) => path), [
+      "/api/v1/auth/login", "/api/v1/auth/login/2fa", "/api/v1/auth/login/2fa",
+    ]);
+    assert.deepEqual(calls.map(({ input }) => input), ["", "", ""]);
+    assert.equal(calls[2].pending, retained);
+  });
+}
