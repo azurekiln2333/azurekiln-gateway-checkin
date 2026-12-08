@@ -11,7 +11,8 @@ const test = base.extend({
   verificationApp: async ({}, use) => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-verification-panel-"));
     const model = { protectLogin: true, protectFactor: false, require2fa: false, checked: false,
-      logins: 0, loginAttempts: 0, factors: 0, checkins: 0, used: new Set(), cookies: new Set(), pending: new Set() };
+      logins: 0, loginAttempts: 0, factors: 0, checkins: 0, statusCalls: 0,
+      used: new Set(), cookies: new Set(), pending: new Set() };
     const user = { id: 7, username: "alice", email: "alice@example.invalid", quota: 1000000 };
     const reply = (status, data, cookie) => new Response(JSON.stringify(data), { status,
       headers: { "Content-Type": "application/json", ...(cookie ? { "Set-Cookie": cookie } : {}) } });
@@ -63,9 +64,12 @@ const test = base.extend({
         const authed = [...model.cookies].some((value) => cookie.includes(`session=${value}`));
         if (!authed) return reply(401, { success: false, message: "not logged in" });
         if (route === "GET /api/user/self") return reply(200, { success: true, data: user });
-        if (route === "GET /api/user/checkin") return reply(200, { success: true, data: {
-          enabled: true, min_quota: 0, max_quota: 0, stats: { checked_in_today: model.checked, records: [] },
-        } });
+        if (route === "GET /api/user/checkin") {
+          model.statusCalls += 1;
+          return reply(200, { success: true, data: {
+            enabled: true, min_quota: 0, max_quota: 0, stats: { checked_in_today: model.checked, records: [] },
+          } });
+        }
         if (route === "POST /api/user/checkin") {
           model.checkins += 1;
           model.checked = true;
@@ -98,6 +102,8 @@ async function openForm(page, fixture) {
 }
 
 async function complete(page, token, { forged = false } = {}) {
+  // Synthetic answers must obey the real controller's token byte contract.
+  expect(token).toMatch(/^[^\s\u0000-\u001f\u007f]{1,4096}$/);
   await expect(page.getByRole("dialog", { name: "人机验证", exact: true })).toBeVisible();
   const request = await page.locator("#gc-verification-request").textContent();
   await page.evaluate(({ request, token, forged }) => {
@@ -178,8 +184,10 @@ test("saved check-in continues after login verification and recovery code withou
   const binding = await complete(page, "login-for-checkin-A");
   expect(binding.action).toBe("checkin");
   const code = page.getByRole("dialog", { name: "两步验证", exact: true });
+  await expect(page.getByRole("dialog", { name: "人机验证", exact: true })).toBeHidden();
   await expect(code).toBeVisible();
-  await code.getByRole("textbox").fill("ABCD-EF12");
+  await expect(code.locator(".code-input")).toBeVisible();
+  await code.locator(".code-input").fill("ABCD-EF12");
   await code.getByRole("button", { name: "验证", exact: true }).click();
   await expect(code).toBeHidden();
   await expect(card).toContainText("今日已签");
@@ -211,6 +219,103 @@ test("unsaved factor asks for a fresh answer B, retains its pending session and 
   expect(f.app.engine.pending.size).toBe(0);
 });
 
+for (const [action, recovery] of [["status", false], ["status", true], ["refresh", false], ["refresh", true]]) {
+  test(`saved ${action} resumes its original action after verification${recovery ? " and recovery" : ""} without another login or check-in`, async ({ page, verificationApp: f }) => {
+    const form = await openForm(page, f);
+    await form.getByRole("button", { name: "保存并验证", exact: true }).click();
+    const human = page.getByRole("dialog", { name: "人机验证", exact: true });
+    await expect(human).toBeVisible();
+    const id = f.app.store.accounts[0].id;
+    await human.getByRole("button", { name: "取消验证", exact: true }).click();
+    await expect(human).toBeHidden();
+    const editor = page.getByRole("dialog", { name: "编辑账号", exact: true });
+    await expect(editor).toContainText("已取消人机验证");
+    await editor.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(editor).toBeHidden();
+
+    // This conventional-cookie fixture renews by password login. The panel's
+    // refresh intent must survive both that fallback and optional 2FA.
+    f.model.require2fa = recovery;
+    f.model.protectFactor = recovery;
+    const loginAttempts = f.model.loginAttempts;
+    const statusCalls = f.model.statusCalls;
+    const answerA = `${action}-login-A`;
+    const answerB = `${action}-factor-B`;
+    const actionRoot = `${f.url}/api/accounts/${id}/`;
+    const panelWrites = [];
+    const observe = (outgoing) => {
+      if (outgoing.method() === "POST" && outgoing.url().startsWith(actionRoot)) {
+        panelWrites.push({ action: outgoing.url().slice(actionRoot.length), body: outgoing.postDataJSON() });
+      }
+    };
+    page.on("request", observe);
+    try {
+      const card = page.getByRole("article").filter({ hasText: "保留的验证表单" });
+      if (action === "status") await card.getByRole("button", { name: "刷新状态", exact: true }).click();
+      else {
+        await card.getByRole("button", { name: "更多操作", exact: true }).click();
+        await card.getByRole("menuitem", { name: "立即续期", exact: true }).click();
+      }
+      // Status must return to the real status route after authentication. A
+      // completed renewal must stop, not force a second password/factor flow.
+      const finalAction = action === "status" ? "status" : recovery ? "login" : "refresh";
+      const completed = () => page.waitForResponse(async (incoming) => incoming.request().method() === "POST"
+        && incoming.url() === actionRoot + finalAction && (await incoming.json()).ok === true);
+      let first;
+      let response;
+      const code = page.getByRole("dialog", { name: "两步验证", exact: true });
+      if (recovery) {
+        first = await complete(page, answerA);
+        await expect(human).toBeHidden();
+        await expect(code).toBeVisible();
+        await expect(code.locator(".code-input")).toBeVisible();
+        await code.locator(".code-input").fill("ABCD-EF12");
+        await code.getByRole("button", { name: "验证", exact: true }).click();
+        await expect(human).toBeVisible();
+        const [finished, second] = await Promise.all([completed(), complete(page, answerB)]);
+        response = finished;
+        expect(second).toMatchObject({ accountId: id, action, kind: "login" });
+        expect(second.requestNonce).not.toBe(first.requestNonce);
+      } else {
+        [response, first] = await Promise.all([completed(), complete(page, answerA)]);
+      }
+      expect(first).toMatchObject({ accountId: id, action, kind: "login" });
+      expect(response.status()).toBe(200);
+      const result = await response.json();
+      expect(result.account).toMatchObject({ id, attention: null, needCode: false, needTurnstile: false });
+      await expect(code).toBeHidden();
+      await expect(human).toBeHidden();
+      await expect(page.locator("#gc-verification-request")).toHaveCount(0);
+      await expect(card).toContainText("凭证有效");
+      await expect(card).toContainText(action === "status" || recovery ? "可签到" : "待刷新");
+      await expect(card).not.toContainText("需处理");
+      await expect(card.getByRole("button", { name: "刷新状态", exact: true })).toBeEnabled();
+      expect(panelWrites).toEqual([
+        { action, body: {} },
+        { action: action === "status" ? "login" : "refresh", body: { turnstile: answerA } },
+        ...(recovery ? [
+          { action: "login", body: { code: "ABCD-EF12" } },
+          { action: "login", body: { code: "ABCD-EF12", turnstile: answerB } },
+        ] : []),
+        ...(action === "status" ? [{ action: "status", body: {} }] : []),
+      ]);
+      expect(f.model.loginAttempts).toBe(loginAttempts + 2);
+      expect(f.model.logins).toBe(1);
+      expect(f.model.factors).toBe(recovery ? 1 : 0);
+      expect(f.model.statusCalls).toBe(statusCalls + (action === "status" ? 2 : recovery ? 1 : 0));
+      expect(f.model.checkins).toBe(0);
+      expect([...f.model.used]).toEqual(recovery ? [answerA, answerB] : [answerA]);
+      expect(f.app.store.accounts).toHaveLength(1);
+      expect(f.app.store.accounts[0].id).toBe(id);
+      expect(f.app.engine.pending.size).toBe(0);
+      for (const secret of [answerA, answerB, "ABCD-EF12"]) expect(JSON.stringify(result)).not.toContain(secret);
+      expectNoTransient(f, answerA, answerB, "ABCD-EF12");
+    } finally {
+      page.off("request", observe);
+    }
+  });
+}
+
 for (const change of ["public identity", "deletion"]) {
   for (const dialogKind of ["recovery", "saved editor"]) {
     test(`${dialogKind} cancels a stale answer after another client's ${change} reaches the real poll`, async ({ page, request, verificationApp: f }) => {
@@ -226,9 +331,12 @@ for (const change of ["public identity", "deletion"]) {
         f.model.require2fa = true;
         f.model.protectFactor = true;
         await page.getByRole("article").filter({ hasText: "保留的验证表单" }).getByRole("button", { name: "立即签到", exact: true }).click();
-        await complete(page, `bound-login-${change}`);
+        await complete(page, `bound-login-${change.replaceAll(" ", "-")}`);
         target = page.getByRole("dialog", { name: "两步验证", exact: true });
-        await target.getByRole("textbox").fill("ABCD-EF12");
+        await expect(human).toBeHidden();
+        await expect(target).toBeVisible();
+        await expect(target.locator(".code-input")).toBeVisible();
+        await target.locator(".code-input").fill("ABCD-EF12");
         await target.getByRole("button", { name: "验证", exact: true }).click();
         await expect(human).toBeVisible();
       }
@@ -271,7 +379,7 @@ for (const change of ["public identity", "deletion"]) {
         }, { binding: staleBinding, token: "stale-bound-answer-B" });
         // Exercise the old dialog's ordinary Enter path as well as the delayed
         // answer: neither may revive the invalidated identity.
-        await target.getByRole("textbox").first().press("Enter");
+        await target.locator(dialogKind === "recovery" ? ".code-input" : "#acc-user").press("Enter");
         await expect(target.getByRole("button", { name: dialogKind === "recovery" ? "验证" : "保存", exact: true })).toBeDisabled();
         expect(panelWrites).toEqual([]);
         expect(f.model.loginAttempts).toBe(loginAttempts);
