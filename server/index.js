@@ -377,11 +377,18 @@ export function createApp(options = {}) {
       if (store.sites.some((site) => site.gateway === body.gateway && site.baseUrl === baseUrl)) {
         throw new HttpError(409, "DUPLICATE", "这个站点已经添加过了");
       }
+      if (body.loginCheckin !== undefined) {
+        if (body.gateway !== "newapi") throw bad("只有 New API 站点支持「登录即签到」");
+        if (typeof body.loginCheckin !== "boolean") throw bad("「登录即签到」取值不正确");
+      }
       let detected = { name: "", info: {} };
       try {
         detected = await probe(body.gateway, baseUrl);
       } catch (error) {
         if (body.force !== true) throw error;
+      }
+      if (body.loginCheckin !== undefined) {
+        detected.info = { ...(detected.info || {}), loginCheckin: body.loginCheckin };
       }
       const site = {
         id: randomId("site"),
@@ -407,9 +414,18 @@ export function createApp(options = {}) {
           throw bad(error.message);
         }
       }
+      if (body.loginCheckin !== undefined) {
+        if (site.gateway !== "newapi") throw bad("只有 New API 站点支持「登录即签到」");
+        if (typeof body.loginCheckin !== "boolean") throw bad("「登录即签到」取值不正确");
+        site.info = { ...(site.info || {}), loginCheckin: body.loginCheckin };
+      }
       if (body.reprobe === true) {
         const detected = await probe(site.gateway, site.baseUrl).catch(() => null);
-        if (detected) site.info = detected.info;
+        if (detected) {
+          // Keep an explicit login-as-check-in choice made in the site dialog.
+          const chosen = site.info?.loginCheckin;
+          site.info = { ...detected.info, ...(chosen !== undefined ? { loginCheckin: chosen } : {}) };
+        }
       }
       await store.save();
       return { site: siteView(site) };

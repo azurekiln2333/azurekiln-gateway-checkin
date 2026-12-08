@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend adapter, engine, store and API changes must follow repository backend guidance."}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Vue site/account dialog changes must follow repository frontend guidance."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "The feature crosses adapter, persistence, API and Vue boundaries."}
+{"file": ".trellis/spec/backend/adapter-verification.md", "reason": "Adapter-owned one-shot consumption, complete reason masking, initial/pending OTP and success-only cleanup contracts."}
+{"file": ".trellis/tasks/12-08-site-adapters/research/browser-helper-contract.md", "reason": "Original-site popup parameters, exclusive callback, PoW hazards and unresolved live IP/session acceptance; extension ownership stays p3."}
+{"file": ".trellis/spec/guides/cloud-delivery.md", "reason": "Validation and packaging must remain GitHub-hosted."}

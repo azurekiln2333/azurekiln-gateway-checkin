@@ -17,6 +17,7 @@ const form = reactive({
   gateway: props.site?.gateway || props.presetGateway || "auto",
   baseUrl: props.site?.baseUrl || "",
   name: props.site?.name || "",
+  loginCheckin: props.site?.info?.loginCheckin === true,
 });
 const detected = ref(props.site ? { gateway: props.site.gateway, name: props.site.name, info: props.site.info || {} } : null);
 const probing = ref(false);
@@ -42,6 +43,7 @@ async function detect() {
     form.baseUrl = result.baseUrl;
     if (form.gateway === "auto") form.gateway = result.gateway;
     if (!form.name) form.name = result.name;
+    if (result.gateway === "newapi") form.loginCheckin = result.info?.loginCheckin === true;
   } catch (failure) {
     error.value = failure.message;
   } finally {
@@ -55,7 +57,10 @@ async function save() {
   saving.value = true;
   try {
     if (editing.value) {
-      await put(`/api/sites/${props.site.id}`, { name: form.name, baseUrl: form.baseUrl, reprobe: true });
+      await put(`/api/sites/${props.site.id}`, {
+        name: form.name, baseUrl: form.baseUrl, reprobe: true,
+        ...(form.gateway === "newapi" ? { loginCheckin: form.loginCheckin } : {}),
+      });
       toast("站点已更新", "success");
       await refresh();
       emit("close");
@@ -65,7 +70,10 @@ async function save() {
       await detect();
       if (form.gateway === "auto") return;
     }
-    const { site } = await post("/api/sites", { gateway: form.gateway, baseUrl: form.baseUrl, name: form.name });
+    const { site } = await post("/api/sites", {
+      gateway: form.gateway, baseUrl: form.baseUrl, name: form.name,
+      ...(form.gateway === "newapi" ? { loginCheckin: form.loginCheckin } : {}),
+    });
     toast(`已添加站点：${site.name}`, "success");
     await refresh();
     emit("created", site);
@@ -139,12 +147,23 @@ async function remove() {
           <span class="pill accent">{{ GATEWAY_LABEL[detected.gateway] }}</span>
           <span v-if="detected.info?.turnstile" class="pill warn">开启人机验证</span>
           <span v-if="detected.info?.encryption" class="pill">密码加密登录</span>
-          <span v-if="detected.info?.checkin === true" class="pill ok">支持签到</span>
-          <span v-if="detected.info?.checkin === false" class="pill danger">未发现签到接口</span>
+          <span v-if="detected.info?.checkin" class="pill ok">支持签到</span>
+          <span v-if="detected.info?.checkin?.variant" class="pill accent">签到接口：{{ detected.info.checkin.variant }}</span>
+          <span v-if="detected.info?.checkin === null || detected.gateway === 'newapi' && detected.info?.checkinEnabled === false && !detected.info?.loginCheckin" class="pill danger">未发现签到接口</span>
+          <span v-if="detected.info?.loginCheckin" class="pill warn">登录即签到</span>
+          <span v-if="detected.info?.powEnabled" class="pill warn">工作量证明</span>
           <span v-if="detected.info?.passwordLogin === false" class="pill warn">已关闭密码登录</span>
         </div>
       </div>
       <Icon name="checkCircle" />
+    </div>
+
+    <div v-if="form.gateway === 'newapi'" class="field">
+      <label class="switch-row">
+        <input v-model="form.loginCheckin" type="checkbox" />
+        <span class="grow">登录即签到</span>
+      </label>
+      <span class="hint">该站点不提供标准签到接口，每天重新登录一次即完成签到；状态以当天是否成功登录为准。</span>
     </div>
 
     <div class="field">

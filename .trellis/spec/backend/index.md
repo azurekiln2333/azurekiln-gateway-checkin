@@ -20,12 +20,13 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
 | [Notification Delivery](./notifications.md) | Encrypted channels, safe alerts and scheduled summaries | Implemented |
+| [Adapter Verification](./adapter-verification.md) | One-shot answers, public widget metadata and diagnostic masking | Documented |
 | [Account Operations](./account-operations.md) | Account locks, validation, credential checkpoints and durable saves | Defined |
 | [Hosted Delivery](./hosted-delivery.md) | Node/Vue hosted checks, packaging and exact-commit integration evidence | Defined |
 
 ## Quality check
 
-For account or storage changes, trace the full route → Engine → adapter → Store path against [Account Operations](./account-operations.md). Run syntax checks, node:test, the Vue build, browser tests where present, Docker smoke tests and packaging only through GitHub-hosted Actions. Read failures with gh; a successful old head does not validate a later change.
+For account or storage changes, trace the full route → Engine → adapter → Store path against [Account Operations](./account-operations.md). For adapter changes, also review [Adapter Verification](./adapter-verification.md), including initial/pending OTP and success-only cleanup. Run syntax checks, node:test, the Vue build, browser tests where present, Docker smoke tests and packaging only through GitHub-hosted Actions. Read failures with gh; a successful old head does not validate a later change.
 
 ---
 

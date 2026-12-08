@@ -27,8 +27,15 @@ All execution/syntax/tests/build/installs/packaging/browser checks run **only on
 - User subsequently confirmed #5 landed on main **04e3b01ce8e61d020c05ffb57f48a33708ebbbea** and authorized another no-ff main sync **after this current baseline merge commits/pushes and finishes hosted validation**. Current MERGE_HEAD remains pinned 3e894e1 even though shared remote-tracking origin/main moved during other-worker fetch. Do not compare the current merge to a moving origin/main as if #5 were accidentally removed; compare to MERGE_HEAD. Next #5 merge must preserve its secured ctx.mark/adapter implementation.
 - Do not issue records-only pushes that cancel active CI. Necessary regression/product commits follow each stable validation checkpoint; records closeout can be coordinated on main later. This file travels with the actual merge, not an extra standalone records push.
 
+## Main #5 synchronization — 2026-12-08 restored session
+
+- Resumed at clean **5133cdad6cac20b5ffd0a3a0832a4a626f11e628**, parents c24e8e1 + 3e894e1. Rechecked push **48041525318** through gh: all applicable jobs success, non-tag publication skipped; no failed logs. The coordinator explicitly authorized immediate fetch/no-ff merge of #5's latest main without another baseline gate.
+- Fetched and pinned **04e3b01ce8e61d020c05ffb57f48a33708ebbbea**, then ran `git merge --no-ff --no-commit origin/main` only in the notification worktree. Sole textual conflict: backend index, resolved by retaining both Notification Delivery and Adapter Verification. Other adapter/site/mock/test/docs changes are inherited from this verified main, not p4 edits to another owner's branch.
+- Full source reconciliation retained the exact reviewed Store security/candidate spine, notification same-FIFO save options, four synchronous capture-before-finish/enqueue-after-success hooks and checkin's pre-save detached daily candidate/outer cleanup. Main's ctx.mark publication remains inside scrub/checkpoint; current adapters, success-only pending compatibility and all added tests stay intact. Scheduler and notification service are unchanged by this merge, including occurrence runningDates and R14/R15.
+- Next independent change is the already-authorized hosted-only mixed regression slice: old/short/Unicode/one-time secrets through actual operation cleanup and detached attention delivery; failed finish/save without enqueue; real commitAccounts with daily/config/receipt FIFO/failure recovery. No PR merge or #7 sync before coordinator notice. Keep PR #6/task open/in_progress. Record this merge's actual SHA/runs with that next substantive regression commit, not a cancelling records-only push.
+
 ## Next execution checkpoint
 
-- Review complete resulting call chains and merge diff vs both fixed parents, then commit/push the authorized no-ff merge and inspect hosted outcomes.
+- Commit/push this authorized #5 baseline merge and inspect every hosted PR/push job to completion before the next push.
 - Land independent necessary regression/spec slices as small commits/pushes; avoid canceling a green evidence checkpoint by pushing while its workflow is unfinished. Read full failing job logs and repair only owned integration scope.
 - Report exact merge/fix SHAs/run evidence to coordinator wA6:p9; keep task in_progress/PR open and owned checkout clean. Do not merge PR #6 or mutate other checkouts.
