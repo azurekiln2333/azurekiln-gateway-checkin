@@ -272,7 +272,7 @@ export class Engine {
               message = "今天已签到";
             } else if (error.kind === "transient") {
               // Outcome unknown: confirm by reading status instead of posting again.
-              const after = await this.readStatus(account, ctx, adapter).catch(() => null);
+              const after = await this.confirmStatus(account, ctx, adapter);
               if (after?.checkedIn) {
                 result = "success";
                 rewardText = after.todayRewardText;
@@ -285,12 +285,13 @@ export class Engine {
             }
           }
           if (result === "success") {
-            const after = await this.readStatus(account, ctx, adapter).catch(() => null);
+            const after = await this.confirmStatus(account, ctx, adapter);
             if (after?.todayRewardText && !rewardText) rewardText = after.todayRewardText;
           }
         }
         this.clearAttention(account);
       } catch (error) {
+        if (error.code === "STORE_WRITE_FAILED") throw error;
         result = error.kind === "attention" ? "attention" : error.kind === "disabled" ? "unavailable" : "failed";
         message = error.message;
         this.setAttention(account, error);
@@ -304,6 +305,15 @@ export class Engine {
       await this.store.save();
       return account;
     });
+  }
+
+  async confirmStatus(account, ctx, adapter) {
+    try {
+      return await this.readStatus(account, ctx, adapter);
+    } catch (error) {
+      if (error.code === "STORE_WRITE_FAILED") throw error;
+      return null;
+    }
   }
 
   /** Force a fresh login (optionally completing a pending 2FA with a one-time code). */
