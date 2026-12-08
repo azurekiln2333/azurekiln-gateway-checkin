@@ -418,15 +418,18 @@ export function createApp(options = {}) {
       const verify = body.verify === false ? null : await engine.verify(account.id);
       return { account: engine.view(account), verify };
     }],
-    ["PUT", /^\/api\/accounts\/([\w-]+)$/, async (req, res, body, [, id]) => engine.exclusive(id, async () => {
-      const account = store.account(id);
-      if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      const changes = applyAccountInput(account, body, { creating: false });
-      if (changes.scheduleChanged) scheduler.reschedule(account, { save: false });
-      await store.save();
-      const verify = body.verify === true || (body.verify !== false && changes.verificationChanged) ? await engine.verifyUnlocked(account.id) : null;
+    ["PUT", /^\/api\/accounts\/([\w-]+)$/, async (req, res, body, [, id]) => {
+      const { account, verify } = await engine.exclusive(id, async () => {
+        const account = store.account(id);
+        if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
+        const changes = applyAccountInput(account, body, { creating: false });
+        if (changes.scheduleChanged) scheduler.reschedule(account, { save: false });
+        await store.save();
+        const verify = body.verify === true || (body.verify !== false && changes.verificationChanged) ? await engine.verifyUnlocked(account.id) : null;
+        return { account, verify };
+      });
       return { account: engine.view(account), verify };
-    })],
+    }],
     ["DELETE", /^\/api\/accounts\/([\w-]+)$/, async (req, res, body, [, id]) => {
       if (!store.account(id)) throw new HttpError(404, "NOT_FOUND", "账号不存在");
       store.state.accounts = store.accounts.filter((account) => account.id !== id);
