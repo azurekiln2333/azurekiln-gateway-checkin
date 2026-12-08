@@ -731,15 +731,15 @@ export function createApp(options = {}) {
       return { ok: true };
     }, { open: true }],
     ["GET", /^\/api\/state$/, (req) => (isAuthed(req) ? fullState(req) : { meta: meta(req) }), { open: true }],
-    ["PUT", /^\/api\/settings$/, (req, res, body) => {
+    ["PUT", /^\/api\/settings$/, (req, res, body) => structuralWrite(async () => {
       if (body.timezone !== undefined) {
         if (typeof body.timezone !== "string" || !isValidTimeZone(body.timezone)) throw bad("时区无效");
         store.settings.timezone = body.timezone;
-        scheduler.rescheduleAll();
+        scheduler.rescheduleAll({ save: false });
       }
-      store.save();
+      await store.save();
       return { settings: { ...store.settings } };
-    }],
+    })],
     ["POST", /^\/api\/sites\/probe$/, async (req, res, body) => {
       const gateway = body.gateway === "auto" ? "auto" : body.gateway;
       if (gateway !== "auto" && !GATEWAYS[gateway]) throw bad("网关类型不正确");
