@@ -1,0 +1,43 @@
+# Notification settings contract
+
+## 1. Scope / trigger
+
+`web/src/components/NotificationsSettings.vue` is an independent child of SettingsDialog. Only the settings dialog gains notification controls; preserve its existing timezone field, credential information, version, save/cancel and logout behavior.
+
+## 2. Signatures
+
+- Child prop: `saving: boolean`.
+- Child exposes `await save()` to the existing SettingsDialog save action.
+- Fetch `GET /api/notifications` through `web/src/api.js`; save through `put`; test saved channels through `post("/api/notifications/test", { channel })`.
+
+## 3. Contracts
+
+- Server response contains only presence flags for secret fields. Never assign a server secret/ciphertext to an input or global state.
+- Child owns draft URL/header/token/chat/device inputs; blank preserves stored data. Clear draft fields after successful save and on component destruction. Removal sends `null` only after the explicit per-field remove choice.
+- Read configuration on open. Unchanged notification data does not cause a PUT during timezone-only saves. A failed initial read must not send defaults or delete existing channels; show a retry action.
+- Each channel has a native details/summary, enable toggle and independent test button/status. Tests use saved configuration even with the enable toggle off; do not implicitly persist unfinished drafts to run a test.
+- Events expose failure/attention/dailySummary and HH:MM; summary uses the existing settings timezone. Styles stay scoped to the new child and reuse form classes.
+
+## 4. Validation / errors
+
+| Condition | UI behavior |
+| --- | --- |
+| Invalid Header JSON | Keep dialog open; error through existing SettingsDialog toast; no notification PUT |
+| Backend validation failure | Keep dialog/drafts; display the API's safe message |
+| Notification read failure | Show error and retry; do not replace saved configuration with defaults |
+| Test delivery failure | Per-channel live status begins with notification failure, no URL/token echo |
+| Successful save | Existing dialog closes after timezone refresh; next open shows blank secret inputs and presence placeholder |
+
+## 5. Good / base / bad cases
+
+- Good: enable Webhook, enter URL/headers, save, reopen with empty secret fields, and test a synthetic receipt.
+- Base: open settings and change only timezone -> no notification mutation.
+- Bad: populate `drafts.telegram.botToken` from GET data or use a global credential store.
+
+## 6. Required tests
+
+`e2e/notifications.spec.js` covers settings save/reopen, event persistence, real synthetic Webhook JSON/headers, failed test status, Telegram/Bark fields, and write-only placeholders. Existing management timezone, mobile and account flows must stay green. Build and browser execution are GitHub-hosted Actions only.
+
+## 7. Wrong vs correct
+
+Wrong: put all notification forms/secrets into SettingsDialog and reuse `/api/state.settings` for credentials. Correct: independent child owns local drafts and dedicated notification endpoints; parent calls the exposed save method without changing existing settings behavior.
