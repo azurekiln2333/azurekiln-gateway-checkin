@@ -22,7 +22,8 @@ Account
   userId,                        // newapi token mode input; otherwise verified identity id or ""
   has: { password, totp, accessToken, refreshToken, cookies },   // booleans
   session: { state: "valid" | "expiring" | "expired" | "none", expiresAt: ISO|null,
-             refreshable: bool, lastRefreshAt: ISO|null, lastLoginAt: ISO|null },
+             autoRenew: "refresh"|"password"|"refresh+password"|null,
+             lastRefreshAt: ISO|null, lastLoginAt: ISO|null },
   schedule: { enabled: bool, time: "HH:MM", jitter: 0..120 },     // minutes of random delay
   nextRunAt: ISO|null,
   identity: { userId, email, username } | null,
@@ -50,9 +51,12 @@ Status
 ```
 
 `status.periodKey`, `status.checkedInAt` and `status.nextResetAt` describe the current
-check-in cycle. When the site omits the times, the server fills them from the local
-confirmation time and the next midnight in `settings.timezone`, so the detail view always
-has something to render (missing values are shown as `—` in the UI).
+check-in cycle. Only an observed successful check-in supplies a local `checkedInAt`
+when the site omits it. Unknown `periodKey` / `nextResetAt` stay `null` and render
+as `—`; panel midnight is never presented as an upstream reset. A real upstream
+reset bounds status freshness. Without it, the UI treats current eligibility as a
+60-second cache and refreshes stale details; upstream day keys remain historical
+facts rather than a declaration of the site's timezone.
 
 Activity event: `{ id, at, accountId, siteId, kind, ok, message }` (newest first, ≤200).
 
@@ -74,7 +78,8 @@ Activity event: `{ id, at, accountId, siteId, kind, ok, message }` (newest first
 | POST | /api/accounts/checkin-once | AccountInput + `{ siteId }` | `{ status, ok, message, rewardText, checkedInAt, needCode, needTurnstile, turnstileKind }` |
 | PUT | /api/accounts/:id | AccountInput (partial) | `{ account, verify }` |
 | DELETE | /api/accounts/:id | – | `{ ok: true }` |
-| POST | /api/accounts/:id/status | – | `{ account }` || POST | /api/accounts/:id/checkin | `{ turnstile? }` | `{ account }` |
+| POST | /api/accounts/:id/status | – | `{ account, ok, message }` |
+| POST | /api/accounts/:id/checkin | `{ turnstile? }` | `{ account }` |
 | POST | /api/accounts/:id/login | `{ code?, turnstile? }` | `{ account }` |
 | POST | /api/accounts/:id/refresh | `{ turnstile? }` | `{ account }` |
 | POST | /api/checkin-all | – | `202 { batch }` (runs in background) |
@@ -93,38 +98,82 @@ Each account appends one result as it is processed, which the UI shows as an exp
 check-in middleware guards check-in as well as login, so a token account still
 needs a human result; refusing it would drop a capability the previous page had.
 
-`code` on `/api/accounts/:id/login` accepts a 6–8 digit authenticator code **or** an alphanumeric
-recovery code (for example `ABCD-EF12`), matching the reference `VerifyTwoFactorCode()`. Anything
-else is refused locally with `400` before reaching the site.
+`code` on save, preview, checkin-once and `/api/accounts/:id/login` accepts an
+authenticator code or an alphanumeric recovery code (for example `ABCD-EF12`).
+After trim it must match `[A-Za-z0-9][A-Za-z0-9-]{3,62}`; non-string or malformed
+input returns `400` before state/upstream changes. The upstream decides whether
+the supplied code is valid. Wrong codes preserve a still-live pending challenge.
 
-`POST /api/accounts/preview` checks credentials without storing anything: it builds an ephemeral
-account, reads the live status and returns it. The account is never written to `state.json`, no
-activity entry is recorded, and a rotated token is discarded with the request. `POST
-/api/accounts/checkin-once` does the same for a single manual check-in: it reads the status, submits
-one check-in when eligible, reports the reward, and still writes nothing. Together they cover the
-“query / check in without saving” path the previous page offered.
+`turnstile` is optional on save, login, refresh, check-in and the unsaved endpoints.
+After trim it is at most 4096 characters, without whitespace or control characters;
+invalid values return `400` before saving. It travels only as `ctx.creds.turnstile`
+and is cleared after the operation; each protected adapter POST consumes it once.
+Login and check-in require separate fresh answers. There is no second login-answer
+field. A real interactive Web dialog is **not yet integrated**: hostname
+sitekey authorization or a legitimate original-site return-window protocol must
+be established first. The existing paste field does not meet that acceptance.
+
+`POST /api/accounts/preview` and `/api/accounts/checkin-once` operate without
+writing an account, Store notes, activity or state.json. They retain a bounded
+process-local session for at most five minutes (64 slots) to continue 2FA and
+separate login/check-in human challenges. The binding includes authenticated
+caller, gateway, normalized site and original credentials; without a management
+password an HttpOnly SameSite=Strict `gc_ephemeral` browser cookie separates
+callers. Transient code/turnstile values are excluded from the binding. Reuse the
+same original credential body to continue; wrong codes may retry the pending
+challenge without re-submitting the password. Successful preview can feed the
+one-off check-in. A completed one-off check-in discards its context; expiration,
+server shutdown or a changed caller/site/credential binding cannot reuse it.
+
+Unsaved responses contain only public status/attention facts, never upstream
+access/refresh/cookie/flow/session material. Same-binding operations serialize;
+capacity exhaustion returns `503 EPHEMERAL_CAPACITY`. The single check-in POST is
+not repeated after an uncertain timeout: a status read confirms the result.
 
 ## Import and export
 
 `GET /api/export` is the only endpoint that returns plaintext credentials, and only when the user
-explicitly asks for it. The response sets `Content-Disposition: attachment` and contains:```
+explicitly asks for it. The response sets `Content-Disposition: attachment` and contains:
+```
 { format: "gateway-checkin-accounts", version: 2, exportedAt,
   accounts: [
-    { provider: "chatflows", site: "https://ai.chatflowsai.com", id, name, email,
-      token, refresh_token? },
-    { provider: "newapi", site, id, name, email, username, password } ] }
+    { provider: "chatflows"|"newapi", site, id, name, email, username,
+      auth_mode: "password"|"token", user_id?, password?, token?, refresh_token?, totp? } ] }
 ```
+
+The v2 extension preserves both gateways' primary auth mode and every configured
+password/TOTP/access/refresh credential (including password fallback on token
+accounts). Cookies, pending challenges and session IDs are not portable inputs.
+The original legacy v2 provider-specific records are still accepted: omitted
+`auth_mode` means password for New API with a password, token for New API with
+only a token, and token for Chatflows. Sub2API refresh-only token accounts are
+supported; New API token mode also requires its numeric `user_id` or numeric id.
+Passwords retain exact bytes (1–8192 characters, including spaces), and labels
+retain the legacy 60-character limit. TOTP is normalized as on account input.
 
 `POST /api/import` validates the whole document before writing anything: `file` is the JSON text
 (≤2 MiB, ≤1000 accounts). Any invalid record, wrong format/version, or duplicate identity returns
 `400` and leaves the existing data untouched (neither memory nor `state.json` change). Mapping:
 `provider: "chatflows"` is the Sub2API gateway label (its canonical site `https://ai.chatflowsai.com`
-is used when a record omits `site`; explicit sites such as gogo/omniai are kept) and becomes a token
-account (`token` → access token, `refresh_token` → refresh token); `provider: "newapi"` creates a
-New API site per address and becomes an account-password account. Sites are created on demand and
-reused by gateway + base URL. Duplicates are matched by **site + username/user ID**:
-`policy: "skip"` (default) keeps the existing account, `policy: "replace"` overwrites it. Imported
-accounts start with the scheduled check-in disabled.
+is used when a record omits `site`; explicit sites such as gogo/omniai are kept).
+Legacy Chatflows records map `token` / `refresh_token` to token credentials and
+legacy New API records map username/password to password credentials. Explicit
+`auth_mode` and the extended credential fields above preserve current supported
+modes. Sites are created on demand and reused by gateway + base URL. Duplicate matching prefers a known upstream ID
+across auth modes; conflicting known IDs remain distinct even if usernames match.
+Without that fact, matching falls back to compatible username/local export ID.
+`policy: "skip"` (default) keeps existing objects and retry/nextRunAt unchanged;
+`replace` clears old verified identity/session while preserving the existing
+schedule/retry deadline. Only new imported accounts start with scheduling disabled.
+
+The import parses/validates the complete document, acquires a structure-write lock,
+then stable-sorted account locks and recalculates matches from live objects. It
+submits detached sealed replacements and unchanged live references through
+`Store.commitAccounts({sites,accounts})`; successful durable rename precedes live
+publication and same-ID objects retain identity. A failed candidate submission
+publishes no live arrays/objects or pending-state changes. Account create/update/
+delete and site structural writes share that serialization boundary. This requires
+the base Store candidate API; there is no unsafe swap-before-save fallback.
 
 `accounts[].id` is the upstream account ID when the account was verified, otherwise the local
 account id; both are accepted on import, so an export always re-imports. Legacy records without a
@@ -134,8 +183,12 @@ AccountInput
 ```
 { label?, enabled?, authMode?, username?, userId?,
   password?, totp?, accessToken?, refreshToken?,   // omitted or "" keeps the stored value; null clears it
+  code?, turnstile?,                               // transient verification inputs; never stored
   schedule?: { enabled?, time?, jitter? },
   verify?: bool }                                  // default true: log in / validate right after saving
 ```
-`verify = { ok: bool, message }` describes the post-save validation; the account is saved either way.
+`verify = { ok: bool, message, needCode?, needTurnstile?, turnstileKind? }` describes
+post-save validation; a successful durable save is kept even when upstream
+verification fails. Save routes already holding the account lock use
+`engine.verifyUnlocked`; standalone `verify` acquires the lock itself.
 `totp` accepts a Base32 secret or an `otpauth://` URI.

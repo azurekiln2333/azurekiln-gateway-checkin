@@ -70,16 +70,24 @@ function recoverySite() {
       success: true, data: { system_name: "Recovery Site", quota_per_unit: 500000, turnstile_check: false },
     }),
     "GET /api/user/login/encryption-key": () => json(404, { success: false, message: "not found" }),
-    "POST /api/user/login": () => json(200, {
-      success: true,
-      message: "",
-      data: { require_verification: true, flow_token: "flow-1", methods: [{ method: "2fa", available: true }] },
-    }),
+    "POST /api/user/login": () => {
+      state.logins = (state.logins || 0) + 1;
+      return json(200, {
+        success: true,
+        message: "",
+        data: { require_verification: true, flow_token: "flow-1", methods: [{ method: "2fa", available: true }] },
+      });
+    },
     "POST /api/user/login/verify": ({ body }) => {
       state.accepted.push(body.code);
       if (body.code !== "ABCD-EF12") return json(200, { success: false, message: "验证码错误" });
       state.pendingCode = body.code;
       return json(200, { success: true, message: "", data: user }, ["session=rc-1; Path=/; HttpOnly; Max-Age=2592000"]);
+    },
+    "POST /api/user/checkin": ({ headers }) => {
+      if (!authed(headers)) return json(401, { success: false, message: "未登录" });
+      state.checkins = (state.checkins || 0) + 1;
+      return json(200, { success: true, data: { quota_awarded: 250000 } });
     },
     "GET /api/user/self": ({ headers }) => (authed(headers)
       ? json(200, { success: true, data: user })
@@ -248,6 +256,128 @@ test("one-off check-in logs in and checks in without saving anything", async () 
     const after = fs.existsSync(path.join(dataDir, "state.json"))
       ? fs.readFileSync(path.join(dataDir, "state.json"), "utf8") : "";
     assert.equal(after, before);
+  } finally {
+    await http.close();
+  }
+});
+
+for (const operation of ["create", "update", "refresh", "preview"]) {
+  test(`${operation} forwards the sole Turnstile input for password reauthentication`, async () => {
+    const site = turnstileSite();
+    const { fetchImpl, calls } = fakeFetch(site.routes);
+    const { app } = tempApp(fetchImpl);
+    const http = await listen(app);
+    try {
+      const created = (await http.call("POST", "/api/sites", {
+        gateway: "newapi", baseUrl: "https://ts.example.invalid",
+      })).data.site;
+      const body = { siteId: created.id, authMode: "password", username: "carol", password: "secret" };
+      let response;
+      if (operation === "create") response = await http.call("POST", "/api/accounts", { ...body, turnstile: "save-time-answer" });
+      else if (operation === "preview") response = await http.call("POST", "/api/accounts/preview", { ...body, turnstile: "save-time-answer" });
+      else {
+        const saved = await http.call("POST", "/api/accounts", { ...body, verify: false });
+        assert.equal(saved.status, 200, JSON.stringify(saved.data));
+        const id = saved.data.account.id;
+        response = operation === "update"
+          ? await http.call("PUT", `/api/accounts/${id}`, { verify: true, turnstile: "save-time-answer" })
+          : await http.call("POST", `/api/accounts/${id}/refresh`, { turnstile: "save-time-answer" });
+      }
+      assert.equal(response.status, 200, JSON.stringify(response.data));
+      const login = calls.filter((call) => call.key === "POST /api/user/login").at(-1);
+      assert.ok(login, "a protected login was reached");
+      assert.equal(login.url.searchParams.get("turnstile"), "save-time-answer");
+      const output = JSON.stringify((await http.call("GET", "/api/state")).data);
+      assert.equal(output.includes("save-time-answer"), false);
+    } finally {
+      await http.close();
+    }
+  });
+}
+
+test("unsaved 2FA retries keep the caller-bound challenge without Store writes", async () => {
+  const site = recoverySite();
+  const { fetchImpl } = fakeFetch(site.routes);
+  const { app, dataDir } = tempApp(fetchImpl);
+  const http = await listen(app);
+  try {
+    const created = (await http.call("POST", "/api/sites", {
+      gateway: "newapi", baseUrl: "https://recovery.example.invalid",
+    })).data.site;
+    const before = fs.readFileSync(path.join(dataDir, "state.json"), "utf8");
+    const originalSave = app.store.save.bind(app.store);
+    let saves = 0;
+    app.store.save = (...args) => { saves += 1; return originalSave(...args); };
+    const body = { siteId: created.id, authMode: "password", username: "dana", password: "secret" };
+    const first = await http.call("POST", "/api/accounts/preview", body);
+    assert.equal(first.data.needCode, true);
+    const wrong = await http.call("POST", "/api/accounts/preview", { ...body, code: "WRONG-CODE" });
+    assert.equal(wrong.data.ok, false);
+    assert.equal(wrong.data.needCode, true, "a wrong answer preserves the unexpired flow");
+    const done = await http.call("POST", "/api/accounts/checkin-once", { ...body, code: "ABCD-EF12" });
+    assert.equal(done.data.ok, true, done.data.message);
+    assert.equal(site.state.logins, 1, "the password login is not replayed");
+    assert.equal(site.state.checkins, 1);
+    assert.deepEqual(site.state.accepted, ["WRONG-CODE", "ABCD-EF12"]);
+    assert.equal(app.engine.pending.size, 0, "temporary flows never enter saved pending state");
+    assert.equal(app.store.accounts.length, 0);
+    assert.equal(app.store.state.activity.length, 0);
+    assert.equal(saves, 0);
+    assert.equal(fs.readFileSync(path.join(dataDir, "state.json"), "utf8"), before);
+    assert.equal(JSON.stringify(done.data).includes("flow-1"), false);
+    assert.equal(done.response.headers.getSetCookie().some((cookie) => /gc_ephemeral=;/.test(cookie)), true);
+    const next = await http.call("POST", "/api/accounts/preview", body);
+    assert.equal(next.data.needCode, true);
+    assert.equal(site.state.logins, 2, "completed one-off contexts are discarded");
+  } finally {
+    await http.close();
+  }
+});
+
+test("unsaved challenges do not cross browser or credential identity", async () => {
+  const site = recoverySite();
+  const { fetchImpl } = fakeFetch(site.routes);
+  const { app } = tempApp(fetchImpl);
+  const firstBrowser = await listen(app);
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const created = (await firstBrowser.call("POST", "/api/sites", {
+      gateway: "newapi", baseUrl: "https://recovery.example.invalid",
+    })).data.site;
+    const body = { siteId: created.id, authMode: "password", username: "dana", password: "secret" };
+    await firstBrowser.call("POST", "/api/accounts/preview", body);
+    const other = await fetch(`${base}/api/accounts/preview`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal((await other.json()).needCode, true);
+    await firstBrowser.call("POST", "/api/accounts/preview", { ...body, password: "different-secret" });
+    assert.equal(site.state.logins, 3, "each caller and original credential binding has its own challenge");
+    assert.equal(app.engine.pending.size, 0);
+    assert.equal(app.store.accounts.length, 0);
+  } finally {
+    await firstBrowser.close();
+  }
+});
+
+test("save-time and unsaved Turnstile are validated before any upstream or state change", async () => {
+  const site = recoverySite();
+  const { fetchImpl, calls } = fakeFetch(site.routes);
+  const { app } = tempApp(fetchImpl);
+  const http = await listen(app);
+  try {
+    const created = (await http.call("POST", "/api/sites", {
+      gateway: "newapi", baseUrl: "https://recovery.example.invalid",
+    })).data.site;
+    for (const endpoint of ["/api/accounts", "/api/accounts/preview", "/api/accounts/checkin-once"]) {
+      const before = JSON.stringify(app.store.state);
+      const count = calls.length;
+      const rejected = await http.call("POST", endpoint, {
+        siteId: created.id, authMode: "password", username: "dana", password: "secret", turnstile: "invalid answer with spaces",
+      });
+      assert.equal(rejected.status, 400, endpoint);
+      assert.equal(calls.length, count);
+      assert.equal(JSON.stringify(app.store.state), before);
+    }
   } finally {
     await http.close();
   }

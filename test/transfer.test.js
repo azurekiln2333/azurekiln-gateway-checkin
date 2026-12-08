@@ -241,6 +241,67 @@ test("export uses the upstream account id so its own output re-imports", async (
   }
 });
 
+test("round-trips both gateways and auth modes without dropping credential capability", async () => {
+  const source = tempApp();
+  const target = tempApp();
+  const sourceHttp = await listen(source.app);
+  const targetHttp = await listen(target.app);
+  try {
+    const totp = "JBSWY3DPEHPK3PXP";
+    const entries = [];
+    for (const provider of ["chatflows", "newapi"]) {
+      for (const auth_mode of ["password", "token"]) {
+        const id = String(entries.length + 10);
+        entries.push({
+          provider, auth_mode, site: `https://${provider}.example.invalid`, id,
+          name: `${provider}-${auth_mode}`, email: `mail-${id}@example.invalid`, username: `user-${id}`,
+          password: ` exact password ${id} `, token: `access-${id}`, refresh_token: `refresh-${id}`, totp,
+        });
+      }
+    }
+    const imported = await importFile(sourceHttp, { ...oldV2, accounts: entries });
+    assert.equal(imported.status, 200, JSON.stringify(imported.data));
+    const exported = (await sourceHttp.call("GET", "/api/export")).data;
+    const roundTrip = await importFile(targetHttp, exported);
+    assert.equal(roundTrip.status, 200, JSON.stringify(roundTrip.data));
+    for (const entry of entries) {
+      const account = target.app.store.accounts.find((item) => item.userId === entry.id);
+      assert.ok(account);
+      assert.equal(account.authMode, entry.auth_mode);
+      assert.equal(account.username, entry.username);
+      const secrets = target.app.store.secrets(account);
+      assert.equal(secrets.password, entry.password);
+      assert.equal(secrets.accessToken, entry.token);
+      assert.equal(secrets.refreshToken, entry.refresh_token);
+      assert.equal(secrets.totp, totp);
+    }
+    const text = JSON.stringify((await targetHttp.call("GET", "/api/state")).data);
+    for (const entry of entries) for (const field of ["password", "token", "refresh_token", "totp"]) {
+      assert.equal(text.includes(entry[field]), false);
+    }
+  } finally {
+    await sourceHttp.close();
+    await targetHttp.close();
+  }
+});
+
+test("imports legacy labels and passwords byte-for-byte within their original limits", async () => {
+  const { app } = tempApp();
+  const http = await listen(app);
+  try {
+    for (const length of [40, 41, 60]) {
+      const raw = { ...oldV2.accounts[1], id: String(length), username: `legacy-${length}`, name: "名".repeat(length), password: "  保留 空格\t " };
+      const result = await importFile(http, { ...oldV2, accounts: [raw] });
+      assert.equal(result.status, 200, JSON.stringify(result.data));
+      const account = app.store.accounts.find((item) => item.userId === String(length));
+      assert.equal(account.label, raw.name);
+      assert.equal(app.store.secrets(account).password, raw.password);
+    }
+  } finally {
+    await http.close();
+  }
+});
+
 test("import duplicate policy is site plus user identity, not provider alone", async () => {
   const { app } = tempApp();
   const http = await listen(app);

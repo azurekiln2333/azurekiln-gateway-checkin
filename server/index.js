@@ -11,6 +11,7 @@ import { Scheduler, isValidTimeZone, parseClock } from "./scheduler.js";
 import { normalizeBaseUrl, CookieJar } from "./http.js";
 import { normalizeTotpSecret } from "./totp.js";
 import { GatewayError } from "./gateways/common.js";
+import { EphemeralSessions } from "./ephemeral-sessions.js";
 
 const VERSION = "2.0.0";
 const MAX_BODY = 64 * 1024;
@@ -146,7 +147,16 @@ export function createApp(options = {}) {
   const store = new Store(config.dataDir, box, { timezone: config.timezone });
   const engine = new Engine({ store, config, fetchImpl: options.fetchImpl, log });
   const scheduler = new Scheduler({ engine, store, config, log });
+  const ephemeralSessions = new EphemeralSessions({ ttlMs: 300000, maxEntries: 64 });
   engine.scheduler = scheduler;
+  const structureLock = Symbol("account-structure");
+  const structuralWrite = (work) => engine.exclusive(structureLock, work);
+  const withAccountLocks = (ids, work) => {
+    const ordered = [...new Set(ids)].sort();
+    const run = (index) => index === ordered.length ? work()
+      : engine.exclusive(ordered[index], () => run(index + 1));
+    return run(0);
+  };
   const sessions = new Set();
   const allowedHosts = new Set([...LOOPBACK, ...(process.env.ALLOWED_HOSTS || "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean)]);
 
@@ -204,7 +214,7 @@ export function createApp(options = {}) {
 
   function applyAccountInput(account, body, { creating }) {
     const site = store.site(account.siteId);
-    const label = text(body.label, 40, "备注");
+    const label = text(body.label, 60, "备注");
     if (label !== undefined) account.label = label;
     if (body.enabled !== undefined) account.enabled = body.enabled !== false;
     if (body.authMode !== undefined) {
@@ -227,7 +237,7 @@ export function createApp(options = {}) {
     const patch = {};
     if (body.password === null) patch.password = null;
     else if (typeof body.password === "string" && body.password !== "") {
-      if (body.password.length > 1024) throw bad("密码过长");
+      if (body.password.length > 8192) throw bad("密码过长");
       patch.password = body.password;
       credentialsChanged = true;
     }
@@ -298,6 +308,11 @@ export function createApp(options = {}) {
     };
   }
 
+  function redactPreview(view, ctx) {
+    rememberEphemeralSession(ctx);
+    return sanitizeEphemeral(view, ctx);
+  }
+
   /** Public shape shared by the one-off endpoints; never includes secrets. */
   function previewView(account, ok, message) {
     return {
@@ -314,25 +329,99 @@ export function createApp(options = {}) {
   // Import / export of the portable account document (legacy v2 compatible)
   // ---------------------------------------------------------------------------
 
+  function ephemeralBinding(req, res, site, account) {
+    let actor;
+    if (authRequired) {
+      actor = `session:${parseCookies(req.headers.cookie)[SESSION_COOKIE]}`;
+    } else {
+      const cookies = parseCookies(req.headers.cookie);
+      let token = cookies.gc_ephemeral;
+      if (!/^[A-Za-z0-9_-]{43}$/.test(token || "")) {
+        token = crypto.randomBytes(32).toString("base64url");
+        const secure = req.socket?.encrypted ? "; Secure" : "";
+        res.setHeader("Set-Cookie", `gc_ephemeral=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=300${secure}`);
+      }
+      actor = `browser:${token}`;
+    }
+    const secrets = store.secrets(account);
+    return JSON.stringify([
+      actor, site.gateway, site.baseUrl, account.authMode, account.username || "", account.userId || "",
+      secrets.password, secrets.totp, secrets.accessToken, secrets.refreshToken,
+    ]);
+  }
+
+  function clearEphemeralCookie(req, res) {
+    if (!authRequired) {
+      const secure = req.socket?.encrypted ? "; Secure" : "";
+      res.setHeader("Set-Cookie", `gc_ephemeral=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`);
+    }
+  }
+
+  function sanitizeEphemeral(value, ctx) {
+    if (typeof value === "string") return ctx.safeMessage(value);
+    if (Array.isArray(value)) return value.map((item) => sanitizeEphemeral(item, ctx));
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitizeEphemeral(item, ctx)]));
+    }
+    return value;
+  }
+
+  function rememberEphemeralSession(ctx) {
+    ctx.rememberSecrets(ctx.session.accessToken, ctx.session.refreshToken, ctx.session.sessionId,
+      Object.values(ctx.session.cookies.toJSON()));
+  }
+
+  function codeValue(value) {
+    if (value !== undefined && value !== null && typeof value !== "string") throw bad("验证码或恢复码格式不正确");
+    const code = typeof value === "string" ? value.trim() : "";
+    if (code && !/^[A-Za-z0-9][A-Za-z0-9-]{3,62}$/.test(code)) throw bad("验证码或恢复码格式不正确");
+    return code;
+  }
+
+  /** Keep the operation context bound to this caller, canonical site and credentials. */
+  async function ephemeralOperation(req, res, body, site, work) {
+    const turnstile = actionTurnstile(body);
+    const code = codeValue(body.code);
+    const account = ephemeralAccount(site);
+    applyAccountInput(account, body, { creating: true });
+    const binding = ephemeralBinding(req, res, site, account);
+    return ephemeralSessions.run(binding, () => ({
+      account,
+      ctx: engine.context(account, { ephemeral: true }),
+    }), async (value, controls) => {
+      const { account: current, ctx } = value;
+      ctx.creds.turnstile = turnstile;
+      ctx.rememberSecrets(turnstile, code);
+      try {
+        return await work(current, ctx, code, controls);
+      } finally {
+        rememberEphemeralSession(ctx);
+        ctx.creds.turnstile = "";
+        ctx.notes.length = 0;
+      }
+    });
+  }
+
   function transferAccount(account) {
     const site = store.site(account.siteId);
     const secrets = store.secrets(account);
     const entry = {
       provider: site?.gateway === "newapi" ? "newapi" : "chatflows",
       site: site?.baseUrl || "",
-      // Prefer the upstream-verified account ID; the local id is only a fallback
-      // for an account that was never verified.
       id: String(account.identity?.userId || account.userId || account.id),
       name: account.label || "",
       email: account.identity?.email || "",
+      auth_mode: account.authMode,
+      username: account.username || account.identity?.username || "",
     };
-    if (entry.provider === "newapi") {
-      entry.username = account.username || account.identity?.username || "";
-      entry.password = secrets.password;
-    } else {
-      entry.token = secrets.accessToken;
-      if (secrets.refreshToken) entry.refresh_token = secrets.refreshToken;
-    }
+    const userId = String(account.identity?.userId || account.userId || "");
+    if (/^\d{1,20}$/.test(userId)) entry.user_id = userId;
+    // Preserve the whole configured credential capability, not just the primary
+    // mode. Cookies, pending challenges and session IDs are not portable inputs.
+    if (secrets.password) entry.password = secrets.password;
+    if (secrets.accessToken) entry.token = secrets.accessToken;
+    if (secrets.refreshToken) entry.refresh_token = secrets.refreshToken;
+    if (secrets.totp) entry.totp = secrets.totp;
     return entry;
   }
 
@@ -360,9 +449,22 @@ export function createApp(options = {}) {
     return value;
   }
 
+  /** Access/refresh tokens: base64url-ish single tokens, no whitespace. */
   function transferSecret(value, label) {
     if (typeof value !== "string" || !value) throw bad(`${label}格式不正确`);
     if (value.length > 8192 || /\s/.test(value)) throw bad(`${label}格式不正确`);
+    return value;
+  }
+
+  /**
+   * Passwords: any non-empty string up to 8192 characters. The legacy
+   * `validatePassword` explicitly allowed spaces, so migration must not become
+   * stricter here or an exported account would no longer import.
+   */
+  function transferPassword(value, label) {
+    if (typeof value !== "string" || value.length < 1 || value.length > 8192) {
+      throw bad(`${label}必须是 1–8192 个字符的非空字符串`);
+    }
     return value;
   }
 
@@ -373,14 +475,12 @@ export function createApp(options = {}) {
     if (raw.provider !== "chatflows" && raw.provider !== "newapi") {
       throw bad(`${prefix}的提供方不受支持（只支持 chatflows 与 newapi）`);
     }
+    const provider = raw.provider;
     let baseUrl;
     try {
-      // The legacy `chatflows` provider is the Sub2API gateway; its canonical
-      // site is chatflowsai, used when a record omits `site`. Explicit sites
-      // (gogo, omniai, ...) stay as given so exports round-trip.
       const site = raw.site === undefined || raw.site === null || raw.site === "" ? null : raw.site;
       if (!site) {
-        if (raw.provider !== "chatflows") throw new TypeError("缺少站点地址");
+        if (provider !== "chatflows") throw new TypeError("缺少站点地址");
         baseUrl = CHATFLOWS_SITE;
       } else {
         baseUrl = normalizeBaseUrl(site);
@@ -394,21 +494,35 @@ export function createApp(options = {}) {
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || id === "0") {
       throw bad(`${prefix}的账号 ID 格式不正确`);
     }
+    const optionalSecret = (value, label) => value === undefined || value === null || value === ""
+      ? "" : transferSecret(value, label);
+    let totp = "";
+    if (raw.totp !== undefined && raw.totp !== null && raw.totp !== "") {
+      try { totp = normalizeTotpSecret(raw.totp); } catch (error) { throw bad(error.message); }
+    }
+    const userId = raw.user_id === undefined ? (/^\d{1,20}$/.test(id) ? id : "") : String(raw.user_id);
+    if (userId && !/^\d{1,20}$/.test(userId)) throw bad(`${prefix}的用户 ID 应为数字`);
     const entry = {
-      provider: raw.provider,
-      baseUrl,
-      userId: id,
-      label: transferText(raw.name ?? "", "账号备注", 40),
+      provider, baseUrl, transferId: id, userId,
+      label: transferText(raw.name ?? "", "账号备注", 60),
       email: transferText(raw.email ?? "", "账号邮箱", 254),
+      username: transferText(raw.username ?? (provider === "chatflows" ? raw.email ?? "" : ""), "账号用户名", 254),
+      password: raw.password === undefined || raw.password === null || raw.password === ""
+        ? "" : transferPassword(raw.password, "账号密码"),
+      accessToken: optionalSecret(raw.token, "访问令牌"),
+      refreshToken: optionalSecret(raw.refresh_token, "刷新令牌"),
+      totp,
     };
-    if (raw.provider === "newapi") {
-      entry.username = transferText(raw.username, "账号用户名", 254, { required: true });
-      entry.password = transferSecret(raw.password, "账号密码");
-      if (!entry.username.trim()) throw bad(`${prefix}缺少用户名`);
-    } else {
-      entry.accessToken = transferSecret(raw.token, "访问令牌");
-      entry.refreshToken = raw.refresh_token === undefined || raw.refresh_token === null || raw.refresh_token === ""
-        ? "" : transferSecret(raw.refresh_token, "刷新令牌");
+    entry.authMode = raw.auth_mode ?? (provider === "newapi" && !entry.password && entry.accessToken ? "token"
+      : provider === "newapi" ? "password" : "token");
+    if (!["password", "token"].includes(entry.authMode)) throw bad(`${prefix}的凭证方式不正确`);
+    const passwordIdentity = entry.username || (entry.provider === "chatflows" ? entry.email : "");
+    if (entry.authMode === "password" && (!passwordIdentity.trim() || !entry.password)) {
+      throw bad(`${prefix}缺少用户名或密码`);
+    }
+    if (entry.authMode === "token") {
+      if (provider === "newapi" && (!entry.accessToken || !entry.userId)) throw bad(`${prefix}缺少系统访问令牌或用户 ID`);
+      if (provider === "chatflows" && !entry.accessToken && !entry.refreshToken) throw bad(`${prefix}缺少访问令牌或刷新令牌`);
     }
     return entry;
   }
@@ -445,10 +559,15 @@ export function createApp(options = {}) {
       }
     });
     const seen = new Set();
+    const namesWithoutId = new Set();
     for (const entry of entries) {
-      const identity = JSON.stringify([entry.provider, entry.baseUrl, entry.userId]);
-      if (seen.has(identity)) throw bad("导入文件包含重复的账号身份（提供方 + 站点 + ID），未导入任何账号");
+      const identity = JSON.stringify([entry.provider, entry.baseUrl, entry.userId || entry.transferId]);
+      const name = JSON.stringify([entry.provider, entry.baseUrl, entry.username]);
+      if (seen.has(identity) || (entry.username && !entry.userId && namesWithoutId.has(name))) {
+        throw bad("导入文件包含重复的账号身份（提供方 + 站点 + ID），未导入任何账号");
+      }
       seen.add(identity);
+      if (entry.username && !entry.userId) namesWithoutId.add(name);
     }
     return entries;
   }
@@ -456,11 +575,59 @@ export function createApp(options = {}) {
   /**
    * Apply the validated import in memory, then persist once. Sites are created
    * on demand; duplicates are matched by site plus username / user ID.
+   *
+   * Replacing an account must happen under that account's engine lock: a
+   * concurrent refresh holds the old object and its `persist()` would otherwise
+   * write a rotated credential into an object that no longer is in the store,
+   * silently losing the refresh chain. Accounts that are not replaced keep their
+   * pending retry (`nextRunAt`), so an import never cancels an in-flight retry.
    */
   async function applyTransfer(entries, policy) {
+    // The caller holds structureLock, so account creation/deletion cannot change
+    // this list while existing operations drain. Re-plan from the live objects.
+    return withAccountLocks(store.accounts.map((account) => account.id), () => commitTransfer(planTransfer(entries, policy)));
+  }
+
+  /** Decide what an import would do without mutating anything. */
+  function planTransfer(entries, policy) {
     const sites = [...store.sites];
     const accounts = [...store.accounts];
     const now = new Date().toISOString();
+    const plan = { now, additions: [], replaced: [], skipped: 0 };
+    const replacedIds = new Set();
+    for (const entry of entries) {
+      const gateway = entry.provider === "newapi" ? "newapi" : "sub2api";
+      const site = sites.find((item) => item.gateway === gateway && item.baseUrl === entry.baseUrl);
+      const position = accounts.findIndex((account) => {
+        if (!site || account.siteId !== site.id) return false;
+        const ownId = String(account.identity?.userId || account.userId || "");
+        // Conflicting known upstream IDs are distinct even if names coincide.
+        if (entry.userId && ownId) return entry.userId === ownId;
+        if (account.id === entry.transferId) return true;
+        const ownName = account.username || account.identity?.username || account.identity?.email || "";
+        return Boolean(entry.username && ownName === entry.username);
+      });
+      if (position >= 0) {
+        const accountId = accounts[position].id;
+        if (replacedIds.has(accountId)) throw bad("导入文件包含重复的账号身份，未导入任何账号");
+        replacedIds.add(accountId);
+        if (policy !== "replace") plan.skipped += 1;
+        else plan.replaced.push({ accountId, entry });
+      } else {
+        plan.additions.push({ entry, gateway });
+      }
+    }
+    if (accounts.length + plan.additions.length > MAX_TRANSFER_ACCOUNTS) {
+      throw bad(`账号数量不能超过 ${MAX_TRANSFER_ACCOUNTS} 个`);
+    }
+    return plan;
+  }
+
+  /** Apply the plan and persist once; callers hold the locks of every replaced account. */
+  async function commitTransfer(plan) {
+    const { now } = plan;
+    const sites = [...store.sites];
+    const accounts = [...store.accounts];
     const findSite = (gateway, baseUrl) => sites.find((site) => site.gateway === gateway && site.baseUrl === baseUrl) || null;
     const ensureSite = (gateway, baseUrl) => {
       const existing = findSite(gateway, baseUrl);
@@ -472,54 +639,40 @@ export function createApp(options = {}) {
       sites.push(site);
       return site;
     };
-    /** Duplicate identity: gateway + base URL + username / user ID. */
-    const identityOf = (siteId, username, userId) => {
-      const site = sites.find((item) => item.id === siteId);
-      const key = site?.gateway === "newapi" ? (username || userId) : userId;
-      return JSON.stringify([site?.gateway || "", site?.baseUrl || "", String(key || "")]);
-    };
+    if (!plan.replaced.length && !plan.additions.length) {
+      return { added: 0, updated: 0, skipped: plan.skipped, total: accounts.length };
+    }
     let added = 0;
     let updated = 0;
-    let skipped = 0;
-    for (const entry of entries) {
-      const gateway = entry.provider === "newapi" ? "newapi" : "sub2api";
-      const site = findSite(gateway, entry.baseUrl);
-      const username = gateway === "newapi" ? entry.username : entry.email;
-      const identity = entry.email || entry.username
-        ? { userId: entry.userId, email: entry.email, username: entry.username || "" }
-        : null;
-      const key = identityOf(site?.id || "", username, entry.userId);
-      // Compare without creating a site so a skipped duplicate leaves no trace.
-      const position = accounts.findIndex((account) => identityOf(account.siteId, account.username, account.userId) === key);
-      if (position >= 0) {
-        if (policy !== "replace") {
-          skipped += 1;
-          continue;
-        }
-        // Clone instead of mutating in place: a later failure must not leave the
-        // live state half-updated.
-        const replaced = {
-          ...accounts[position],
-          label: entry.label,
-          enabled: true,
-          authMode: gateway === "newapi" ? "password" : "token",
-          username,
-          userId: entry.userId,
-          identity,
-          secrets: {},
-          session: { expiresAt: null, issuedAt: null, sessionId: "", lastRefreshAt: null, lastLoginAt: null },
-          status: null,
-          attention: null,
-          needCode: false,
-          needTurnstile: false,
-          turnstileKind: null,
-        };
-        sealTransferSecrets(replaced, entry);
-        accounts.splice(position, 1, replaced);
-        updated += 1;
-        continue;
-      }
-      if (accounts.length >= MAX_TRANSFER_ACCOUNTS) throw bad(`账号数量不能超过 ${MAX_TRANSFER_ACCOUNTS} 个`);
+    const createdAccounts = [];
+    for (const item of plan.replaced) {
+      const position = accounts.findIndex((account) => account.id === item.accountId);
+      if (position < 0) continue;
+      const entry = item.entry;
+      // Clone instead of mutating in place so a later failure changes nothing.
+      const replaced = {
+        ...accounts[position],
+        label: entry.label,
+        enabled: true,
+        authMode: entry.authMode,
+        username: entry.username,
+        userId: entry.userId,
+        identity: null,
+        secrets: {},
+        session: { expiresAt: null, issuedAt: null, lastRefreshAt: null, lastLoginAt: null },
+        status: null,
+        statusAt: null,
+        attention: null,
+        needCode: false,
+        needTurnstile: false,
+        turnstileKind: null,
+      };
+      sealTransferSecrets(replaced, entry);
+      accounts.splice(position, 1, replaced);
+      updated += 1;
+    }
+    for (const item of plan.additions) {
+      const { entry, gateway } = item;
       const created = ensureSite(gateway, entry.baseUrl);
       const incoming = {
         id: randomId("acct"),
@@ -527,30 +680,38 @@ export function createApp(options = {}) {
         createdAt: now,
         enabled: true,
         label: entry.label,
-        authMode: gateway === "newapi" ? "password" : "token",
-        username,
+        authMode: entry.authMode,
+        username: entry.username,
         userId: entry.userId,
-        identity,
+        identity: entry.email || entry.username || entry.userId
+          ? { userId: entry.userId, email: entry.email, username: entry.username }
+          : null,
         secrets: {},
         schedule: { enabled: false, time: "08:00", jitter: 0 },
         history: [],
       };
       sealTransferSecrets(incoming, entry);
       accounts.push(incoming);
+      createdAccounts.push(incoming);
       added += 1;
     }
-    // Only now, with everything validated and applied in memory, replace state.
-    store.state.sites = sites;
-    store.state.accounts = accounts;
-    for (const account of accounts) scheduler.reschedule(account, { save: false });
-    await store.save();
-    return { added, updated, skipped, total: accounts.length };
+    // Initialize only new candidate schedules. No live object is changed before
+    // the base Store durably accepts the complete arrays. There is deliberately
+    // no swap-before-save fallback for older Store implementations.
+    for (const account of createdAccounts) scheduler.reschedule(account, { save: false });
+    await store.commitAccounts({ sites, accounts });
+    for (const { accountId } of plan.replaced) engine.pending.delete(accountId);
+    return { added, updated, skipped: plan.skipped, total: accounts.length };
   }
 
   function sealTransferSecrets(account, entry) {
-    store.setSecrets(account, entry.provider === "newapi"
-      ? { password: entry.password, accessToken: null, refreshToken: null, cookies: null }
-      : { password: null, accessToken: entry.accessToken, refreshToken: entry.refreshToken || null, cookies: null });
+    store.setSecrets(account, {
+      password: entry.password || null,
+      accessToken: entry.accessToken || null,
+      refreshToken: entry.refreshToken || null,
+      cookies: null,
+      totp: entry.totp || null,
+    });
   }
 
   const routes = [
@@ -592,7 +753,7 @@ export function createApp(options = {}) {
       }
       return probe(gateway, baseUrl);
     }],
-    ["POST", /^\/api\/sites$/, async (req, res, body) => {
+    ["POST", /^\/api\/sites$/, (req, res, body) => structuralWrite(async () => {
       if (!GATEWAYS[body.gateway]) throw bad("网关类型不正确");
       let baseUrl;
       try {
@@ -617,13 +778,13 @@ export function createApp(options = {}) {
         info: detected.info || {},
         createdAt: new Date().toISOString(),
       };
-      store.sites.push(site);
-      await store.save();
-      return { site: siteView(site) };
-    }],
-    ["PUT", /^\/api\/sites\/([\w-]+)$/, async (req, res, body, [, id]) => {
-      const site = store.site(id);
-      if (!site) throw new HttpError(404, "NOT_FOUND", "站点不存在");
+      await store.commitAccounts({ sites: [...store.sites, site], accounts: [...store.accounts] });
+      return { site: siteView(store.site(site.id)) };
+    })],
+    ["PUT", /^\/api\/sites\/([\w-]+)$/, (req, res, body, [, id]) => structuralWrite(async () => {
+      const live = store.site(id);
+      if (!live) throw new HttpError(404, "NOT_FOUND", "站点不存在");
+      const site = structuredClone(live);
       const name = text(body.name, 40, "站点名称");
       if (name) site.name = name;
       if (body.baseUrl !== undefined) {
@@ -637,77 +798,132 @@ export function createApp(options = {}) {
         const detected = await probe(site.gateway, site.baseUrl).catch(() => null);
         if (detected) site.info = detected.info;
       }
-      await store.save();
-      return { site: siteView(site) };
-    }],
-    ["DELETE", /^\/api\/sites\/([\w-]+)$/, async (req, res, body, [, id]) => {
+      return withAccountLocks(store.accounts.filter((account) => account.siteId === id).map((account) => account.id), async () => {
+        await store.commitAccounts({ sites: store.sites.map((item) => item === live ? site : item), accounts: [...store.accounts] });
+        return { site: siteView(store.site(id)) };
+      });
+    })],
+    ["DELETE", /^\/api\/sites\/([\w-]+)$/, (req, res, body, [, id]) => structuralWrite(async () => {
       if (!store.site(id)) throw new HttpError(404, "NOT_FOUND", "站点不存在");
-      store.state.sites = store.sites.filter((site) => site.id !== id);
-      store.state.accounts = store.accounts.filter((account) => account.siteId !== id);
-      await store.save();
-      return { ok: true };
-    }],
+      const ids = store.accounts.filter((account) => account.siteId === id).map((account) => account.id);
+      return withAccountLocks(ids, async () => {
+        await store.commitAccounts({
+          sites: store.sites.filter((site) => site.id !== id),
+          accounts: store.accounts.filter((account) => account.siteId !== id),
+        });
+        for (const accountId of ids) engine.pending.delete(accountId);
+        return { ok: true };
+      });
+    })],
     ["POST", /^\/api\/accounts\/preview$/, async (req, res, body) => {
-      // One-off query: nothing is written to state.json, the account is never
-      // stored, and only the public status view is returned. The legacy page
-      // offered this so a token could be checked before saving it.
       const site = store.site(body.siteId);
       if (!site) throw bad("请选择站点");
-      const account = ephemeralAccount(site);
-      applyAccountInput(account, body, { creating: true });
-      const ctx = engine.context(account);
-      ctx.creds.turnstile = actionTurnstile(body);
-      const adapter = engine.adapter(ctx.site);
-      let ok = true;
-      let message = "查询成功";
       try {
-        await engine.readStatus(account, ctx, adapter);
+        return await ephemeralOperation(req, res, body, site, async (account, ctx, code, { discard }) => {
+          let message = "查询成功";
+          try {
+            await engine.readStatus(account, ctx, engine.adapter(ctx.site), { code });
+            engine.clearAttention(account);
+            return redactPreview(previewView(account, true, message), ctx);
+          } catch (error) {
+            message = ctx.safeMessage(error.message);
+            engine.setAttention(account, error, ctx);
+            if (!account.needCode && !account.needTurnstile) {
+              discard();
+              clearEphemeralCookie(req, res);
+            }
+            return redactPreview(previewView(account, false, message), ctx);
+          }
+        });
       } catch (error) {
-        ok = false;
-        message = error.message;
-        engine.setAttention(account, error);
+        if (error.code === "EPHEMERAL_CAPACITY" || error.code === "EPHEMERAL_CLOSED") {
+          throw new HttpError(503, error.code, error.message);
+        }
+        throw error;
       }
-      // Intentionally no engine.persist / store.save: the rotated credentials and
-      // this account are discarded with the request.
-      return previewView(account, ok, message);
     }],
     ["POST", /^\/api\/accounts\/checkin-once$/, async (req, res, body) => {
-      // One-off manual check-in on unsaved credentials. Like `preview`, nothing
-      // reaches state.json: the legacy page could sign in and check in without
-      // storing an account, and that path must stay available.
       const site = store.site(body.siteId);
       if (!site) throw bad("请选择站点");
-      const account = ephemeralAccount(site);
-      applyAccountInput(account, body, { creating: true });
-      const ctx = engine.context(account);
-      ctx.creds.turnstile = actionTurnstile(body);
-      const adapter = engine.adapter(ctx.site);
-      let ok = true;
-      let message = "签到成功";
-      let rewardText = null;
       try {
-        const before = await engine.readStatus(account, ctx, adapter);
-        if (before.checkedIn) {
-          message = "今天已签到";
-          rewardText = before.todayRewardText || null;
-        } else if (!before.canCheckin) {
-          ok = false;
-          message = before.message || "当前不可签到";
-        } else {
-          const done = await adapter.checkin(ctx);
-          rewardText = done.rewardText || null;
-          message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
-          // Confirm by reading status, exactly like the stored-account path.
-          await engine.readStatus(account, ctx, adapter).catch(() => null);
-        }
+        return await ephemeralOperation(req, res, body, site, async (account, ctx, code, { discard }) => {
+          const adapter = engine.adapter(ctx.site);
+          let ok = true;
+          let message = "签到成功";
+          let rewardText = null;
+          let checkedInAt = null;
+          try {
+            const before = await engine.readStatus(account, ctx, adapter, { code });
+            if (before.checkedIn) {
+              message = "今天已签到";
+              rewardText = before.todayRewardText || null;
+              discard();
+              clearEphemeralCookie(req, res);
+            } else if (!before.canCheckin) {
+              ok = false;
+              message = before.message || "当前不可签到";
+              discard();
+              clearEphemeralCookie(req, res);
+            } else {
+              try {
+                const done = await engine.authed(ctx, adapter, () => adapter.checkin(ctx));
+                rewardText = done.rewardText || null;
+                message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
+                checkedInAt = new Date().toISOString();
+                const confirmed = await engine.readStatus(account, ctx, adapter).catch(() => null);
+                account.status = confirmed?.checkedIn
+                  ? confirmed
+                  : { ...before, checkedIn: true, canCheckin: false, checkedInAt };
+                account.status.checkedInAt ||= checkedInAt;
+                discard();
+                clearEphemeralCookie(req, res);
+              } catch (error) {
+                if (error.kind === "already") {
+                  message = "今天已签到";
+                  checkedInAt = new Date().toISOString();
+                  const after = await engine.readStatus(account, ctx, adapter).catch(() => null);
+                  account.status = after?.checkedIn ? after : { ...before, checkedIn: true, canCheckin: false };
+                  discard();
+                  clearEphemeralCookie(req, res);
+                } else if (error.kind === "transient") {
+                  const after = await engine.readStatus(account, ctx, adapter).catch(() => null);
+                  if (after?.checkedIn) {
+                    account.status = after;
+                    rewardText = after.todayRewardText || null;
+                    checkedInAt = after.checkedInAt || new Date().toISOString();
+                    message = "签到请求超时，但状态确认已签到";
+                    discard();
+                    clearEphemeralCookie(req, res);
+                  } else {
+                    throw error;
+                  }
+                } else {
+                  throw error;
+                }
+              }
+            }
+            engine.clearAttention(account);
+          } catch (error) {
+            ok = false;
+            message = ctx.safeMessage(error.message);
+            engine.setAttention(account, error, ctx);
+            if (!account.needCode && !account.needTurnstile) {
+              discard();
+              clearEphemeralCookie(req, res);
+            }
+          }
+          return redactPreview({
+            ...previewView(account, ok, message), rewardText, checkedInAt,
+          }, ctx);
+        });
       } catch (error) {
-        ok = false;
-        message = error.message;
-        engine.setAttention(account, error);
+        if (error.code === "EPHEMERAL_CAPACITY" || error.code === "EPHEMERAL_CLOSED") {
+          throw new HttpError(503, error.code, error.message);
+        }
+        throw error;
       }
-      return { ...previewView(account, ok, message), rewardText, checkedInAt: account.status?.checkedInAt || null };
     }],
-    ["POST", /^\/api\/accounts$/, async (req, res, body) => {
+    ["POST", /^\/api\/accounts$/, (req, res, body) => structuralWrite(async () => {
       const site = store.site(body.siteId);
       if (!site) throw bad("请选择站点");
       const account = {
@@ -720,31 +936,41 @@ export function createApp(options = {}) {
         secrets: {},
         history: [],
       };
+      const turnstile = actionTurnstile(body);
+      const code = codeValue(body.code);
       applyAccountInput(account, body, { creating: true });
-      store.accounts.push(account);
-      scheduler.reschedule(account, { save: false });
-      await store.save();
-      const verify = body.verify === false ? null : await engine.verify(account.id);
-      return { account: engine.view(account), verify };
-    }],
-    ["PUT", /^\/api\/accounts\/([\w-]+)$/, async (req, res, body, [, id]) => {
-      const account = store.account(id);
-      if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      const before = JSON.stringify([account.username, account.userId, account.secrets?.password, account.secrets?.accessToken, account.secrets?.refreshToken, account.authMode]);
-      applyAccountInput(account, body, { creating: false });
-      scheduler.reschedule(account, { save: false });
-      await store.save();
-      const after = JSON.stringify([account.username, account.userId, account.secrets?.password, account.secrets?.accessToken, account.secrets?.refreshToken, account.authMode]);
-      const verify = body.verify === true || (body.verify !== false && before !== after) ? await engine.verify(account.id) : null;
-      return { account: engine.view(account), verify };
-    }],
-    ["DELETE", /^\/api\/accounts\/([\w-]+)$/, async (req, res, body, [, id]) => {
-      if (!store.account(id)) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      store.state.accounts = store.accounts.filter((account) => account.id !== id);
-      engine.pending.delete(id);
-      await store.save();
-      return { ok: true };
-    }],
+      return engine.exclusive(account.id, async () => {
+        scheduler.reschedule(account, { save: false });
+        await store.commitAccounts({ sites: [...store.sites], accounts: [...store.accounts, account] });
+        const verify = body.verify === false ? null : await engine.verifyUnlocked(account.id, { turnstile, code });
+        return { account: engine.view(store.account(account.id)), verify };
+      });
+    })],
+    ["PUT", /^\/api\/accounts\/([\w-]+)$/, (req, res, body, [, id]) => structuralWrite(async () => {
+      const turnstile = actionTurnstile(body);
+      const code = codeValue(body.code);
+      return engine.exclusive(id, async () => {
+        const live = store.account(id);
+        if (!live) throw new HttpError(404, "NOT_FOUND", "账号不存在");
+        const account = structuredClone(live);
+        const before = JSON.stringify([account.username, account.userId, account.secrets?.password, account.secrets?.accessToken, account.secrets?.refreshToken, account.authMode]);
+        applyAccountInput(account, body, { creating: false });
+        scheduler.reschedule(account, { save: false });
+        await store.commitAccounts({ sites: [...store.sites], accounts: store.accounts.map((item) => item === live ? account : item) });
+        const after = JSON.stringify([account.username, account.userId, account.secrets?.password, account.secrets?.accessToken, account.secrets?.refreshToken, account.authMode]);
+        const verify = body.verify === true || (body.verify !== false && before !== after)
+          ? await engine.verifyUnlocked(account.id, { turnstile, code }) : null;
+        return { account: engine.view(store.account(id)), verify };
+      });
+    })],
+    ["DELETE", /^\/api\/accounts\/([\w-]+)$/, (req, res, body, [, id]) => structuralWrite(async () => {
+      return engine.exclusive(id, async () => {
+        if (!store.account(id)) throw new HttpError(404, "NOT_FOUND", "账号不存在");
+        await store.commitAccounts({ sites: [...store.sites], accounts: store.accounts.filter((account) => account.id !== id) });
+        engine.pending.delete(id);
+        return { ok: true };
+      });
+    })],
     ["POST", /^\/api\/accounts\/([\w-]+)\/status$/, async (req, res, body, [, id]) => {
       if (!store.account(id)) throw new HttpError(404, "NOT_FOUND", "账号不存在");
       let ok = true;
@@ -763,10 +989,7 @@ export function createApp(options = {}) {
     ["POST", /^\/api\/accounts\/([\w-]+)\/login$/, async (req, res, body, [, id]) => {
       const account = store.account(id);
       if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      const code = typeof body.code === "string" ? body.code.trim() : "";
-      // Accept a 6–8 digit code or an alphanumeric recovery code (the New API
-      // reference accepts `VerifyTwoFactorCode()` recovery codes such as ABCD-EF12).
-      if (code && !/^[A-Za-z0-9][A-Za-z0-9-]{3,62}$/.test(code)) throw bad("验证码或恢复码格式不正确");
+      const code = codeValue(body.code);
       const turnstile = actionTurnstile(body);
       let message = "登录成功";
       let ok = true;
@@ -809,7 +1032,7 @@ export function createApp(options = {}) {
       const policy = body.policy === "replace" ? "replace" : body.policy === undefined || body.policy === "skip" ? "skip" : null;
       if (!policy) throw bad("重复账号处理策略必须是 skip 或 replace");
       const entries = parseTransfer(body);
-      return applyTransfer(entries, policy);
+      return structuralWrite(() => applyTransfer(entries, policy));
     }, { limit: MAX_IMPORT_BODY }],
   ];
 
@@ -885,6 +1108,7 @@ export function createApp(options = {}) {
     });
   });
 
+  server.on("close", () => ephemeralSessions.close());
   return { server, store, engine, scheduler, config };
 }
 
