@@ -130,16 +130,21 @@ test("导入文件里有一个非法账号时整份文件被拒绝", async ({ pa
 });
 
 // The legacy page listed each account's batch outcome; the rewrite keeps that.
-test("全部签到完成后显示每个账号的结果列表", async ({ page }) => {
+test("全部签到结果归入最近动态并保留逐账号结果和历史动态", async ({ page }) => {
   await addSub2Account(page, { label: "批量一号" });
   const card = accountCard(page, "批量一号");
   await expect(card).toContainText("凭证有效");
   await page.getByRole("button", { name: "全部签到", exact: true }).click();
-  const results = page.getByRole("region", { name: "批量签到结果", exact: true });
+  const activity = page.getByRole("region", { name: "最近动态", exact: true });
+  const results = activity.getByRole("region", { name: "批量签到结果", exact: true });
+  await expect(page.locator("main .batch-panel")).toHaveCount(0);
   await expect(results).toBeVisible();
   await expect(results).toContainText("批量一号");
   await expect(results).toContainText("共 1 个账号");
+  await expect(results).toContainText("成功 1");
+  await expect(results.locator(".batch-head .muted")).toContainText(/今天 \d{2}:\d{2}/);
   await expect(results.locator(".batch-list li")).toHaveCount(1);
+  await expect(activity.locator(".activity-list")).toContainText("账号密码登录成功");
   const toggle = results.getByRole("button", { name: "收起", exact: true });
   await toggle.click();
   await expect(results.locator(".batch-list")).toBeHidden();
