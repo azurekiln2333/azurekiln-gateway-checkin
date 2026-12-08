@@ -19,6 +19,7 @@ import { totp } from "../totp.js";
  *           POST /api/checkin         -> {amount} | 409 already
  *   v1      GET  /api/v1/check-in/status -> {enabled,checked_in_today,today_reward,current_streak,balance}
  *           POST /api/v1/check-in        -> {today_reward} | duplicate answer
+ *   redeem  GET/POST /api/v1/redeem/checkin -> {checked_in,reward,date?,balance?}
  * A site whose public bundle keeps check-in on an external page has neither route; the
  * adapter then reports `disabled` with the site's own wording instead of guessing a POST.
  */
@@ -29,6 +30,7 @@ const CHECKIN_VARIANTS = {
   legacy: { status: "/api/checkin/status", submit: "/api/checkin", shape: "legacy" },
   v1: { status: `${API}/check-in/status`, submit: `${API}/check-in`, shape: "v1" },
   user: { status: `${API}/user/checkin`, submit: `${API}/user/checkin`, shape: "user" },
+  redeem: { status: `${API}/redeem/checkin`, submit: `${API}/redeem/checkin`, shape: "redeem" },
 };
 const DUPLICATE = /already|已签到|重复|今日已/i;
 const DISABLED = /not enabled|未启用|未开启|已关闭|没有签到/i;
@@ -116,6 +118,9 @@ async function detectCheckin(ctx) {
 
 async function readStatus(ctx, routes) {
   const res = await call(ctx, "GET", routes.status, { auth: true });
+  if (routes.shape === "redeem" && (res.status === 404 || res.status === 405)) {
+    throw new GatewayError("missing", "站点没有 redeem 签到接口");
+  }
   return unwrap(res, "查询签到状态失败");
 }
 
@@ -195,6 +200,38 @@ function userStatus(data) {
     checkedInAt: null,
     nextResetAt: null,
     message: checkedIn && total !== null ? `累计已领 ${formatAmount(total)}` : null,
+  };
+}
+
+/** The redeem page exposes a Boolean claim flag and a configured daily reward. */
+function redeemStatus(data) {
+  const reward = finiteNumber(data.reward);
+  const balance = finiteNumber(data.balance);
+  let date = null;
+  if (data.date !== undefined && data.date !== null) {
+    if (typeof data.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(data.date)
+      || isoOrNull(`${data.date}T00:00:00.000Z`)?.slice(0, 10) !== data.date) {
+      throw new GatewayError("upstream", "签到状态日期无效");
+    }
+    date = data.date;
+  }
+  if (typeof data.checked_in !== "boolean" || reward === null || reward < 0
+    || (data.balance !== undefined && data.balance !== null && balance === null)) {
+    throw new GatewayError("upstream", "签到状态数据不完整");
+  }
+  return {
+    enabled: reward > 0,
+    checkedIn: data.checked_in,
+    canCheckin: reward > 0 && !data.checked_in,
+    balanceText: formatAmount(balance),
+    todayRewardText: data.checked_in ? `+${formatAmount(reward)}` : null,
+    rewardRangeText: formatAmount(reward),
+    periodKey: date,
+    checkedInAt: null,
+    nextResetAt: null,
+    monthRecords: [],
+    lastCheckinDate: data.checked_in ? date : null,
+    message: reward > 0 ? null : "站点未开启签到功能",
   };
 }
 
@@ -331,11 +368,21 @@ export const sub2api = {
   async status(ctx) {
     const info = ctx.site.info || {};
     const variant = checkinVariant(ctx);
-    if (!variant) {
-      return emptyStatus("该站点使用外部自定义签到页面，网关无法自动签到；请在站点页面手动签到", false);
-    }
     let data;
-    let used = info.checkin?.variant === "v1" || info.checkin?.variant === "user" ? info.checkin.variant : info.checkin?.variant === "legacy" ? "legacy" : null;
+    if (!variant) {
+      // Older probes recorded null before the redeem family was supported.
+      // Recheck only this newly recognised safe GET, never discover by POST.
+      try {
+        data = await readStatus(ctx, CHECKIN_VARIANTS.redeem);
+        const status = redeemStatus(data);
+        rememberVariant(ctx, "redeem");
+        return status;
+      } catch (error) {
+        if (error.kind !== "missing") throw error;
+        return emptyStatus("该站点使用外部自定义签到页面，网关无法自动签到；请在站点页面手动签到", false);
+      }
+    }
+    let used = CHECKIN_VARIANTS[info.checkin?.variant] ? info.checkin.variant : null;
     try {
       data = await readStatus(ctx, variant);
     } catch (error) {
@@ -346,6 +393,7 @@ export const sub2api = {
       for (const other of order) {
         try {
           data = await readStatus(ctx, CHECKIN_VARIANTS[other]);
+          if (other === "redeem") redeemStatus(data);
           rememberVariant(ctx, other);
           used = other;
           break;
@@ -363,6 +411,7 @@ export const sub2api = {
     if (typeof data.email === "string" && data.email) ctx.session.email = data.email;
     if (used === "legacy" || (used === null && variant === CHECKIN_VARIANTS.legacy)) return legacyStatus(data);
     if (used === "user") return userStatus(data);
+    if (used === "redeem") return redeemStatus(data);
     return v1Status(data);
   },
 
@@ -380,6 +429,12 @@ export const sub2api = {
       if (DISABLED.test(raw)) throw new GatewayError("disabled", "站点未开启签到功能");
       if (TURNSTILE.test(raw)) throw new GatewayError("attention", "站点要求人机验证，无法自动签到");
       throw error;
+    }
+    if (variant.shape === "redeem") {
+      if (DUPLICATE.test(rawMessage(res))) throw new GatewayError("already", "今天已经签到过了");
+      const status = redeemStatus(data);
+      if (!status.checkedIn) throw new GatewayError("upstream", "签到未生效");
+      return { rewardText: status.todayRewardText };
     }
     const amount = finiteNumber(data.today_reward ?? data.amount ?? data.reward);
     const rewardText = amount === null ? null : `+${formatAmount(amount)}`;
