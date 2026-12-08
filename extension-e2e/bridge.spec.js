@@ -48,7 +48,7 @@ async function approvePopup(popup, stage) {
 }
 
 function upstreamHtml() {
-  return `<!doctype html><html><head><meta charset="utf-8"></head><body>
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="gc-extension-fixture" content="synthetic-upstream"></head><body>
     <form id="original"><input type="password" value="must-not-read"><input type="hidden" value="must-not-copy"></form>
     <script>
       window.originalSubmissions = 0; window.originalCallbacks = 0; window.ownedRenders = 0;
@@ -62,6 +62,7 @@ function upstreamHtml() {
         },
         remove() {}
       };
+      window.gcSyntheticUpstreamReady = true;
     </script></body></html>`;
 }
 
@@ -107,7 +108,8 @@ async function browserFixture() {
   const context = await chromium.launchPersistentContext(profile, {
     executablePath: process.env.CHROME_EXTENSION_EXECUTABLE, headless: false,
     ignoreDefaultArgs: ["--disable-extensions"],
-    args: ["--enable-unsafe-extension-debugging"],
+    args: ["--enable-unsafe-extension-debugging",
+      "--host-resolver-rules=MAP xingchiapi.com ~NOTFOUND, MAP runanytime.hxi.me ~NOTFOUND"],
   });
   const fixedStages = new Set(["panel-connect-injection", "panel-current-operation", "panel-injected-identity", "panel-port-present",
     "upstream-window-create", "upstream-current-operation", "upstream-popup-binding",
@@ -176,10 +178,39 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
     const server = await appFixture(origin);
     const { context, toolbar } = await browserFixture();
     let testError;
+    const synthetic = { matched: 0, fulfilled: 0, responses: 0, responseMarked: false };
     try {
-      // All upstream browser traffic is intercepted by this hosted test; no live
-      // website or Cloudflare challenge is contacted or claimed as accepted.
-      await context.route(`${origin}/**`, (route) => route.fulfill({ contentType: "text/html", body: upstreamHtml() }));
+      // Missed interception must fail closed, not contact a real upstream. The
+      // exact-host DNS guard also covers navigation before Playwright attaches.
+      await context.route(/^https?:\/\//, (route) => new URL(route.request().url()).origin === server.url
+        ? route.continue() : route.abort("blockedbyclient"));
+      context.on("response", (response) => {
+        const request = response.request();
+        if (request.url() === `${origin}/login` && request.isNavigationRequest() && request.resourceType() === "document") {
+          synthetic.responses += 1;
+          synthetic.responseMarked = response.status() === 200
+            && response.headers()["x-gc-extension-fixture"] === "synthetic-upstream";
+        }
+      });
+      context.on("weberror", (event) => {
+        if (event.page()?.url() !== `${origin}/login`) return;
+        const name = event.error().name;
+        const category = ["SyntaxError", "ReferenceError", "TypeError", "EvalError"].includes(name) ? name : "OtherError";
+        console.log(`Hosted extension fixture: synthetic upstream script error category=${category}`);
+      });
+      await context.route(`${origin}/**`, async (route) => {
+        const request = route.request();
+        const loginDocument = request.url() === `${origin}/login` && request.isNavigationRequest() && request.resourceType() === "document";
+        if (loginDocument) {
+          synthetic.matched += 1;
+          console.log("Hosted extension fixture: synthetic upstream document route matched");
+        }
+        await route.fulfill({ contentType: "text/html", headers: { "X-GC-Extension-Fixture": "synthetic-upstream" }, body: upstreamHtml() });
+        if (loginDocument) {
+          synthetic.fulfilled += 1;
+          console.log("Hosted extension fixture: synthetic upstream document route fulfilled");
+        }
+      });
       const panel = await context.newPage();
       await panel.goto(server.url);
       await panel.locator("header.topbar").getByRole("button", { name: "添加账号", exact: true }).click();
@@ -205,6 +236,18 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       await bounded(upstream.waitForURL(`${origin}/login`, { timeout: 10000 }), "upstream login navigation");
       await bounded(upstream.waitForLoadState("domcontentloaded", { timeout: 10000 }), "upstream login DOM");
       console.log("Hosted extension fixture: upstream login DOM loaded");
+      const bootstrap = await bounded(upstream.evaluate(() => ({
+        htmlMarked: document.querySelector('meta[name="gc-extension-fixture"]')?.content === "synthetic-upstream",
+        scriptReady: window.gcSyntheticUpstreamReady === true,
+        renderCounterPresent: Object.hasOwn(window, "ownedRenders"),
+        renderApiPresent: typeof window.turnstile?.render === "function",
+        domReady: document.readyState !== "loading",
+      })), "synthetic upstream bootstrap facts");
+      console.log(`Hosted extension fixture: synthetic upstream facts ${JSON.stringify({ ...synthetic, ...bootstrap })}`);
+      expect(synthetic).toEqual({ matched: 1, fulfilled: 1, responses: 1, responseMarked: true });
+      // The marker and flag are produced only by the fulfilled document itself,
+      // never by evaluate/addInitScript or a fallback assignment in the test.
+      expect(bootstrap).toEqual({ htmlMarked: true, scriptReady: true, renderCounterPresent: true, renderApiPresent: true, domReady: true });
       expect(await bounded(upstream.evaluate(() => window.ownedRenders), "initial upstream render read")).toBe(0, "opening alone does not grant the second injection");
       const approval = await toolbar(upstream);
       await approvePopup(approval, "upstream popup");
@@ -234,6 +277,7 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       expect(await bounded(panel.content(), "final panel markup read")).not.toContain(answer);
     } catch (error) {
       testError = error;
+      console.log(`Hosted extension fixture: synthetic upstream route facts ${JSON.stringify(synthetic)}`);
       console.error(`Hosted extension fixture: flow failed (${error.name}: ${error.message})`);
       throw error;
     } finally {
