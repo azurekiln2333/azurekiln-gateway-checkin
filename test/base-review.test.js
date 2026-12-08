@@ -160,6 +160,62 @@ test("R04 editing credentials cannot race an older status context", async (t) =>
   assert.equal(restored.secrets(restored.account(account.id)).accessToken, "access-new");
 });
 
+test("completed account edits report idle after saving and verification", async (t) => {
+  const app = await fixture(t, fake({
+    "GET /api/v1/auth/me": () => json(200, { code: 0, data: { id: 7, email: "old@example.invalid" } }),
+    "GET /api/checkin/status": () => subStatus(),
+  }));
+  const account = await seed(app);
+  for (const verify of [false, true]) {
+    const edited = await app.call("PUT", `/api/accounts/${account.id}`, { label: "saved", verify });
+    assert.equal(edited.status, 200);
+    assert.equal(edited.data.account.busy, false, "the completed edit must release its own lock before projection");
+    assert.equal(app.engine.isBusy(account.id), false);
+    if (verify) assert.equal(edited.data.verify.ok, true);
+  }
+});
+
+test("account edits still report a queued upstream operation as busy", async (t) => {
+  const verifying = deferred();
+  const releaseVerify = deferred();
+  const reading = deferred();
+  const releaseStatus = deferred();
+  let statusCalls = 0;
+  const app = await fixture(t, fake({
+    "GET /api/v1/auth/me": async () => {
+      verifying.resolve();
+      await releaseVerify.promise;
+      return json(200, { code: 0, data: { id: 7, email: "old@example.invalid" } });
+    },
+    "GET /api/checkin/status": async () => {
+      if (++statusCalls === 2) {
+        reading.resolve();
+        await releaseStatus.promise;
+      }
+      return subStatus();
+    },
+  }));
+  const account = await seed(app);
+  const edit = app.call("PUT", `/api/accounts/${account.id}`, { label: "saved", verify: true });
+  let status;
+  try {
+    await verifying.promise;
+    status = app.engine.status(account.id);
+    releaseVerify.resolve();
+    const edited = await edit;
+    await reading.promise;
+    assert.equal(edited.status, 200);
+    assert.equal(edited.data.verify.ok, true);
+    assert.equal(edited.data.account.busy, true, "a queued operation remains visible after the edit releases its lock");
+    assert.equal(app.engine.view(account).busy, true);
+  } finally {
+    releaseVerify.resolve();
+    releaseStatus.resolve();
+    await Promise.allSettled([edit, status]);
+  }
+  assert.equal(app.engine.view(account).busy, false);
+});
+
 test("R05 replacing access credentials detaches the previous refresh identity", async (t) => {
   let revoked = false;
   const upstream = fake({
