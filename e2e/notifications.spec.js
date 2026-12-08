@@ -70,6 +70,51 @@ test("通知设置显示测试失败且支持 Telegram 和 Bark 折叠表单", a
   await expect(bark.getByLabel("Device Key", { exact: true })).toHaveAttribute("type", "password");
 });
 
+test("轮询到外部时区变化后，通知保存不覆盖新时区", async ({ page, request }) => {
+  await addSub2Account(page, { label: "外部时区计划", time: "08:05" });
+  const dialog = await openSettings(page);
+  const updated = await request.put("/api/settings", { data: { timezone: "UTC" } });
+  expect(updated.ok()).toBeTruthy();
+  const planned = (await (await request.get("/api/state")).json()).accounts[0].nextRunAt;
+  // Observe the real polling loop, not a manually patched client state.
+  const polled = await page.waitForResponse((response) => response.url().endsWith("/api/state") && response.request().method() === "GET");
+  expect((await polled.json()).settings.timezone).toBe("UTC");
+  await expect(dialog.getByLabel("定时签到时区", { exact: true })).toHaveValue("Asia/Shanghai");
+  const writes = [];
+  const notificationWrites = [];
+  const observe = (req) => {
+    const pathname = new URL(req.url()).pathname;
+    if (req.method() === "PUT" && pathname === "/api/settings") writes.push(req.postDataJSON());
+    if (req.method() === "PUT" && pathname === "/api/notifications") notificationWrites.push(req.postDataJSON());
+  };
+  page.on("request", observe);
+  try {
+    const daily = dialog.getByLabel("每日汇总", { exact: true });
+    await daily.setChecked(!await daily.isChecked());
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(writes).toEqual([]);
+    expect(notificationWrites).toHaveLength(1);
+    let current = (await (await request.get("/api/state")).json());
+    expect(current.settings.timezone).toBe("UTC");
+    expect(current.accounts[0].nextRunAt).toBe(planned);
+
+    // An actual local edit already applied by another client is also a no-op.
+    const again = await openSettings(page);
+    await again.getByLabel("定时签到时区", { exact: true }).selectOption("Asia/Shanghai");
+    expect((await request.put("/api/settings", { data: { timezone: "Asia/Shanghai" } })).ok()).toBeTruthy();
+    await page.waitForResponse((response) => response.url().endsWith("/api/state") && response.request().method() === "GET");
+    const aligned = (await (await request.get("/api/state")).json()).accounts[0].nextRunAt;
+    await again.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(again).toBeHidden();
+    expect(writes).toEqual([]);
+    expect(notificationWrites).toHaveLength(1);
+    current = (await (await request.get("/api/state")).json());
+    expect(current.settings.timezone).toBe("Asia/Shanghai");
+    expect(current.accounts[0].nextRunAt).toBe(aligned);
+  } finally { page.off("request", observe); }
+});
+
 test("仅保存通知不重排账号，修改时区仍按原交互保存", async ({ page, request }) => {
   await addSub2Account(page, { label: "保留计划", time: "08:05" });
   const before = (await (await request.get("/api/state")).json()).accounts[0].nextRunAt;
@@ -88,11 +133,21 @@ test("仅保存通知不重排账号，修改时区仍按原交互保存", async
     expect(timezoneWrites).toEqual([]);
     expect((await (await request.get("/api/state")).json()).accounts[0].nextRunAt).toBe(before);
     dialog = await openSettings(page);
-    await dialog.getByLabel("每日汇总", { exact: true }).setChecked(wasEnabled);
-    await dialog.getByLabel("定时签到时区", { exact: true }).selectOption("UTC");
-    await dialog.getByRole("button", { name: "保存", exact: true }).click();
-    await expect(dialog).toBeHidden();
-    expect(timezoneWrites).toEqual([{ timezone: "UTC" }]);
-    expect((await (await request.get("/api/state")).json()).settings.timezone).toBe("UTC");
+    const timezoneWritesForTimezoneOnlySave = [];
+    const notificationWrites = [];
+    const observeOnlyTimezone = (req) => {
+      const pathname = new URL(req.url()).pathname;
+      if (req.method() === "PUT" && pathname === "/api/settings") timezoneWritesForTimezoneOnlySave.push(req.postDataJSON());
+      if (req.method() === "PUT" && pathname === "/api/notifications") notificationWrites.push(req.postDataJSON());
+    };
+    page.on("request", observeOnlyTimezone);
+    try {
+      await dialog.getByLabel("定时签到时区", { exact: true }).selectOption("UTC");
+      await dialog.getByRole("button", { name: "保存", exact: true }).click();
+      await expect(dialog).toBeHidden();
+      expect(timezoneWritesForTimezoneOnlySave).toEqual([{ timezone: "UTC" }]);
+      expect(notificationWrites).toEqual([]);
+      expect((await (await request.get("/api/state")).json()).settings.timezone).toBe("UTC");
+    } finally { page.off("request", observeOnlyTimezone); }
   } finally { page.off("request", observe); }
 });

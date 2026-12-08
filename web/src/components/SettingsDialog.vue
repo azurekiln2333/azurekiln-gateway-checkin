@@ -14,6 +14,7 @@ const all = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesO
 const zones = computed(() => [...new Set([state.settings.timezone, ...COMMON, ...all])]);
 
 const timezone = ref(state.settings.timezone);
+const timezoneBaseline = state.settings.timezone;
 const saving = ref(false);
 const notifications = ref(null);
 
@@ -21,7 +22,8 @@ async function save() {
   saving.value = true;
   try {
     await notifications.value?.save();
-    if (timezone.value !== state.settings.timezone) await put("/api/settings", { timezone: timezone.value });
+    const timezoneChanged = timezone.value !== timezoneBaseline && timezone.value !== state.settings.timezone;
+    if (timezoneChanged) await put("/api/settings", { timezone: timezone.value });
     await refresh();
     toast("设置已保存，定时任务已按新时区重新计算", "success");
     emit("close");
