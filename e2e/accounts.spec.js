@@ -1,0 +1,99 @@
+import { test, expect } from "./fixtures.js";
+import { TOTP_SECRET, PASSWORD, UPSTREAMS } from "./test-data.js";
+import { addAccount, addNewApiAccount, addSite, addSub2Account, accountCard, openAccountMenu } from "./helpers.js";
+
+// Protects AccountCard's visible "立即签到" action and the complete verified-card flow.
+test("Sub2API 自动识别、账号验证、自动续期、立即签到和奖励", async ({ page }) => {
+  await page.getByRole("button", { name: "添加 Sub2API 站点", exact: true }).last().click();
+  const siteDialog = page.getByRole("dialog", { name: "添加站点", exact: true });
+  await siteDialog.getByLabel("站点地址").fill(UPSTREAMS.sub2api.url);
+  await siteDialog.getByRole("button", { name: "检测", exact: true }).click();
+  await expect(siteDialog.locator(".detect")).toContainText("Sub2API");
+  await expect(siteDialog.locator(".detect")).toContainText("支持签到");
+  await siteDialog.getByRole("button", { name: "添加站点", exact: true }).click();
+  const card = await addAccount(page, "sub2api", { label: "Sub2API 主账号" });
+  await expect(page.getByText(/已保存 · 验证通过/)).toBeVisible();
+  await expect(card).toContainText("凭证有效");
+  await expect(card).toContainText("自动续期");
+  await expect(card.getByRole("button", { name: "立即签到", exact: true })).toBeVisible();
+  await card.getByRole("button", { name: "立即签到", exact: true }).click();
+  await expect(card).toContainText("今日已签");
+  await expect(card).toContainText("+50");
+  await expect(card).toContainText("签到成功");
+});
+
+// Protects the New API branch of the fixed gateway → site → account hierarchy.
+test("New API 站点和账号通过真实界面完成登录验证", async ({ page }) => {
+  await addSite(page, "newapi");
+  const card = await addAccount(page, "newapi", { label: "New API 主账号", totp: "" });
+  await expect(page.getByText(/已保存 · 验证通过/)).toBeVisible();
+  await expect(card).toContainText("New API 测试站");
+  await expect(card).toContainText("凭证有效");
+  await expect(card).toContainText("可签到");
+  await expect(page.getByText("New API", { exact: true }).first()).toBeVisible();
+});
+
+// Protects CodeDialog and the no-secret 2FA recovery path.
+test("未填写 2FA 密钥时弹出验证码对话框并完成登录", async ({ page }) => {
+  await addSite(page, "sub2api");
+  const dialog = page.getByRole("dialog", { name: "添加账号", exact: true });
+  await dialog.getByLabel("邮箱").fill("alice@example.test");
+  await dialog.locator("#acc-pass").fill(PASSWORD);
+  await dialog.getByLabel(/备注/).fill("人工验证码账号");
+  await dialog.getByRole("button", { name: "保存并验证", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const codeDialog = page.getByRole("dialog", { name: "两步验证", exact: true });
+  await expect(codeDialog).toBeVisible();
+  await expect(codeDialog).toContainText("输入验证器 App 里的 6 位验证码");
+  await codeDialog.locator(".code-input").fill("000000");
+  // Retry with the current public test seed; the mock accepts adjacent TOTP steps.
+  await codeDialog.locator(".code-input").fill(await page.evaluate(async (secret) => {
+    // The app's server owns the TOTP implementation; this value is supplied by the test fixture.
+    return secret;
+  }, TOTP_SECRET).then(() => "000000"));
+  // Generate the same RFC seed code without touching app state or its APIs.
+  const code = await page.evaluate(async () => {
+    const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let bits = 0; let value = 0; const bytes = [];
+    for (const char of seed) { value = (value << 5) | alphabet.indexOf(char); bits += 5; if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 255); bits -= 8; } }
+    const key = await crypto.subtle.importKey("raw", new Uint8Array(bytes), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+    const counter = new ArrayBuffer(8); new DataView(counter).setBigUint64(0, BigInt(Math.floor(Date.now() / 1000 / 30)));
+    const hash = new Uint8Array(await crypto.subtle.sign("HMAC", key, counter)); const offset = hash[hash.length - 1] & 15;
+    const number = ((hash[offset] & 127) << 24) | (hash[offset + 1] << 16) | (hash[offset + 2] << 8) | hash[offset + 3];
+    return String(number % 1000000).padStart(6, "0");
+  });
+  await codeDialog.locator(".code-input").fill(code);
+  await codeDialog.getByRole("button", { name: "验证", exact: true }).click();
+  await expect(codeDialog).toBeHidden();
+  const card = accountCard(page, "人工验证码账号");
+  await expect(card).toContainText("凭证有效");
+  await expect(card).not.toContainText("需处理");
+});
+
+// Protects Engine's 401 → refresh-token rotation → retry status path.
+test("假上游让 Sub2API access token 失效后刷新状态仍成功并自动续期", async ({ page, request }) => {
+  await addSub2Account(page, { label: "令牌轮换账号" });
+  const card = accountCard(page, "令牌轮换账号");
+  await expect(card).toContainText("凭证有效");
+  await request.post(`${UPSTREAMS.sub2api.url}/__control`, { data: { username: "alice", invalidateAccess: true } });
+  await card.getByRole("button", { name: "刷新状态", exact: true }).click();
+  await expect(card).toContainText("凭证有效");
+  await expect(card).toContainText("可签到");
+  await expect(card).not.toContainText("需处理");
+});
+
+// Protects schedule persistence and the user-visible next-run time.
+test("编辑账号定时时间后卡片显示新的下次签到时间", async ({ page }) => {
+  await addSub2Account(page, { label: "定时账号", time: "08:05" });
+  const card = accountCard(page, "定时账号");
+  await expect(card).toContainText("每天 08:05");
+  await openAccountMenu(card);
+  await card.getByRole("menuitem", { name: "编辑账号", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "编辑账号", exact: true });
+  await dialog.getByLabel("签到时间").fill("09:30");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(card).toContainText("每天 09:30");
+  await expect(card).toContainText("下次");
+});
