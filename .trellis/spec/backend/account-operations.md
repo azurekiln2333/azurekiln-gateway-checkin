@@ -1,0 +1,67 @@
+# Account operation and persistence contracts
+
+## 1. Scope and trigger
+
+Apply this contract when changing account routes, Engine operations, adapter authentication or Store writes. A refreshed token can invalidate its predecessor immediately, so a successful HTTP response is insufficient until the new credential has been saved. Account edits and ongoing operations must share the same serialization boundary.
+
+Source anchors: server/store.js Store.save; server/engine.js exclusive, context, ensure, verify and verifyUnlocked; server/index.js applyAccountInput and PUT /api/accounts/:id. The base regression suite is test/base-review.test.js. Feature branches must preserve these contracts when merging their extra routes and adapter flows.
+
+## 2. Signatures
+
+- Store.save(): Promise<void> snapshots current state, serializes atomic file replacement, and rejects the caller on failure.
+- Engine.exclusive(accountId, work): Promise<T> serializes work for one account.
+- Engine.verify(accountId) acquires the account lock and delegates verification.
+- Engine.verifyUnlocked(accountId) performs verification for a caller that already holds the lock.
+- await ctx.checkpoint() persists the current credentials and notes before a dependent upstream request.
+- POST /api/accounts creates an account; PUT /api/accounts/:id validates an edit and serializes mutation with other account operations.
+
+## 3. Contracts
+
+- The storage location is DATA_DIR/state.json. Secrets are sealed through the existing SecretBox/Store interfaces before entering the JSON snapshot.
+- save() returns the individual write promise. Recover its internal queue for later writes without turning the failed caller's result into success.
+- A write failure has code STORE_WRITE_FAILED and a bounded diagnostic. Never print raw credential-bearing state or a complete upstream response to explain it.
+- After adapter.login/refresh adopts credentials, await checkpoint before identify, status or check-in can use them. An adapter that authenticates internally has the same responsibility.
+- Checkpoint failure propagates through authentication fallback paths; it cannot be treated as an upstream authentication failure or ignored because an older session exists.
+- Checkpoint writes only when store.account(account.id) === account. Temporary accounts must not call Store.save or add durable activity.
+- Validate the complete edit before changing the live account. A rejected token or schedule update leaves both memory and disk unchanged.
+- Acquire exclusive before reading the account snapshot used by an edit. Preserve the live object's identity for concurrent consumers. Do not nest verify() inside the same exclusive lock; use verifyUnlocked().
+
+## 4. Validation and error matrix
+
+| Trigger | Required result |
+| --- | --- |
+| Atomic write fails | save rejects with STORE_WRITE_FAILED; the API cannot claim durable success |
+| A later write becomes possible | The queue recovers and the next save persists current state |
+| Rotation succeeds, next request is blocked | A fresh Store instance already reads the rotated credentials |
+| Rotation checkpoint fails | No dependent upstream status/check-in request is sent |
+| PUT races an earlier status operation | The edit executes under the account lock and remains the final stored value |
+| Invalid token clearing or schedule | HTTP 400, with live and persisted account unchanged |
+| Temporary account checkpoint | No state file, account, history or activity mutation |
+
+## 5. Good, base and bad cases
+
+- Good: refresh r0 to r1, await checkpoint, then query status; a restart during status can use r1.
+- Base: ordinary status reads remain serialized and their final state is saved before returning.
+- Bad: refresh to r1, run several upstream requests, and rely only on an outer finally save. A stop during those requests loses the usable refresh chain.
+
+## 6. Required tests
+
+Run checks only on GitHub-hosted Actions. R03 verifies rejection, unchanged disk and queue recovery; R04 blocks an earlier upstream read while editing credentials; R06 opens a fresh Store while the next upstream read is blocked and separately proves a failed checkpoint prevents that read; R07 compares complete live and durable state before and after rejected edits.
+
+Integration tests must also cover authentication inside an adapter and temporary contexts. Account import/replacement must obey the same locking rules as PUT. Keep the original success-path tests green alongside regression tests.
+
+## 7. Wrong and correct
+
+Wrong: assign the internal queue to write.catch(log) and return that swallowed promise; report success to the route even though disk replacement failed.
+
+Correct:
+
+```js
+const write = this.writing.then(writeSnapshot);
+this.writing = write.catch(() => {});
+return write;
+```
+
+Wrong: hold exclusive(id) and call verify(id), which waits for the lock held by its own caller.
+
+Correct: use verifyUnlocked(id) within the already-held lock, and leave verify(id) as the public locking entry point.

@@ -118,8 +118,6 @@ test("prefers-color-scheme dark 正常渲染", async ({ browser }) => {
   const page = await context.newPage();
   await page.goto(APP_URL);
   await expect(page.getByRole("heading", { name: "网关签到", exact: true })).toBeVisible();
-  await expect(page.locator("body")).toBeVisible();
-  const background = await page.locator("body").evaluate((element) => getComputedStyle(element).backgroundColor);
-  expect(background).not.toBe("rgb(244, 245, 248)");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(13, 16, 22)");
   await context.close();
 });
