@@ -1,5 +1,182 @@
 # Continuation and delegation contract
 
+## Current coordinator checkpoint — 2026-12-08 19:46 +08
+
+This section supersedes older ownership and status below. Continue the user's
+authorized implementation, hosted checks, all reviewed merges and cleanup. The
+user additionally requested Watchtower and the two Compose files using the
+Tripwise server repository as the reference; the parent PRD/design now records
+that scope. Do not ask again for task creation or implementation permission.
+
+Main remains `cb94d6f3052a00ab6f92fb06b35be5880e45feb5`, product `04e3b01`;
+PRs #3/#4/#5 are merged and their feature branches removed. Remaining order is
+#7 parity, then #6 notifications. Legacy draft #2 stays until replacement parity
+passes; archive its tip before removal. All executable validation is hosted-only.
+
+### Parity ownership and actual progress
+
+p3 owns parity Git in
+`E:/MyNewProjects/Temp/azurekiln-gateway-checkin-parity-20261208`.
+Main was merged as `c20c865976dd737fcb41dac4fd9d911833eb173b`; its seven real
+integration failures were fixed by `52ad426`. `c0fa65c` adds the real bounded
+worker-thread PoW solver with the absolute-deadline correction. `332baf2` adds
+MV3 worker/bridges/popup and fixes stale-operation cancellation plus expired
+cleanup; independent review cleared both earlier lifecycle findings.
+
+p2 delivered eight panel/controller files as `b390c835eb120e2ad334129cb479cffbacc85f4b`.
+Its 21 new controller cases passed. `af75e2e` fixes the independent fallback-test
+fixture's incorrect JSON 404 response, preserving product behavior and all
+assertions. PR `48052048528` passed 354/354 per OS and 45/45 browser cases; Docker
+failed because the build stage had not copied the protocol imported by the UI.
+
+Deployment/CI commit `1e7868fee297701f415e09f74c2b090042f3da06` copies that protocol
+only in the build stage, includes source extension and both Compose files in the
+package, prints actual image size, validates both Compose modes, adds real loaded
+Chrome extension E2E, and gates GHCR publication on hosted checks. Its PR/push
+`48052827344` / `48052814647` are still running at this checkpoint. No public
+image or genuine upstream CAPTCHA success has been claimed.
+
+- p2 now owns only the explicitly re-granted frontend binding repair paths:
+  CodeDialog, AccountDialog and their verification-panel E2E. The reviewer found
+  stale account references after a second client edits/deletes the account. p3
+  retains all other frontend/Git rights; wait for exact handback before staging.
+- p3 owns extension/CI/Dockerfile plus the confirmed ephemeral secret-lifetime
+  repair in Engine/index/session management and tests. Preserve the bounded
+  context's accumulated old/one-time secrets across a continuation, then dispose
+  on final removal/expiry/close without clearing an active request prematurely.
+- p5 owns only `server/gateways/newapi.js` and new `test/newapi-pow.test.js` until
+  handback. A real 524 stopped its earlier session. After abort and verified `/new`,
+  session `01a25576-c511-7547-bf70-b87d43e750d4` was restored to Sol/max and given
+  the complete task. Its existing adapter WIP is retained; the previous test
+  draft existed only in transcript JSON and must be materialized, not claimed as
+  a written file. It is recovering that source from the old session.
+- p4's five deployment files were explicitly handed back to p3 and committed in
+  `1e7868f`. p4 retains notifications ownership and follows hosted deployment
+  feedback read-only until granted a repair window.
+
+The earlier erroneous p5 `server/pow.js` eval-worker WIP was preserved at
+`E:/MyNewProjects/Temp/azurekiln-gateway-checkin-recovery-20261208/pow-p5-wip-DF83D933D834.js`.
+The coordinator then materialized the original three code fences verbatim;
+p3 reviewed and committed the bounded module with the deadline fix. Do not
+restore the erroneous WIP. No local source execution occurred.
+
+### Notifications and remaining delivery gates
+
+Notification product is independently approved through
+`2cb74377022a6969d6ba0569b196a77ecd977580`; PR/push `48048431558` / `48048419399`
+passed 197/197 per OS, 24/24 browser and all applicable jobs. The only closeout
+commit `912eaad4930716655b77ce78b31c9404fea69166` also passed PR/push
+`48049582331` / `48049574159`. It preserves the three-prompt 2FA deduplication
+fix, ten real operation-secret/rename cases and seven mixed FIFO/recovery cases.
+After #7 lands, p4 must sync it and re-review shared contracts before #6 merges.
+Its two uncommitted read-only research notes remain in its own worktree for that
+substantive integration, not repeated records-only pushes.
+
+Native `review_base` cleared worker W1/W2 and owns final core/ephemeral review.
+`review_adapters` cleared notifications and is reviewing fixed frontend `b390c83`;
+both send confirmed findings to the owning Pi. `review_notify` had repeated
+upstream stream failures and is not the active notification reviewer.
+
+Runanytime check-in still needs the new adapter proof flow and subsequent narrow
+helper eligibility update; do not silently leave its check-in permanently gated.
+Xingchi check-in has no demonstrated widget source. Real user-completed upstream
+redemption is separate from synthetic hosted extension success. The product uses
+the installed browser and must never bundle a browser engine.
+
+The repository is public, but the local gh token lacks `read:packages`. First
+GHCR publication must verify actual anonymous pull; if the package is private,
+the coordinator handles its visibility through the available authenticated UI.
+Do not claim `latest` can be pulled before that check. No production host has
+been specified or deployed.
+
+## Current coordinator checkpoint — 2026-12-08 18:56 +08
+
+This checkpoint supersedes older ownership and status below. Continue the
+existing authorized takeover; do not create another task or repeat consent.
+Coordinator `wA6:p9` owns canonical `main`, currently `04e3b01ce8e61d020c05ffb57f48a33708ebbbea`.
+Its hosted run `48040207781` succeeded. PRs #3, #4 and #5 are merged.
+The remaining integration order is #7 then #6; legacy draft #2 remains until
+the replacement feature matrix and integrated hosted suite are accepted.
+
+PR #5 fixed head `5661f499c0d37750fd7f4daddfeb9bb5ac06b8fd` passed independent
+review and PR/push `48039483590` / `48039478792`: 156/156 tests per OS and
+20/20 browser cases. PR checkout `e2f04b98a76ff0c1e38a80f63adbe4387f6e1c45`
+included records main `3e894e1`. The adapter merge preserves base Store/HTTP/
+scheduler and puts the copied `ctx.mark` publication inside persist before
+scrub/save. Main merged it as `04e3b01`.
+
+Merged local/remote branches `feat/node-vue-rewrite`, `feat/e2e-playwright`
+and `feat/site-adapters` were removed. The detached E2E and sites worktrees were
+moved with `git worktree move` into `E:/MyNewProjects/Temp/ARecyclerBin/` using
+their original directory names. Sites `pr-body.md` was preserved unchanged,
+Git hash `ba9f157e70de148a338604393946197e72f2425c`. No files were deleted.
+
+### Active ownership and recovery
+
+- p2: parity `server/index.js`, `test/parity-timezone-serialization.test.js`,
+  `test/parity-account-edit.test.js` only. Implements the structural timezone
+  lock, raw New API username PUT compatibility and replacement-import mark
+  invalidation (skip retains mark). No Git writes; p3 stages only after explicit
+  handback. Fresh session `01a25542-1b93-7604-9f2e-a497af274abf`, Sol/max.
+- p3: sole parity Git owner, all other parity product/UI/extension files except
+  p5's new PoW module below. Fresh session `01a25544-5169-7586-9e4b-6118e7c9c1c7`,
+  Sol/max. A previous `/new` was pasted into a normal prompt and did not reset;
+  this later reset was verified by actual session-ID change and tool execution.
+  Once p2 releases its files, p3 is already authorized to merge `origin/main`,
+  preserving every base/adapter contract. No unsafe missing-Store fallback.
+- p4: sole notify product/Git owner. Fresh session
+  `01a25540-6673-75a6-8d30-07c493abeb76`, Sol/max, recovered after the previous
+  session stopped executing tools. Base integration `5133cda` passed push
+  `48041525318`; then #5 integration `cc24c7e9a9f680e423a78a895a4d45bfd3a3ca65`
+  failed PR/push `48043484609` / `48043474400` with 177/178 per OS. The sole
+  failure is semantic 2FA notification deduplication after adapter messages
+  changed. p4 retains the original assertion and is fixing only the three
+  established code-required prompts, preserving other reasons and old receipts.
+- p5: widget and its 49 tests were handed back to p3 and committed. Now owns
+  new parity `server/pow.js`, `test/pow.test.js` and task research
+  `pow-contract.md`, with no Git writes. Read the captured upstream worker to
+  implement its actual bounded PoW protocol. Do not edit the older parity
+  `server/gateways/newapi.js` until p3 merges main and releases that file.
+
+All workers continue with the complete long-context requirements, prior reports,
+source call chains and durable decisions. Confirm submitted prompts cause tool
+execution; a queued steering message or `working` flag alone is insufficient.
+Keep the explicit filename ownership across every reset. Local tests, builds,
+analysis tools, installation and packaging remain prohibited; use hosted Actions.
+
+### Extension and remaining acceptance
+
+Protocol `cf5d610` has 12 passing cases per OS. Widget `b760d12eb552e9af61b0c4bd1abd1d002bcb7c65`
+has all 49 new cases passing in run `48043984979` (whole old branch 145/109/36).
+TTL repair `4b5a49cd3dda27b29b93c61b0765da5453e50f00` passes its direct-new-begin
+regression in `48044120019` (whole branch 146/110/36). Independent module review
+cleared both protocol findings and the widget. These are not complete extension
+or integrated-product results. Popup/background/panel continuation remains work.
+
+The lightweight MV3 helper uses the installed browser, activeTab+scripting,
+explicit approval, exact tab/document/origin/account/action/nonce binding,
+absolute 120-second expiry, its own render callback and executeScript result IPC.
+It does not bundle a browser engine, scrape existing challenge answers, invoke
+original callbacks/forms, copy cookies or persist tokens. Real user-completed
+upstream acceptance remains outstanding.
+
+Runanytime's same `/login` origin and independent widget have source evidence
+for obtaining an answer with the shared public key and no action/cData. Its
+actual check-in also requires PoW: the current adapter exposes `powEnabled`
+but implements no challenge/solution fields. p5 is completing this original
+five-site acceptance gap using the retained server session and a bounded real
+calculation. Do not click the original automatic check-in callback, guess nonce
+values, replay an answer or silently treat a permanent check-in disable as
+completion. Xingchi has no demonstrated check-in widget; do not invent one.
+
+Notify fixed-head review moved to `review_adapters` after `review_notify` had
+three upstream stream failures. Preserve the earlier N04/N05 approvals while
+reviewing mixed integration. p4 still must add real attention-secret lifecycle
+and cross-API Store FIFO/failure regressions, then sync #7 before merging #6.
+The legacy matrix lists remaining hosted acceptance: raw username edit, replace/
+skip marks, saved/ephemeral distinct answers, export/backup, batch continuation
+and populated narrow-screen controls. The final application is not yet complete.
+
 ## Current coordinator checkpoint — 2026-12-08 18:05 +08
 
 This section supersedes every older status and ownership statement below.

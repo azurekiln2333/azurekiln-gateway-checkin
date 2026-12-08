@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for source in server/*.js server/gateways/*.js; do
+          for source in server/*.js server/gateways/*.js browser-extension/*.js; do
             node --check "$source"
           done
       - name: Test
@@ -91,8 +91,19 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Verify pull and build Compose contracts
+        shell: bash
+        run: bash scripts/ci-compose-contract.sh
       - name: Build image
         run: docker build --pull -t gateway-checkin:ci .
+      - name: Report actual image size without pulling artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker image inspect gateway-checkin:ci --format 'image={{.Id}} size_bytes={{.Size}} os={{.Os}} arch={{.Architecture}}'
+          bytes=$(docker image inspect gateway-checkin:ci --format '{{.Size}}')
+          printf 'gateway-checkin:ci image bytes=%s\n' "$bytes"
+          awk -v bytes="$bytes" 'BEGIN { printf "gateway-checkin:ci image MiB=%.2f\n", bytes / 1048576 }'
       - name: Run container and probe it
         shell: bash
         run: |
@@ -126,7 +137,19 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          mirrors=/etc/apt/apt-mirrors.txt
+          if [[ -f "$mirrors" ]] && grep -Eq '^https://archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)' "$mirrors"; then
+            sudo sed -i -E '\#^http://us-west-2\.ec2\.archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)#d' "$mirrors"
+            echo 'APT mirror policy: slow us-west-2 HTTP excluded; official HTTPS archive retained'
+          else
+            echo 'APT mirror policy: unchanged; mirror file or official HTTPS archive absent'
+          fi
+          started=$SECONDS
+          trap 'printf "Playwright install elapsed_seconds=%s\n" "$((SECONDS - started))"' EXIT
+          npx playwright install --with-deps chromium
       - name: Build front end
         run: npm run build
       - name: Test browser flows
@@ -142,9 +165,47 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  extension-e2e:
+    name: Installed Chrome extension integration
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install hosted test dependencies and Chrome
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          mirrors=/etc/apt/apt-mirrors.txt
+          if [[ -f "$mirrors" ]] && grep -Eq '^https://archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)' "$mirrors"; then
+            sudo sed -i -E '\#^http://us-west-2\.ec2\.archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)#d' "$mirrors"
+            echo 'APT mirror policy: slow us-west-2 HTTP excluded; official HTTPS archive retained'
+          else
+            echo 'APT mirror policy: unchanged; mirror file or official HTTPS archive absent'
+          fi
+          started=$SECONDS
+          trap 'printf "Playwright install elapsed_seconds=%s\n" "$((SECONDS - started))"' EXIT
+          npx playwright install --with-deps chrome
+      - name: Build UI and exercise real MV3 approvals and IPC
+        env:
+          CHROME_EXTENSION_EXECUTABLE: /usr/bin/google-chrome
+          PW_CHROMIUM_ATTACH_TO_OTHER: '1'
+        run: |
+          npm run build
+          xvfb-run -a npx playwright test --config playwright.extension.config.js
+
   package:
     name: Package runnable release
-    needs: [verify, docker, e2e]
+    needs: [verify, docker, e2e, extension-e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -166,7 +227,7 @@ jobs:
           stage="$RUNNER_TEMP/gateway-checkin"
           out="$RUNNER_TEMP/gateway-package"
           mkdir -p "$stage" "$out"
-          git archive --format=tar HEAD server package.json package-lock.json vite.config.js web Dockerfile docker-compose.yml .dockerignore start.cmd README.md docs | tar -x -C "$stage"
+          git archive --format=tar HEAD server browser-extension package.json package-lock.json vite.config.js web Dockerfile docker-compose.yml docker-compose.build.yml .dockerignore start.cmd README.md docs | tar -x -C "$stage"
           cp -r web/dist "$stage/web/dist"
           (cd "$RUNNER_TEMP" && zip -qr "$out/gateway-checkin.zip" gateway-checkin)
           printf 'revision=%s\nrun_id=%s\nruntime=node>=22.12, no npm runtime dependencies\nsigning=source-only; no native certificate\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$out/BUILD_INFO.txt"
@@ -180,10 +241,80 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  image:
+    name: Publish verified linux-amd64 image to GHCR
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [verify, docker, e2e, extension-e2e, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Log into GHCR with workflow token
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Resolve immutable and deployment tags
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo "name=$image"
+            echo 'tags<<IMAGE_TAGS'
+            echo "$image:sha-${GITHUB_SHA}"
+            if [[ "$GITHUB_REF" == refs/heads/main ]]; then echo "$image:latest"; fi
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "$image:${GITHUB_REF_NAME}"; fi
+            echo IMAGE_TAGS
+          } >> "$GITHUB_OUTPUT"
+      - name: Publish only after every hosted validation and package gate
+        id: publish
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.image.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Verify published digest and anonymous deployment pull
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" == sha256:* ]]
+          anon_config=$(mktemp -d "$RUNNER_TEMP/ghcr-anonymous-XXXXXX")
+          DOCKER_CONFIG="$anon_config" docker pull "$IMAGE@$DIGEST"
+          docker image inspect "$IMAGE@$DIGEST" --format 'image={{.Id}} size_bytes={{.Size}} os={{.Os}} arch={{.Architecture}}'
+          docker run --rm --network none --entrypoint node "$IMAGE@$DIGEST" -e '
+            const fs = require("node:fs");
+            const assert = require("node:assert/strict");
+            assert(!fs.existsSync("/app/node_modules"));
+            assert.deepEqual(fs.readdirSync("/app").sort(), ["package.json", "server", "web"]);
+            assert(!fs.existsSync("/usr/bin/chromium"));
+            assert(!fs.existsSync("/usr/bin/google-chrome"));
+          '
+          printf '### Verified deployment image\n- Image: `%s@%s`\n- Platform: linux/amd64\n- Anonymous pull: passed\n- Runtime: Node, no browser engine or npm dependencies\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
   release:
     name: Publish tagged release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: package
+    needs: [package, image]
     permissions:
       contents: write
       actions: read

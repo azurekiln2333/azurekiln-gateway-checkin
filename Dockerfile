@@ -7,6 +7,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY vite.config.js ./
 COPY web ./web
+COPY browser-extension/protocol.js ./browser-extension/protocol.js
 RUN npm run build
 
 # ---- runtime: zero npm dependencies ----

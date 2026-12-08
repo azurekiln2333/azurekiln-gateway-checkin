@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Gateway Check-in Human Verification Bridge",
+  "version": "0.1.0",
+  "description": "User-approved, one-operation Cloudflare Turnstile handoff to an explicitly paired local panel.",
+  "permissions": ["activeTab", "scripting"],
+  "minimum_chrome_version": "106",
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_title": "Gateway Check-in verification",
+    "default_popup": "popup.html"
+  }
+}

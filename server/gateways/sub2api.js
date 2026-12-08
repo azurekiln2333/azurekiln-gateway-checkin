@@ -149,6 +149,9 @@ function legacyStatus(data) {
     periodKey: typeof data.period_key === "string" ? data.period_key.slice(0, 32) : null,
     checkedInAt: isoOrNull(data.checked_in_at),
     nextResetAt: isoOrNull(data.next_reset_at),
+    monthRecords: [],
+    lastCheckinDate: checkedIn && isoOrNull(data.checked_in_at) ? isoOrNull(data.checked_in_at).slice(0, 10)
+      : typeof data.period_key === "string" ? data.period_key.slice(0, 10) : null,
     message: typeof data.message === "string" ? cleanMessage(data.message) : null,
   };
 }
@@ -356,6 +359,8 @@ export const sub2api = {
         throw new GatewayError("disabled", "该站点没有标准签到接口（可能使用外部签到页面），无法自动签到");
       }
     }
+    if (data.user_id !== undefined && data.user_id !== null) ctx.session.userId = String(data.user_id);
+    if (typeof data.email === "string" && data.email) ctx.session.email = data.email;
     if (used === "legacy" || (used === null && variant === CHECKIN_VARIANTS.legacy)) return legacyStatus(data);
     if (used === "user") return userStatus(data);
     return v1Status(data);

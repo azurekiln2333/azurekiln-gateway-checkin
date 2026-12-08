@@ -64,19 +64,32 @@ npm start
 
 ## Docker
 
-使用 Docker Compose 构建并后台启动：
+### 拉取镜像与自动更新
+
+需要 Docker Compose 2.24+。默认配置使用 `ghcr.io/azurekiln2333/azurekiln-gateway-checkin:latest`，同时启动限定本项目 scope、只更新带启用标签应用的 Watchtower；更新器自身不自动更新。
+
+**首次使用拉取版前，先确认该镜像已发布且有读取权限；维护者的真实匿名拉取验证通过后才能按公开镜像使用。** 配置文件已就绪不代表 GHCR 包已公开；发布前可用下述源码构建方式。
+
+Docker 镜像只包含面板服务，不包含浏览器扩展。首次部署需要扩展时，从与运行镜像 revision 匹配的 GitHub 源码归档取得扩展并加载；步骤见[部署文档](docs/deploy.md)。随后按 `browser-extension/README.md` 完成面板 tab 与上游 `/login` tab 的两次明确授权。
 
 ```powershell
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
-默认通过 `http://127.0.0.1:8765` 访问。容器以非 root 用户运行，`/data` 是可写数据卷。停止服务：
+### 从源码构建
+
+在完整源码目录叠加构建配置：
 
 ```powershell
-docker compose down
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
-如果要从其他机器访问，先设置 `ADMIN_PASSWORD`，再按部署环境设置 `ALLOWED_HOSTS`；不要把管理密码写入仓库。
+构建版使用 `gateway-checkin:local`，应用的自动更新标签固定关闭，Watchtower 的 `auto-update` profile 默认不启用。从已运行的拉取版切换时先运行 `docker compose stop watchtower`，再执行双文件构建命令。
+
+两种方式都保留 `127.0.0.1:8765` 默认映射、非 root 用户、`gateway-data:/data` 命名卷和 `TZ_DEFAULT=Asia/Shanghai`。可选 `.env` 可设置镜像、端口、更新 scope/间隔、`ADMIN_PASSWORD` 与 `ALLOWED_HOSTS`；对外访问前设置管理密码并配置 HTTPS。不要提交真实密钥，不要改变已有部署的 Compose 项目名或删除数据卷。
+
+停止拉取版使用 `docker compose down`；构建版追加同样的双 `-f` 参数。**不要使用 `down -v`。** 完整配置、限定范围的自动更新、固定版本、备份与恢复见 [Docker 部署文档](docs/deploy.md)。
 
 ## 环境变量
 

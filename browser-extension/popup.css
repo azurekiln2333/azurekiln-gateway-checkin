@@ -1,0 +1,4 @@
+body { width: 360px; margin: 16px; font: 14px/1.5 system-ui, sans-serif; color: #111; background: #fff; }
+h1 { font-size: 18px; } dl { overflow-wrap: anywhere; } dt { font-weight: 600; } dd { margin: 0 0 8px; }
+button { display: block; width: 100%; margin-top: 10px; padding: 9px; cursor: pointer; }
+[hidden] { display: none; }

@@ -29,6 +29,20 @@ Resume Claude Code's already authorized Node.js/Vue rewrite and deliver the exis
 
 ## Acceptance
 
+### Deployment addition authorized on 2026-12-08
+
+The user requested Watchtower and `docker-compose.yml` /
+`docker-compose.build.yml`, using
+`E:/MyNewProjects/ServerProjects/azurekiln-tripwise-server` as the reference.
+The default Compose deployment pulls the project's GHCR image and updates only
+the explicitly labelled gateway service within its own scope. The build override
+builds from source and excludes that local image from automatic updates.
+Preserve the existing localhost port and named data-volume defaults. Publish the
+image only after the applicable hosted checks succeed, include both Compose files
+in the runnable delivery, and report the actual hosted image size. This addition
+does not authorize unrelated application changes or deployment to an unspecified
+production machine.
+
 - All 24 findings have verified dispositions and regression evidence where fixes are needed.
 - Hosted backend/browser tests, builds, Docker checks and packaging pass for integrated changes. Conditional tag publication may be skipped on non-tag events.
 - The legacy feature checklist has no omissions. Migration/export preserve credentials and identities; ordinary public state excludes secrets.

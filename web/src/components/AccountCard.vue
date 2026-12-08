@@ -5,7 +5,7 @@ import { state, siteOf, freshStatus } from "../state.js";
 import { dayTime, fromNow, hueOf, hostOf } from "../format.js";
 
 const props = defineProps({ account: { type: Object, required: true } });
-const emit = defineEmits(["checkin", "status", "edit", "login", "renew", "toggle", "remove", "code"]);
+const emit = defineEmits(["checkin", "status", "edit", "login", "renew", "toggle", "remove", "code", "detail"]);
 
 const menuOpen = ref(false);
 const site = computed(() => siteOf(props.account));
@@ -96,6 +96,12 @@ function pick(action) {
   emit(action);
 }
 
+/** Card body opens the detail drawer; interactive controls keep their own action. */
+function openDetail(event) {
+  if (event.target.closest?.("button, a, input, select, .menu")) return;
+  emit("detail");
+}
+
 function onDocClick(event) {
   if (!event.target.closest?.(".menu-wrap")) menuOpen.value = false;
 }
@@ -104,7 +110,13 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
 </script>
 
 <template>
-  <article class="panel account" :class="{ disabled: !account.enabled, attention: account.attention }">
+  <article
+    class="panel account"
+    :class="{ disabled: !account.enabled, attention: account.attention }"
+    tabindex="0"
+    @click="openDetail"
+    @keydown.enter.self="emit('detail')"
+  >
     <header class="account-head">
       <div class="avatar" :style="{ '--h': hue }">{{ initial }}</div>
       <div class="ident">

@@ -295,7 +295,7 @@ test("2FA, CAPTCHA and nonrenewable credentials notify attention without changin
     assert.equal(updated.lastRun.result, "attention");
     if (scenario === "2fa") {
       assert.match(reason, /填写 2FA 密钥/);
-      assert.match(updated.lastRun.message, /请输入一次验证码/);
+      assert.equal(updated.lastRun.message, "该账号开启了两步验证：请输入验证码");
       assert.notEqual(updated.lastRun.message, reason, "initial and pending hints describe the same manual-code requirement");
     }
     await app.notifications.flush();
