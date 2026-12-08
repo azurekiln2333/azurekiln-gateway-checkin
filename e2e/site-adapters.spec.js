@@ -4,10 +4,9 @@ import { PASSWORD, TOTP_SECRET, UPSTREAMS } from "./test-data.js";
 
 /** The site nav item that owns `name`, whether or not it is the active one. */
 async function openSiteEditor(page, name) {
-  const nav = page.getByRole("navigation", { name: "站点", exact: true });
-  const item = nav.locator("button.nav-item", { hasText: name }).first();
-  await item.hover();
-  await item.getByTitle("编辑站点", { exact: true }).click();
+  const item = page.locator("button.nav-item").filter({ has: page.locator(".name", { hasText: name }) }).first();
+  await expect(item).toBeVisible();
+  await item.locator(".icon-btn.edit").click();
   await expect(page.getByRole("dialog", { name: "编辑站点", exact: true })).toBeVisible();
 }
 
@@ -37,7 +36,8 @@ test("New API 站点显示并可保存「登录即签到」开关", async ({ pag
   await expect(detected).toContainText("登录即签到");
   const toggle = dialog.getByLabel("登录即签到", { exact: true });
   await expect(toggle).toBeChecked();
-  await toggle.uncheck();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
   await dialog.getByLabel("显示名称").fill("登录即签到站点");
   await dialog.getByRole("button", { name: "添加站点", exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -65,7 +65,7 @@ test("Sub2API 的 /api/v1/check-in 路线可以识别并签到", async ({ page, 
   await control(request, "sub2api", { username: "alice", variant: "v1" });
   await addVariantSite(page, "v1 站点");
 
-  const card = await addAccount(page, "sub2api", { username: "alice", label: "v1 账号", schedule: false, totp: TOTP_SECRET });
+  const card = await addAccount(page, "sub2api", { username: "alice", label: "v1 账号", totp: TOTP_SECRET, time: "08:15" });
   await expect(card).toContainText("可签到");
   await card.getByRole("button", { name: "立即签到", exact: true }).click();
   await expect(card).toContainText("今日已签");
@@ -78,7 +78,7 @@ test("Sub2API 的 /api/v1/user/checkin 路线可以识别并签到", async ({ pa
   await control(request, "sub2api", { username: "alice", variant: "user" });
   await addVariantSite(page, "单接口站点");
 
-  const card = await addAccount(page, "sub2api", { username: "alice", label: "单接口账号", schedule: false, totp: TOTP_SECRET });
+  const card = await addAccount(page, "sub2api", { username: "alice", label: "单接口账号", totp: TOTP_SECRET, time: "08:20" });
   await card.getByRole("button", { name: "立即签到", exact: true }).click();
   await expect(card).toContainText("今日已签");
   await expect(card.getByRole("button", { name: "今日已签", exact: true })).toBeDisabled();
@@ -90,7 +90,7 @@ test("Sub2API 的 /api/v1/user/checkin 路线可以识别并签到", async ({ pa
 test("「登录即签到」账号通过重新登录完成签到", async ({ page, request }) => {
   await control(request, "newapi", { checkinRoute: "login" });
   await addSite(page, "newapi", { name: "重新登录站点" });
-  const card = await addAccount(page, "newapi", { username: "carol", label: "登录即签到账号", schedule: false, totp: "" });
+  const card = await addAccount(page, "newapi", { username: "carol", label: "登录即签到账号", totp: "", time: "08:25" });
   await expect(card).toContainText("可签到");
   await card.getByRole("button", { name: "立即签到", exact: true }).click();
   await expect(card).toContainText("今日已签");
