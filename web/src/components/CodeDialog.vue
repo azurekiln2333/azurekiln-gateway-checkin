@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import BaseModal from "./BaseModal.vue";
 import Icon from "./Icon.vue";
 import { post } from "../api.js";
-import { replaceAccount, siteOf, toast } from "../state.js";
+import { replaceAccount, siteOf, state, toast } from "../state.js";
 import { requestVerification } from "../verification.js";
 
 const props = defineProps({ account: { type: Object, required: true }, action: { type: String, default: "login" } });
@@ -16,26 +16,51 @@ const error = ref("");
 const valid = computed(() => /^(?:\d{6,8}|[A-Za-z0-9][A-Za-z0-9-]{3,62})$/.test(code.value.trim()));
 
 let operation;
-const targetBinding = () => JSON.stringify([props.account.id, props.account.siteId, props.account.username,
-  props.account.userId, props.account.authMode, siteOf(props.account)?.baseUrl, siteOf(props.account)?.info?.turnstileSiteKey]);
-watch(targetBinding, () => operation?.abort(), { flush: "sync" });
+const invalidated = ref(false);
+const liveAccount = computed(() => state.accounts.find((account) => account.id === props.account.id));
+const accountBinding = (account) => {
+  const site = account && siteOf(account);
+  if (!account || !site) return null;
+  return JSON.stringify([account.id, account.siteId, account.username || "", account.userId || "", account.authMode,
+    account.identity?.userId || "", account.identity?.username || "", account.identity?.email || "",
+    new URL(site.baseUrl).origin, site.info?.turnstileSiteKey || ""]);
+};
+let expectedBinding = accountBinding(props.account);
+function invalidate() {
+  invalidated.value = true;
+  operation?.abort();
+  code.value = "";
+  error.value = "账号信息或站点已改变，请关闭此窗口后重新发起操作";
+}
+function stillCurrent() {
+  if (invalidated.value) return false;
+  if (!expectedBinding || accountBinding(liveAccount.value) !== expectedBinding) { invalidate(); return false; }
+  return true;
+}
+watch(() => accountBinding(liveAccount.value), (binding) => {
+  if (!expectedBinding || binding !== expectedBinding) invalidate();
+}, { flush: "sync", immediate: true });
 onBeforeUnmount(() => operation?.abort());
 
 async function login(body) {
-  operation = new AbortController();
-  let target = props.account;
+  const controller = new AbortController();
+  operation = controller;
   let input = { ...body };
   try {
-    while (!operation.signal.aborted) {
+    while (!controller.signal.aborted && stillCurrent()) {
+      const target = liveAccount.value;
       const result = await post(`/api/accounts/${target.id}/login`, input);
       input = {};
+      if (controller.signal.aborted || !stillCurrent()) return null;
+      // An accepted response may legitimately establish the public identity.
+      // Advance the expected binding before the synchronous live-state watcher.
+      expectedBinding = accountBinding(result.account);
       replaceAccount(result.account);
-      target = result.account;
-      if (operation.signal.aborted) return null;
-      if (target.needTurnstile) {
-        const answer = await requestVerification({ site: siteOf(target), accountId: target.id,
-          action: props.action, kind: target.turnstileKind || "login", signal: operation.signal });
-        if (operation.signal.aborted) return null;
+      if (controller.signal.aborted || !stillCurrent()) return null;
+      if (result.account.needTurnstile) {
+        const answer = await requestVerification({ site: siteOf(result.account), accountId: result.account.id,
+          action: props.action, kind: result.account.turnstileKind || "login", signal: controller.signal });
+        if (controller.signal.aborted || !stillCurrent()) return null;
         input = { ...body, turnstile: answer };
         continue;
       }
@@ -46,11 +71,12 @@ async function login(body) {
     delete input.turnstile;
     delete input.code;
     delete body.code;
+    if (operation === controller) operation = null;
   }
 }
 
 async function submit() {
-  if (!valid.value || busy.value) return;
+  if (!valid.value || busy.value || !stillCurrent()) return;
   busy.value = true;
   error.value = "";
   try {
@@ -66,7 +92,7 @@ async function submit() {
       code.value = "";
     }
   } catch (failure) {
-    error.value = failure.message;
+    if (!invalidated.value) error.value = failure.message;
     code.value = "";
   } finally {
     busy.value = false;
@@ -74,7 +100,7 @@ async function submit() {
 }
 
 async function restart() {
-  if (busy.value) return;
+  if (busy.value || !stillCurrent()) return;
   busy.value = true;
   error.value = "";
   code.value = "";
@@ -84,7 +110,7 @@ async function restart() {
     error.value = result.ok ? "" : result.message;
     if (result.ok) { emit("verified", result.account); emit("close"); }
   } catch (failure) {
-    error.value = failure.message;
+    if (!invalidated.value) error.value = failure.message;
   } finally {
     busy.value = false;
   }
@@ -111,9 +137,9 @@ async function restart() {
     </div>
     <p v-if="error" class="alert danger"><Icon name="alert" /><span class="grow">{{ error }}</span></p>
     <template #footer>
-      <button class="btn left" type="button" :disabled="busy" @click="restart">重新发起登录</button>
+      <button class="btn left" type="button" :disabled="busy || invalidated" @click="restart">重新发起登录</button>
       <button class="btn" type="button" @click="emit('close')">取消</button>
-      <button class="btn primary" type="button" :disabled="!valid || busy" @click="submit">
+      <button class="btn primary" type="button" :disabled="!valid || busy || invalidated" @click="submit">
         <Icon :name="busy ? 'loader' : 'check'" />验证
       </button>
     </template>

@@ -46,11 +46,35 @@ const groups = computed(() => ["sub2api", "newapi"].map((id) => ({
 
 let operation;
 let ephemeralId = `temporary_${crypto.randomUUID()}`;
+const invalidated = ref(false);
+const accountBinding = (account) => {
+  const savedSite = account && state.sites.find((item) => item.id === account.siteId);
+  if (!account || !savedSite) return null;
+  return JSON.stringify([account.id, account.siteId, account.username || "", account.userId || "", account.authMode,
+    account.identity?.userId || "", account.identity?.username || "", account.identity?.email || "",
+    new URL(savedSite.baseUrl).origin, savedSite.info?.turnstileSiteKey || ""]);
+};
+const liveAccount = computed(() => current.value && state.accounts.find((account) => account.id === current.value.id));
+let expectedBinding = current.value ? accountBinding(current.value) : null;
+function invalidate() {
+  invalidated.value = true;
+  operation?.abort();
+  verification.code = "";
+  result.value = { ok: false, message: "账号信息或站点已改变，请关闭此窗口后重新打开账号", account: current.value };
+}
+function stillCurrent() {
+  if (invalidated.value) return false;
+  if (current.value && (!expectedBinding || accountBinding(liveAccount.value) !== expectedBinding)) { invalidate(); return false; }
+  return true;
+}
+watch(() => current.value ? accountBinding(liveAccount.value) : null, (binding) => {
+  if (current.value && (!binding || binding !== expectedBinding)) invalidate();
+}, { flush: "sync", immediate: true });
 onBeforeUnmount(() => operation?.abort());
 watch(() => [form.siteId, form.authMode, form.username, form.password, form.totp, form.userId, form.accessToken, form.refreshToken], () => {
   operation?.abort();
   ephemeralId = `temporary_${crypto.randomUUID()}`;
-  result.value = null;
+  if (!invalidated.value) result.value = null;
   pendingAction.value = "";
   verification.code = "";
 }, { flush: "sync" });
@@ -83,7 +107,7 @@ function payload() {
 }
 
 async function runForm(action) {
-  if (saving.value || (action !== "save" && editing.value)) return;
+  if (saving.value || (action !== "save" && editing.value) || !stillCurrent()) return;
   if (!form.siteId) { toast("请先选择站点", "warning"); return; }
   const continuing = pendingAction.value === action;
   pendingAction.value = action;
@@ -95,7 +119,7 @@ async function runForm(action) {
   const operationSite = structuredClone({ baseUrl: site.value?.baseUrl, info: { turnstileSiteKey: site.value?.info?.turnstileSiteKey } });
   if (action === "save" && continuing) input.verify = true;
   try {
-    while (!controller.signal.aborted) {
+    while (!controller.signal.aborted && stillCurrent()) {
       const response = action === "save"
         ? current.value ? await put(`/api/accounts/${current.value.id}`, input) : await post("/api/accounts", input)
         : await post(`/api/accounts/${action === "preview" ? "preview" : "checkin-once"}`, input);
@@ -103,6 +127,10 @@ async function runForm(action) {
       if (action === "save") {
         // Retain the first successful POST's ID even if verification pauses or
         // the user cancels. Every continuation is PUT, never another creation.
+        // Advance expected before publishing to the synchronous live watcher;
+        // publish a first creation before switching this dialog to its saved ID.
+        if (!stillCurrent()) return;
+        expectedBinding = accountBinding(response.account);
         replaceAccount(response.account);
         current.value = response.account;
       }
@@ -118,7 +146,7 @@ async function runForm(action) {
           : previewResult(response, action === "preview" ? "临时查询" : "临时签到");
         const token = await requestVerification({ site: site.value, accountId: current.value?.id || ephemeralId,
           action, kind: attention.turnstileKind || "login", signal: controller.signal });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !stillCurrent()) return;
         input = { ...input, turnstile: token };
         if (action === "save") { delete input.siteId; input.verify = true; }
         continue;
@@ -184,8 +212,10 @@ async function continueVerification() {
 }
 
 async function removeTotp() {
-  if (!editing.value) return;
+  if (!editing.value || !stillCurrent()) return;
   const response = await put(`/api/accounts/${current.value.id}`, { totp: null, verify: false });
+  if (!stillCurrent()) return;
+  expectedBinding = accountBinding(response.account);
   replaceAccount(response.account);
   current.value = response.account;
   toast("已移除 2FA 密钥", "success");
@@ -361,7 +391,7 @@ async function removeTotp() {
         <Icon :name="saving ? 'loader' : 'gift'" />签到一次，不保存
       </button>
       <button class="btn" type="button" @click="closeDialog">取消</button>
-      <button class="btn primary" type="button" :disabled="saving" @click="save">
+      <button class="btn primary" type="button" :disabled="saving || invalidated" @click="save">
         <Icon :name="saving ? 'loader' : 'check'" />{{ saving ? "登录验证中…" : editing ? "保存" : "保存并验证" }}
       </button>
     </template>

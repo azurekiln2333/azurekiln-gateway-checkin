@@ -210,3 +210,82 @@ test("unsaved factor asks for a fresh answer B, retains its pending session and 
   expect(f.app.store.accounts).toHaveLength(0);
   expect(f.app.engine.pending.size).toBe(0);
 });
+
+for (const change of ["public identity", "deletion"]) {
+  for (const dialogKind of ["recovery", "saved editor"]) {
+    test(`${dialogKind} cancels a stale answer after another client's ${change} reaches the real poll`, async ({ page, request, verificationApp: f }) => {
+      const form = await openForm(page, f);
+      await form.getByRole("button", { name: "保存并验证", exact: true }).click();
+      const human = page.getByRole("dialog", { name: "人机验证", exact: true });
+      await expect(human).toBeVisible();
+      const savedId = f.app.store.accounts[0].id;
+      let target = page.getByRole("dialog", { name: "编辑账号", exact: true });
+      if (dialogKind === "recovery") {
+        await human.getByRole("button", { name: "取消验证", exact: true }).click();
+        await target.getByRole("button", { name: "取消", exact: true }).click();
+        f.model.require2fa = true;
+        f.model.protectFactor = true;
+        await page.getByRole("article").filter({ hasText: "保留的验证表单" }).getByRole("button", { name: "立即签到", exact: true }).click();
+        await complete(page, `bound-login-${change}`);
+        target = page.getByRole("dialog", { name: "两步验证", exact: true });
+        await target.getByRole("textbox").fill("ABCD-EF12");
+        await target.getByRole("button", { name: "验证", exact: true }).click();
+        await expect(human).toBeVisible();
+      }
+      const staleBinding = JSON.parse(await page.locator("#gc-verification-request").textContent());
+      const panelWrites = [];
+      const observe = (outgoing) => {
+        if (outgoing.url().startsWith(f.url + "/api/accounts") && ["POST", "PUT"].includes(outgoing.method())) {
+          panelWrites.push(`${outgoing.method()} ${new URL(outgoing.url()).pathname}`);
+        }
+      };
+      page.on("request", observe);
+      try {
+        // A separate API client mutates the real server. Do not replace frontend
+        // state or call refresh directly: wait for its actual GET /api/state poll.
+        const polled = page.waitForResponse(async (response) => {
+          if (response.request().method() !== "GET" || response.url() !== f.url + "/api/state") return false;
+          const data = await response.json();
+          const account = data.accounts?.find((value) => value.id === savedId);
+          return change === "deletion" ? !account : account?.username === "other-client" && account.authMode === "token";
+        }, { timeout: 25000 });
+        const updated = change === "deletion"
+          ? await request.delete(`${f.url}/api/accounts/${savedId}`)
+          : await request.put(`${f.url}/api/accounts/${savedId}`, { data: {
+            username: "other-client", authMode: "token", userId: "8", accessToken: "other-client-access", verify: false,
+          } });
+        expect(updated.ok()).toBeTruthy();
+        await polled;
+        await expect(human).toBeHidden();
+        await expect(page.locator("#gc-verification-request")).toHaveCount(0);
+        await expect(target).toBeVisible();
+        await expect(target).toContainText("账号信息或站点已改变");
+        if (dialogKind === "saved editor") {
+          await expect(target.getByLabel("用户名", { exact: true })).toHaveValue("alice");
+          await expect(target.locator("#acc-pass")).toHaveValue("verification-password");
+        }
+        const loginAttempts = f.model.loginAttempts;
+        const factors = f.model.factors;
+        await page.evaluate(({ binding, token }) => {
+          window.postMessage({ channel: "gc-verification-result", request: binding, token }, location.origin);
+        }, { binding: staleBinding, token: "stale-bound-answer-B" });
+        // Exercise the old dialog's ordinary Enter path as well as the delayed
+        // answer: neither may revive the invalidated identity.
+        await target.getByRole("textbox").first().press("Enter");
+        await expect(target.getByRole("button", { name: dialogKind === "recovery" ? "验证" : "保存", exact: true })).toBeDisabled();
+        expect(panelWrites).toEqual([]);
+        expect(f.model.loginAttempts).toBe(loginAttempts);
+        expect(f.model.factors).toBe(factors);
+        expect(f.model.used.has("stale-bound-answer-B")).toBe(false);
+        if (change === "deletion") expect(f.app.store.account(savedId)).toBeNull();
+        else {
+          expect(f.app.store.account(savedId).username).toBe("other-client");
+          expect(f.app.store.account(savedId).authMode).toBe("token");
+        }
+        expectNoTransient(f, "stale-bound-answer-B");
+      } finally {
+        page.off("request", observe);
+      }
+    });
+  }
+}
