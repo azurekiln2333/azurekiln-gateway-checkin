@@ -88,23 +88,25 @@ test("Sub2API 的 /api/v1/user/checkin 路线可以识别并签到", async ({ pa
   expect(state.alice.counts.checkin).toBe(1);
 });
 
-// Protects the login-as-check-in account flow end to end.
-test("「登录即签到」账号通过重新登录完成签到", async ({ page, request }) => {
+// The save-time login already grants the day; neither the card nor status may repeat it.
+test("「登录即签到」账号保留首次登录奖励且不重复登录", async ({ page, request }) => {
   await control(request, "newapi", { checkinRoute: "login" });
   await addSite(page, "newapi", { name: "重新登录站点" });
   const card = await addAccount(page, "newapi", { username: "carol", label: "登录即签到账号", totp: "", time: "08:25" });
-  await expect(card).toContainText("可签到");
-  await card.getByRole("button", { name: "立即签到", exact: true }).click();
   await expect(card).toContainText("今日已签");
+  await expect(card.getByRole("button", { name: "今日已签", exact: true })).toBeDisabled();
   const state = await mockState(request, "newapi");
   expect(state.carol.checkedIn).toBe(true);
-  expect(state.carol.counts.login).toBeGreaterThanOrEqual(2);
-  // Reading the status again must not perform another login.
-  const logins = state.carol.counts.login;
+  expect(state.carol.balance).toBe(1250000);
+  expect(state.carol.counts.login).toBe(1);
+  expect(state.carol.counts.checkin).toBe(0);
+  // Reading status preserves the original login and must not spend another one.
   await card.getByRole("button", { name: "刷新状态", exact: true }).click();
   await expect(card).toContainText("今日已签");
   const after = await mockState(request, "newapi");
-  expect(after.carol.counts.login).toBe(logins);
+  expect(after.carol.counts.login).toBe(1);
+  expect(after.carol.balance).toBe(state.carol.balance);
+  expect(after.carol.counts.checkin).toBe(0);
 });
 
 // Guards the mock contract itself so the specs above cannot silently pass.

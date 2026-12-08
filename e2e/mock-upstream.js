@@ -145,7 +145,7 @@ export function createMockUpstream(gateway) {
           account.checkedIn = true;
           account.balance += 250000;
         }
-        if (!account.require2fa) return issue(res, account, { checked_in: true });
+        if (!account.require2fa) return issue(res, account, { checked_in: granted });
       }
       if (!account.require2fa) return issue(res, account);
       const challenge = token("challenge");
