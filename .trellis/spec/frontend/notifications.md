@@ -36,7 +36,7 @@
 
 ## 6. Required tests
 
-`e2e/notifications.spec.js` covers settings save/reopen, event persistence, real synthetic Webhook JSON/headers, failed test status, Telegram/Bark fields, and write-only placeholders. Existing management timezone, mobile and account flows must stay green. Build and browser execution are GitHub-hosted Actions only.
+`e2e/notifications.spec.js` covers settings save/reopen, event persistence, real synthetic Webhook JSON/headers, failed test status, Telegram/Bark fields, and write-only placeholders. Use exact label matching for secret inputs: a field's explicitly named remove button also contains its label, so substring getByLabel is ambiguous after save. Existing management timezone, mobile and account flows must stay green. Build and browser execution are GitHub-hosted Actions only.
 
 ## 7. Wrong vs correct
 
