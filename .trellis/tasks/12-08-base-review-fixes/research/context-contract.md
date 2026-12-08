@@ -27,6 +27,8 @@ The engine awaits a checkpoint after a successful adapter login/refresh returns 
 
 Checkpoint errors must not be swallowed and followed by a check-in request. A later finally save is not the sole persistence boundary.
 
+The checkpoint persists only when store.account(account.id) === account. A temporary account has no durable identity, so its checkpoint must not call Store.save or add activity. Ordinary verify(id) acquires the account lock; callers already holding engine.exclusive(id) use verifyUnlocked(id) to avoid nested acquisition.
+
 ## Turnstile
 
 The shared input is ctx.creds.turnstile, set only for one operation from the optional route-body turnstile string. It is never copied into durable secrets or public views. An earlier coordination message used the top-level shorthand; the actual parity contract establishes ctx.creds.turnstile.
@@ -34,6 +36,18 @@ The shared input is ctx.creds.turnstile, set only for one operation from the opt
 New API appends the encoded result to the appropriate login/check-in request. A token-authenticated check-in may still require Turnstile, so token mode must not categorically reject this input. GatewayError attention metadata uses needTurnstile:true and turnstileKind:'login'|'checkin' to select the manual action.
 
 Read the parity task design for validation/UI details. Tests must cover both password and token authentication where the site requires a challenge.
+
+Each verification answer is consumed by only one upstream request. Login and check-in can require two independent answers. Do not model a single answer as reusable in tests.
+
+## Approved temporary-session continuation
+
+On 2026-12-08 the user explicitly approved replacing request-end session disposal with bounded, five-minute, process-memory continuation for preview and checkin-once. This preserves the old unsaved-account 2FA and separate login/check-in Turnstile flows. The endpoints retain the single optional turnstile field and may accept code with the existing manual-login meaning.
+
+Bind a temporary context to the authenticated caller (or a browser-specific temporary cookie), normalized site and original credential values. Do not key only by remote IP. Exclude transient code/turnstile from the reusable binding. Serialize operations for the same context and expire/evict bounded idle contexts; do not evict an active operation and start a competing login with its credentials.
+
+Keep pending verification within the temporary context, not Engine.pending under random account IDs. Never write temporary accounts, credentials or notes to Store/state/activity and never return upstream access/refresh tokens, cookies or flow tokens. Clear consumed verification inputs after each call, discard the context after the one-off check-in completes, and clear it on expiration. Wrong-code retries may retain an unexpired upstream pending challenge.
+
+The new module server/ephemeral-sessions.js is owned by the native reviewer while p3 owns route/UI integration. Its proposed internal interface is EphemeralSessions.run(binding, create, work), with work(value, {discard}), and close(). This is an internal coordination contract, not a new public API.
 
 ## Required integrated checks
 
