@@ -10,7 +10,7 @@ The base child owns persistence, account mutation, credentials, error confidenti
 
 1. Repair and independently re-review base PR #3; merge after successful applicable PR checks.
 2. Update PR #4 onto fixed main, preserve both sides of conflicts, and merge after browser/other checks.
-3. Integrate parity then adapters. Reconcile their account/gateway interfaces and transient verification fields explicitly.
+3. Integrate adapters then parity. Parity's Turnstile regressions depend on adapter consumption of the agreed context field, so adapters must land first. Reconcile their account/gateway interfaces and transient verification fields explicitly.
 4. Integrate notifications against the final engine/store contracts, preserving check-in outcomes and secret sealing.
 5. Audit integrated compatibility and main workflows. Close/archive the Python prototype only after replacement parity is established.
 

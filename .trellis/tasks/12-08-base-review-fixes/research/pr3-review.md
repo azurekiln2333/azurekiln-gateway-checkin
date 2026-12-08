@@ -62,3 +62,77 @@ server/engine.js:475 — 问题：`needCode` 只检查 pending Map 是否含账�
 ## 最终结论
 
 **修完再合并。** 当前 CI 已通过，但上述凭证泄露、持久化/并发覆盖、账号身份切换、定时错误和旧功能缺失不在现有检查的有效覆盖范围内。
+
+---
+
+## 接管复核与修复分工（2026-12-08）
+
+原列表按出现顺序编号 R01–R24。复核基线仍为 `dd7a5bd`；主分支现为仅新增任务记录的 `7a925b4`。以下为源码复核和拟执行的最小回归测试，不表示已在本机执行测试。
+
+### 分组与分支快照
+
+- **基础后端修复 / p2（13）**：R01、R02、R03、R04、R05、R06、R07、R12、R13、R14、R15、R23、R24。
+- **p3 功能对齐（8）**：R08、R10、R11、R16、R19、R20、R21、R22。涉及适配器的 Turnstile 转发与 p5 协作。
+- **p5 站点协议（3）**：R09、R17、R18。
+- 已检查 `feat/account-parity@48d03de`、`feat/site-adapters@963d430` 及新增红测提交 `3a363e8`、`feat/e2e-playwright@465e7de`、`feat/notifications@dc904dc`。notifications 未提交工作仅只读观察，不列为完成；其他人的工作均未改动。
+- parity run [47977599608](https://github.com/azurekiln2333/azurekiln-gateway-checkin/actions/runs/47977599608) 成功。sites 基线 run [47977233612](https://github.com/azurekiln2333/azurekiln-gateway-checkin/actions/runs/47977233612) 成功；新红测 run [47978694720](https://github.com/azurekiln2333/azurekiln-gateway-checkin/actions/runs/47978694720) Ubuntu/Windows 各 5 个失败，覆盖 R09/R10/R17/R18 的待修场景。已读取失败测试日志，没有修改 CI。
+
+### 基础后端修复（p2）
+
+server/index.js:441 — **R01，高，未修**。链：非 API 静态 GET → 解码 `%2F` → `path.join/normalize` 到同前缀兄弟目录 → 前缀检查放行 → 明文返回数据文件。最小测试：临时 `web/` 与 `web-data/`，设置管理密码但不登录，以原始 HTTP path 请求编码穿越的 `secret.key` 和 `state.json`；断言 403 且无秘密，同时正常首页/资源仍 200。计划：使用相对路径的目录边界，兼顾 Windows 分隔符；不改鉴权契约。已查分支均保留该检查。
+
+server/http.js:155 — **R02，高，未修**。链：上游回显真实短/中文秘密 → adapter unwrap/loginFailure → engine 错误记录/返回 → history/activity/磁盘/API；旧值轮换后和一次性 code/Turnstile 不在当前 store 中。最小测试：上游回显中文密码、短 token/cookie、TOTP 密钥、一次性验证码及轮换前值，检查响应、state、磁盘、捕获日志均不含原值，且保留错误原因；另测成功响应里的 message。计划：操作级累计秘密集合，在请求/轮换/记录/错误边界脱敏；不是只读最新 store。已查分支均仍只用长度启发式。
+
+server/store.js:41 — **R03，高，未修**。链：保存快照 → write/rename 抛错 → catch 吞错 → await 成功 → API 假成功。最小测试：使临时写入路径被目录占据，断言 `save()` reject、旧文件不变；解除冲突后第二次 save 成功；HTTP 保存失败不报成功。计划：每次写入 Promise 保留拒绝，内部队列捕获只用于恢复；审计调度器等 fire-and-forget 调用。parity 仅新增 markCheckin，没有修 save。
+
+server/index.js:377 — **R04，高，未修**。链：status/refresh 在锁内持有旧 ctx 等上游 → PUT 在锁外改凭证 → 旧 persist 覆盖新值。最小测试：deferred 假 fetch 卡住旧查询，同时发 PUT 新 token/refresh，释放后断言最终新值和新身份保留，无重复使用旋转 token。计划：校验后的应用和操作同锁，验证采用无重复获取锁的内部方法。parity 普通 PUT 和 import replace 均需在集成时复查。
+
+server/index.js:238 — **R05，高，未修**。链：A access/refresh → 仅替换 B access → verify B 成功 → B 401 → refresh 仍用 A → 回到 A。最小测试：A/B 双身份假上游，替换后撤销 B access，断言不发送 A refresh、不对 A 签到；显式提交 B 的新 refresh 则正常。计划：凭证替换切断未显式更新的 refresh/密码身份依赖；相同凭证或纯备注编辑不清会话。已查分支保持原逻辑。
+
+server/engine.js:152 — **R06，高，未修**。链：refresh `r0→r1` 或 login 返回新会话 → 下游 GET 等待 → 进程停止 → finally 未到 → 磁盘只有失效 r0。最小测试：refresh 成功后，下一个状态 GET 的 handler 中读取磁盘解密应已为 r1；持久化失败时不能发下游请求；新 Store 复读可继续续期。计划：ctx.checkpoint 在每次登录/刷新完成后且下游前 await，通知 p5 内部“登录即签到”的直接 login 调用也使用该契约。各分支仍在 finally 保存。
+
+server/index.js:243 — **R07，高，未修**。链：PUT 直接改 live secrets/session → 必填校验失败 → HTTP 400 → 内存已坏，后续 save 持久化坏值。最小测试：已有 New API token 账号，提交 accessToken:null；400 后账号对象和磁盘逐字段不变；再测非法日程夹带 username/password 的更新不污染旧值。计划：对分离草稿执行完整输入校验再应用。parity transfer 自身有草稿，但普通 PUT 未修。
+
+server/index.js:376 — **R12，中，未修**。链：只补正确 totp → before/after 不包含 totp → verify:null → attention 冷却仍在。最小测试：无密钥 2FA challenge 账号只 PUT 正确 totp，断言默认 verify.ok、已登录、attention 清除；verify:false 仍跳过。计划：TOTP 变更进入凭证验证判定，保留空值保持语义。已查分支无修复。
+
+server/index.js:378 — **R13，中，未修**。链：08:05 待重试 → 08:01 仅改 label → 无条件 reschedule → 明日08:00/retry=0。最小测试：预置 nextRunAt/retry，再 PUT label，断言两值不变；改 schedule.time 或 enabled 才重排。计划：只在日程有效值/启用状态确实变化时重排。parity import 中对所有账号重排也需集成门禁。
+
+server/scheduler.js:66 — **R14，中，未修**。链：当日 jitter=0 已跑完 → 重新抽当天 jitter=30 → 再安排当天08:30。最小测试：固定 Date.now 和 Math.random 序列，经 Scheduler.tick 成功后 nextRunAt 的逻辑计划日期必须是明天，多次 tick 当日只执行一次；重试仍5/15/45。计划：完成后推进逻辑计划日期再抽 jitter，初次创建仍可安排今天。所有分支 scheduler 与基线相同。
+
+server/scheduler.js:44 — **R15，中，未修**。链：NY 2027-03-14 02:30 不存在 → guess 用-5 → 候选07:30Z用-4 → 二次回退06:30Z=01:30。最小测试：固定日期断言非提前候选（跳时后03:30/07:30Z），并保留普通冬夏时间与秋季重复时段只跑一次。计划：识别缺失墙钟时段并选不提前的转换，不硬编码特定时区。scheduler 无其他分支修复。
+
+server/index.js:299 — **R23，中，未修**。链：`GATEWAYS.constructor` 为继承函数 → 校验放行 → force:true 吞探测失败 → 存第三网关。最小测试：constructor/toString/__proto__ 的 create（force:true）和 probe 均400，不写站点且不访问上游；两个合法网关仍成功。计划：共享自有键判定覆盖 route 与 engine.adapter。已查分支无修复。
+
+server/engine.js:475 — **R24，低，未修**。链：pending 超时但 Map 条目保留 → view 只看 has → needCode:true。最小测试：固定时钟插入已到期 pending 读取 API，断言 false 且移除到期 pending；未来有效 pending 仍 true。计划：公共视图和 takePending 共用过期判定，不泄露 challenge token。所有分支仍只检查 has。
+
+### p3 功能对齐
+
+web/src/App.vue:172 — **R08，高，部分实现**。链：旧 localStorage → 新 state 不读 → 旧账号不可用。parity `TransferDialog.vue:20` 已有 v2 检测/显式迁移；但 v1 的 `{id,name,email,token}` 未转换 provider/site 就包成 v2，`transferEntry()` 拒绝 provider，不能标为完全修复。最小测试：分别种入真实 v1/v2，打开迁移入口导入、重载后可见；损坏数据保留不删。由 p3 完成 v1 转换和兼容长度/凭证校验。
+
+server/gateways/newapi.js:366 — **R10，中，部分实现**。链：Turnstile middleware 要求 query → 新请求缺 query → 永远attention。parity 已加输入与 query 转发，但 `actionTurnstile()` 拒绝所有 token 账号，原报告的系统访问令牌签到链仍坏；另 ensure→adapter.login(ctx) 未传显式 turnstile。sites@3a363e8 只新增红测，尚非修复。最小测试：password 登录与token签到各用独立一次性结果；自动重登录也可传；断言仅执行一次且不落盘/公开。p3负责路由/UI，p5负责各adapter入口转发。
+
+server/index.js:408 — **R11，中，未修**。链：合法恢复码 `ABCD-EF12` → UI数字正则或HTTP400 → VerifyLogin不被调用。最小测试：真实格式备份码贯通 CodeDialog 与 /login/verify，保留6位TOTP；Sub2API仍限定自己的协议。parity/ sites 当前仍原数字校验。p3调整路由与UI校验，不更改上游验证策略。
+
+web/src/state.js:108 — **R16，中，未修**。链：上游 UTC 换日，上海同日 → freshStatus仍true → cached polling → 按钮禁用。parity `completePeriod()` 还会给缺失reset填全局时区午夜，不能视为已修。最小测试：时间从07:55到08:01、上游从已签到未签到，轮询后不会长期锁按钮；不要把本地推测当上游reset。p3与p5商定未知重置时的刷新/有效期。
+
+web/src/components/AccountCard.vue:153 — **R19，中，已在功能分支实现，未集成**。parity `AccountDetail.vue:75–77,148–150` 直接呈现 period/checkedInAt/nextResetAt，App挂载详情且卡片可打开；原“没有展示入口”已有修复。最小测试：喂固定上游三字段，在详情精确断言三值（不是仅检查标签或本地fabricated字段）；已有 e2e/detail.spec.js 覆盖入口，需补精确值。对应0502b5d、6d70662；不要重复造详情。
+
+web/src/styles.css:249 — **R20，中，未修**。链：<=900px隐藏唯一edit → 无法进入编辑/删除。parity/sites的CSS增量未改变该规则。最小测试：390px视口创建站点后从页面修改地址/名称再删除，断言请求和最终状态；不能只测桌面hover。由p3补可达入口，保留现有UI行为。
+
+web/src/App.vue:189 — **R21，中，已有主体但兼容性未闭环**。parity已添加 TransferDialog 与 `/api/import`、`/api/export`、skip/replace/整份拒绝及云端测试；不再是“完全缺失”。但旧合法New API密码包含空白会被 `transferSecret()` 拒绝，旧60字备注也被压到40字；New API token导出不含accessToken。最小测试：从37761be合法v2文件（含空格密码/60字备注）导入再导出重导，身份/凭证无损；两网关不同站点同ID不冲突。p3修兼容而不是重写已有主体。
+
+web/src/components/AccountDialog.vue:83 — **R22，中，未修**。链：临时查询/签到只能post持久化create → 敏感凭据先落盘。parity仍使用相同保存流程。最小测试：临时账号仅status→checkin，在磁盘/state/重启后均无账号或秘密，真实checkin一次；显式保存仍工作。p3负责一次性表单/API与生命周期，基础安全边界需共同复用。
+
+### p5 站点协议
+
+server/gateways/newapi.js:117 — **R09，中，未修，已有红测**。链：能力端点500 HTML/data=null或200 success:false → null → 明文password请求。最小测试：500HTML/JSON、200HTML/失败均不发login；仅404/405或显式enabled:false允许传统登录，enabled:true必须信封。sites@3a363e8 `test/adapters.test.js:361` 云端缺少预期reject，p5正修；勿把红测提交当修复。
+
+server/gateways/newapi.js:316 — **R17，中，未修，已有红测**。链：按LA面板月份取2月记录 + UTC3月已签flag → 把2/28奖励当3/1。最小测试：冻结2027-03-01T00:05Z，上游默认月份3月，不同奖励，断言实际今日奖励/周期；未提供可靠时区时不猜历史latest为今日。sites@3a363e8已有测试，但ctx.now在原实现未读取，需保证冻结时钟真正生效，再验月份/金额。p5保留未知字段null而不伪造。
+
+server/gateways/sub2api.js:215 — **R18，中，未修，已有红测**。链：legacy amount=50且未签 → todayRewardText null、range null → UI“—”。sites已扩展v1/user协议，但legacyStatus仍相同遗漏。最小测试：legacy仅amount为数值/数值字符串/0且无range，rewardRangeText正确；有range时range优先且已签今日奖励保留。sites@3a363e8 `test/adapters.test.js:452` 云端为null而非50，p5负责。
+
+### 基础实施与集成顺序
+
+1. p2先提交上述13项回归（观察Actions红灯），静态目录/自有网关键、写盘传播/检查点、账号事务/锁/refresh绑定、完整秘密脱敏、日程与pending分别独立修复提交；最后全量CI为绿。
+2. p3/p5继续独立worktree；基础不改他们的产品文件。集成需合并同一 `server/index.js`、`engine.js` 的功能增量，而不是整文件覆盖；共享ctx的脱敏与持久化checkpoint契约提前协调。
+3. 当前仍是“修完再合并”；parity分支已有绿灯仅证明其已有检查，不证明上述剩余兼容性与基础13项已通过。所有新增测试只在GitHub-hosted Actions执行。
