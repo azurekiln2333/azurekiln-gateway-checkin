@@ -305,6 +305,29 @@ test("R12 a TOTP-only edit performs default verification and clears attention", 
   assert.equal(res.data.account.session.state, "valid");
 });
 
+test("R12 TOTP-only edits honor verify:false and unchanged values", async (t) => {
+  const app = await fixture(t);
+  const account = await seed(app, {
+    authMode: "password", username: "me@example.invalid", secrets: { password: "pw" },
+    attention: "needs two-factor", attentionAt: "2026-12-08T00:00:00Z",
+  });
+  const checks = [];
+  t.mock.method(app.engine, "verifyUnlocked", async (id) => { checks.push(id); return { ok: true }; });
+  const skipped = await app.call("PUT", `/api/accounts/${account.id}`, { totp: TOTP_SECRET, verify: false });
+  assert.equal(skipped.status, 200);
+  assert.equal(skipped.data.verify, null);
+  assert.equal(account.attention, "needs two-factor");
+  const unchanged = await app.call("PUT", `/api/accounts/${account.id}`, { totp: TOTP_SECRET.toLowerCase() });
+  assert.equal(unchanged.status, 200);
+  assert.equal(unchanged.data.verify, null);
+  assert.equal(checks.length, 0);
+  const cleared = await app.call("PUT", `/api/accounts/${account.id}`, { totp: null });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.data.verify.ok, true);
+  assert.equal(app.store.hasSecret(account, "totp"), false);
+  assert.deepEqual(checks, [account.id]);
+});
+
 test("R13 metadata edits preserve a pending retry", async (t) => {
   const app = await fixture(t);
   const retryAt = new Date(Date.now() + 300000).toISOString();

@@ -230,6 +230,7 @@ export function createApp(options = {}) {
         throw bad(error.message);
       }
     }
+    if (patch.totp !== undefined && (patch.totp || "") !== (previousSecrets.totp || "")) verificationChanged = true;
     const access = tokenValue(body.accessToken, site?.gateway === "newapi" ? "系统访问令牌" : "Access Token");
     const refresh = tokenValue(body.refreshToken, "Refresh Token");
     if (access !== undefined) patch.accessToken = access;
