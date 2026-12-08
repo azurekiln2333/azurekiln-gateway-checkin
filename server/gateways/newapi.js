@@ -156,6 +156,18 @@ function adopt(ctx, data) {
   if (user.id !== undefined && user.id !== null && typeof user.id !== "boolean") s.userId = String(user.id);
   if (typeof user.username === "string" && user.username) s.username = user.username;
   if (typeof user.email === "string" && user.email) s.email = user.email;
+  // Login-as-check-in deployments answer the grant on the login response itself and may
+  // later refuse /api/user/self; keep that snapshot so status stays readable without it.
+  if (ctx.site?.info?.loginCheckin === true && ctx.mark) {
+    const quota = finiteNumber(user.quota);
+    // Some deployments answer quota:0 on login and only the profile carries the balance;
+    // never overwrite a known balance with a zero placeholder.
+    if (quota !== null && quota > 0) {
+      ctx.mark.quota = quota;
+      ctx.mark.quotaAt = new Date().toISOString();
+    }
+    if (typeof user.checked_in === "boolean") ctx.mark.granted = user.checked_in;
+  }
   if (!s.accessToken && !s.cookies.size) throw new GatewayError("upstream", "登录成功，但站点没有返回会话");
 }
 
@@ -204,9 +216,15 @@ async function quotaOf(ctx) {
   const data = unwrap(res, "读取账号信息失败");
   const user = data.user && typeof data.user === "object" ? data.user : data;
   if (user.id !== undefined && user.id !== null) ctx.session.userId = String(user.id);
-  return finiteNumber(user.quota);
+  const quota = finiteNumber(user.quota);
+  // Remember the last seen quota so the next fresh login can still measure its delta even
+  // when /api/user/self is unavailable afterwards.
+  if (quota !== null && ctx.mark) {
+    ctx.mark.quota = quota;
+    ctx.mark.quotaAt = new Date().toISOString();
+  }
+  return quota;
 }
-
 /**
  * Status of a login-as-check-in site. The day's result is the persisted mark written by
  * the last successful fresh login, so reading status never logs in or consumes a reward.
@@ -221,6 +239,7 @@ async function loginCheckinStatus(ctx) {
   } catch (error) {
     if (error.kind === "auth") throw error;
   }
+  if (balanceText === null && finiteNumber(mark.quota) !== null) balanceText = quotaText(mark.quota, ctx.site.info);
   return {
     enabled: true,
     checkedIn: doneToday,
@@ -240,7 +259,7 @@ async function loginCheckinStatus(ctx) {
  * The mark is written only after a successful login so a failure cannot look like a win.
  */
 async function loginCheckinSubmit(ctx) {
-  const before = await quotaOf(ctx).catch(() => null);
+  const before = finiteNumber(ctx.mark?.quota);
   const s = ctx.session;
   s.cookies = new CookieJar();
   s.accessToken = "";
@@ -249,14 +268,24 @@ async function loginCheckinSubmit(ctx) {
   s.expiresAt = 0;
   s.issuedAt = 0;
   await newapi.login(ctx);
-  const after = await quotaOf(ctx).catch(() => null);
+  const after = finiteNumber(ctx.mark?.quota);
   const delta = before !== null && after !== null ? after - before : null;
-  const rewardText = delta !== null && delta > 0 ? `+${quotaText(delta, ctx.site.info)}` : null;
+  let rewardText = delta !== null && delta > 0 ? `+${quotaText(delta, ctx.site.info)}` : null;
+  if (rewardText === null) {
+    const fresh = await quotaOf(ctx).catch(() => null);
+    if (fresh !== null && before !== null && fresh > before) rewardText = `+${quotaText(fresh - before, ctx.site.info)}`;
+  }
   const at = new Date().toISOString();
+  const granted = ctx.mark?.granted;
   if (ctx.mark) {
     ctx.mark.day = dayKey(ctx.timezone);
     ctx.mark.at = at;
     ctx.mark.rewardText = rewardText;
+  }
+  // The site flags the grant itself on the login response. A negative flag means this login
+  // did not grant today's credit, so report the attention case instead of a false success.
+  if (granted === false && rewardText === null) {
+    throw new GatewayError("attention", "重新登录没有带来今日奖励：站点可能要求网页端登录或人机验证，请手动签到");
   }
   return { rewardText };
 }
@@ -363,6 +392,7 @@ export const newapi = {
     }
     adopt(ctx, data);
     ctx.note("login", true, "账号密码登录成功");
+    return data;
   },
 
   async refresh(ctx) {
@@ -391,8 +421,28 @@ export const newapi = {
   },
 
   async identify(ctx) {
-    const res = await call(ctx, "GET", "/api/user/self");
-    const data = unwrap(res, "读取账号信息失败");
+    let res;
+    try {
+      res = await call(ctx, "GET", "/api/user/self");
+    } catch (error) {
+      throw error;
+    }
+    let data;
+    try {
+      data = unwrap(res, "读取账号信息失败");
+    } catch (error) {
+      // Login-as-check-in sites may front /api/user/self with a WAF that answers HTML;
+      // the login snapshot already carries the identity and quota.
+      if (loginCheckin(ctx) && ctx.session.userId && (error.kind === "upstream" || error.kind === "missing")) {
+        return {
+          id: ctx.session.userId,
+          username: ctx.session.username,
+          email: ctx.session.email,
+          quota: finiteNumber(ctx.mark?.quota),
+        };
+      }
+      throw error;
+    }
     const user = data.user && typeof data.user === "object" ? data.user : data;
     if (user.id !== undefined && user.id !== null) ctx.session.userId = String(user.id);
     if (typeof user.username === "string" && user.username) ctx.session.username = user.username;

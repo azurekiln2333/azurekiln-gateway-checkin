@@ -146,6 +146,67 @@ test("Sub2API legacy status accepts string amounts and reports the period", asyn
   assert.equal(done.rewardText, "+298");
 });
 
+test("Sub2API detects the single-route /api/v1/user/checkin family", async () => {
+  const routes = {
+    "GET /api/v1/settings/public": () => json(200, { code: 0, data: { site_name: "Xingchi", turnstile_enabled: true } }),
+    "GET /api/checkin/status": () => json(404, null),
+    "GET /api/v1/check-in/status": () => json(404, null),
+    "GET /api/v1/user/checkin": () => json(401, { code: "UNAUTHORIZED", message: "Authorization header is required" }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const result = await sub2api.probe(adapterContext({ baseUrl: "https://xingchi.example.com", info: {} }, { fetch: fetchImpl }));
+  assert.deepEqual(result.info.checkin, { variant: "user" });
+  assert.equal(result.info.turnstile, true);
+});
+
+test("Sub2API reads and submits the single-route /api/v1/user/checkin family", async () => {
+  let claimed = false;
+  const status = () => ({
+    enabled: true, claimed_today: claimed, amount: 25, balance: claimed ? 125 : 100,
+    total_count: claimed ? 3 : 2, total_amount: 75,
+  });
+  const routes = {
+    "GET /api/v1/user/checkin": () => json(200, { code: 0, data: status() }),
+    "POST /api/v1/user/checkin": () => {
+      if (claimed) return json(200, { code: 0, data: { ...status(), reason: "CHECKIN_ALREADY_CLAIMED" } });
+      claimed = true;
+      return json(200, { code: 0, data: status() });
+    },
+  };
+  const { fetchImpl, calls } = fakeFetch(routes);
+  const site = { baseUrl: "https://xingchi.example.com", info: { checkin: { variant: "user" } } };
+  const context = adapterContext(site, { fetch: fetchImpl, session: { accessToken: "at" } });
+  const before = await sub2api.status(context);
+  assert.equal(before.checkedIn, false);
+  assert.equal(before.canCheckin, true);
+  assert.equal(before.balanceText, "100");
+  assert.equal(before.rewardRangeText, "25");
+  const done = await sub2api.checkin(context);
+  assert.equal(done.rewardText, "+25");
+  const after = await sub2api.status(context);
+  assert.equal(after.checkedIn, true);
+  assert.equal(after.todayRewardText, "+25");
+  assert.equal(calls.filter((entry) => entry.key === "POST /api/v1/user/checkin").length, 1);
+  await assert.rejects(() => sub2api.checkin(context), (error) => error.kind === "already");
+});
+
+test("Sub2API treats an external-only site as a human step, never a POST", async () => {
+  const routes = {
+    "GET /api/checkin/status": () => json(404, null),
+    "GET /api/v1/check-in/status": () => json(404, null),
+    "GET /api/v1/user/checkin": () => json(404, null),
+  };
+  const { fetchImpl, calls } = fakeFetch(routes);
+  const site = { baseUrl: "https://custom.example.com", info: { checkin: null } };
+  const context = adapterContext(site, { fetch: fetchImpl, session: { accessToken: "at" } });
+  const status = await sub2api.status(context);
+  assert.equal(status.enabled, false);
+  assert.equal(status.canCheckin, false);
+  assert.match(status.message, /外部|手动/);
+  await assert.rejects(() => sub2api.checkin(context), (error) => error.kind === "disabled");
+  assert.equal(calls.filter((entry) => entry.key.startsWith("POST ")).length, 0);
+});
+
 /* ---------------- New API ---------------- */
 
 test("New API probe flags login-as-check-in when the standard route denies permission", async () => {
@@ -215,6 +276,24 @@ test("New API login-as-check-in: status reads the persisted mark without logging
   assert.equal(status.canCheckin, false);
   assert.equal(status.todayRewardText, "+$25");
   assert.ok(!calls.some((call) => call.key === "POST /api/user/login"));
+});
+
+test("New API login-as-check-in flags a login that granted nothing", async () => {
+  const routes = {
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 9, quota: 60562615 } }),
+    "GET /api/user/login/encryption-key": () => json(404, { success: false }),
+    "POST /api/user/login": () => json(200, { success: true, data: { id: 9, quota: 0, checked_in: false } }, ["session=s-new; Path=/; HttpOnly"]),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const site = { baseUrl: "https://agentrouter.org", info: { loginCheckin: true, quotaPerUnit: 500000 } };
+  const context = adapterContext(site, {
+    fetch: fetchImpl,
+    creds: { username: "u", password: "pw" },
+    session: { cookies: new CookieJar({ session: "s-old" }), userId: "9" },
+    mark: {},
+  });
+  await assert.rejects(() => newapi.checkin(context), (error) => error.kind === "attention");
+  assert.equal(context.mark.day, undefined);
 });
 
 test("New API login-as-check-in: a stale mark allows another fresh login", async () => {

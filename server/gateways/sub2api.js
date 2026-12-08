@@ -26,8 +26,9 @@ import { totp } from "../totp.js";
 const API = "/api/v1";
 const TWO_FA_WINDOW_MS = 5 * 60 * 1000;
 const CHECKIN_VARIANTS = {
-  legacy: { status: "/api/checkin/status", submit: "/api/checkin" },
-  v1: { status: `${API}/check-in/status`, submit: `${API}/check-in` },
+  legacy: { status: "/api/checkin/status", submit: "/api/checkin", shape: "legacy" },
+  v1: { status: `${API}/check-in/status`, submit: `${API}/check-in`, shape: "v1" },
+  user: { status: `${API}/user/checkin`, submit: `${API}/user/checkin`, shape: "user" },
 };
 const DUPLICATE = /already|已签到|重复|今日已/i;
 const DISABLED = /not enabled|未启用|未开启|已关闭|没有签到/i;
@@ -76,7 +77,7 @@ function unwrap(res, fallback) {
 function loginFailure(error) {
   if (error.kind === "transient") return error;
   if (/turnstile|captcha|人机|验证码校验/i.test(error.message)) {
-    return new GatewayError("attention", `站点要求人机验证，无法自动登录：${error.message}`);
+    return new GatewayError("attention", `站点要求人机验证，无法自动登录：${error.message}。请在站点网页登录后，用「令牌」方式添加账号`);
   }
   return new GatewayError("attention", `登录失败：${error.message}`);
 }
@@ -98,7 +99,7 @@ function rememberVariant(ctx, variant) {
   if (ctx.mark) ctx.mark.siteInfo = true;
 }
 
-/** Ask both known route families which one this site speaks (no credentials needed). */
+/** Ask every known route family which one this site speaks (no credentials needed). */
 async function detectCheckin(ctx) {
   for (const [variant, routes] of Object.entries(CHECKIN_VARIANTS)) {
     const res = await call(ctx, "GET", routes.status);
@@ -164,6 +165,25 @@ function v1Status(data) {
 
 function rawMessage(res) {
   return typeof res.data?.message === "string" ? res.data.message : "";
+}
+
+/** Sub2API fork that keeps a single /api/v1/user/checkin route for status and claim. */
+function userStatus(data) {
+  const checkedIn = data.claimed_today === true || data.checked_in === true;
+  const amount = finiteNumber(data.amount);
+  const total = finiteNumber(data.total_amount);
+  return {
+    enabled: data.enabled !== false,
+    checkedIn,
+    canCheckin: data.enabled !== false && !checkedIn,
+    balanceText: formatAmount(data.balance),
+    todayRewardText: checkedIn && amount !== null ? `+${formatAmount(amount)}` : null,
+    rewardRangeText: formatAmount(amount),
+    periodKey: null,
+    checkedInAt: null,
+    nextResetAt: null,
+    message: checkedIn && total !== null ? `累计已领 ${formatAmount(total)}` : null,
+  };
 }
 
 function adopt(ctx, data) {
@@ -311,6 +331,7 @@ export const sub2api = {
       }
     }
     if (used === "legacy" || (used === null && variant === CHECKIN_VARIANTS.legacy)) return legacyStatus(data);
+    if (used === "user") return userStatus(data);
     return v1Status(data);
   },
 
@@ -330,6 +351,15 @@ export const sub2api = {
       throw error;
     }
     const amount = finiteNumber(data.today_reward ?? data.amount ?? data.reward);
-    return { rewardText: amount === null ? null : `+${formatAmount(amount)}` };
+    const rewardText = amount === null ? null : `+${formatAmount(amount)}`;
+    // The single-route fork answers with the fresh status and flags an unknown outcome by reason.
+    if (variant.shape === "user") {
+      const reason = typeof data.reason === "string" ? data.reason : "";
+      if (DUPLICATE.test(reason)) throw new GatewayError("already", "今天已经签到过了");
+      if (reason && reason !== "OK" && data.claimed_today !== true) {
+        throw new GatewayError("upstream", `签到未生效：${cleanMessage(reason.slice(0, 80))}`);
+      }
+    }
+    return { rewardText };
   },
 };
