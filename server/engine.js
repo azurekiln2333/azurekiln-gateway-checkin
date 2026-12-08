@@ -195,9 +195,10 @@ export class Engine {
     const s = ctx.session;
     const now = Date.now();
     if (ctx.hasPending?.()) {
-      if (!code) throw new GatewayError("attention", "该账号开启了两步验证：请输入验证码", { needCode: true });
+      if (!code && !ctx.creds.totp) throw new GatewayError("attention", "该账号开启了两步验证：请输入验证码", { needCode: true });
+      // The adapter owns pending-code/TOTP completion and clears its challenge
+      // only after authentication succeeds. A Turnstile rejection keeps it live.
       await adapter.login(ctx, { code: String(code).trim() });
-      ctx.clearPending?.();
       return;
     }
     const has = adapter.hasSession(ctx);
@@ -219,7 +220,6 @@ export class Engine {
     }
     if (adapter.canLogin(ctx)) {
       await adapter.login(ctx, { code: String(code).trim() });
-      ctx.clearPending?.();
       return;
     }
     if (has && !expired && !force) return;
@@ -247,7 +247,7 @@ export class Engine {
     const message = ctx?.safeMessage ? ctx.safeMessage(error.message) : error.message;
     account.attention = attention ? message : null;
     account.attentionAt = attention ? new Date().toISOString() : null;
-    account.needCode = Boolean(error.needCode || ctx?.hasPending?.());
+    account.needCode = Boolean(error.needCode || (ctx?.hasPending?.() && !ctx.creds.totp));
     account.needTurnstile = Boolean(error.needTurnstile);
     account.turnstileKind = account.needTurnstile && typeof error.turnstileKind === "string" ? error.turnstileKind : null;
   }
@@ -399,7 +399,6 @@ export class Engine {
       try {
         if (code || adapter.canLogin(ctx)) {
           await adapter.login(ctx, { code: String(code).trim() });
-          ctx.clearPending?.();
         } else {
           await this.ensure(ctx, adapter, { force: true });
         }
