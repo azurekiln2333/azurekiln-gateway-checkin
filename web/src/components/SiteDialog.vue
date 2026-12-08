@@ -51,7 +51,7 @@ async function detect() {
   }
 }
 
-async function save() {
+async function save(force = false) {
   if (saving.value) return;
   error.value = "";
   saving.value = true;
@@ -73,6 +73,7 @@ async function save() {
     const { site } = await post("/api/sites", {
       gateway: form.gateway, baseUrl: form.baseUrl, name: form.name,
       ...(form.gateway === "newapi" ? { loginCheckin: form.loginCheckin } : {}),
+      ...(force === true && form.gateway === "newapi" ? { force: true } : {}),
     });
     toast(`已添加站点：${site.name}`, "success");
     await refresh();
@@ -172,11 +173,13 @@ async function remove() {
     </div>
 
     <p v-if="error" class="alert danger"><Icon name="alert" /><span class="grow">{{ error }}</span></p>
+    <p v-if="!editing && form.gateway === 'newapi'" class="hint">站点隐藏 /api/status、检测失败时可强制添加。站点能力未验证，登录和签到以实际结果为准。</p>
 
     <template #footer>
       <button v-if="editing" class="btn danger left" type="button" @click="remove"><Icon name="trash" />删除站点</button>
       <button class="btn" type="button" @click="emit('close')">取消</button>
-      <button class="btn primary" type="button" :disabled="saving || !form.baseUrl.trim()" @click="save">
+      <button v-if="!editing && form.gateway === 'newapi'" class="btn" type="button" :disabled="saving || probing || !form.baseUrl.trim()" @click="save(true)">强制添加</button>
+      <button class="btn primary" type="button" :disabled="saving || !form.baseUrl.trim()" @click="save()">
         <Icon :name="saving ? 'loader' : 'check'" />{{ editing ? "保存" : "添加站点" }}
       </button>
     </template>
