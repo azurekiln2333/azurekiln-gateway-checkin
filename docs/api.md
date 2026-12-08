@@ -259,9 +259,12 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 | `POST` | `/api/accounts/:id/checkin` | 无 | `{ account }` |
 | `POST` | `/api/accounts/:id/login` | `{ code?: string }` | `{ account, ok, message }` |
 | `POST` | `/api/accounts/:id/refresh` | 无 | `{ account, ok, message }` |
+| `POST` | `/api/accounts/:id/reveal-token` | `{ field: string }`，仅 `accessToken` 或 `refreshToken` | `{ value: string }`，只返回指定令牌，未保存时为空字符串 |
 | `POST` | `/api/checkin-all` | 无 | HTTP `202`，`{ batch }`；后台按启用账号顺序执行 |
 
 `status`、`login` 和 `refresh` 的 HTTP 响应通常仍为 `200`，上游操作失败时通过响应中的 `ok: false` 和 `message` 表示，并返回最新 `account` 视图。`code` 接受验证器验证码或恢复码，trim 后匹配 `[A-Za-z0-9][A-Za-z0-9-]{3,62}`；非法输入在任何上游/持久化操作前返回 400。错误码保留未过期 pending，成功由适配器清除。`checkin` 先读取状态，只在 `canCheckin` 时提交一次，并在成功后再次读取状态；已签到、不可签到和失败结果记录在 `account.lastRun`。临时错误不会盲目重复提交。
+
+`reveal-token` 仅用于编辑账号时主动点击显示令牌；复用登录与同源校验，在账号锁内读取当前保存值，不产生上游请求、持久化写入或活动记录。响应使用 `Cache-Control: no-store`。不接受密码、2FA 密钥、Cookie 或会话 ID 字段；普通账号和状态响应仍只包含凭证存在标志。
 
 ## 账号对齐：临时操作、明细和迁移
 

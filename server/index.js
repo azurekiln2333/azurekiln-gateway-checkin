@@ -1030,6 +1030,16 @@ export function createApp(options = {}) {
         return { ok: true };
       });
     })],
+    ["POST", /^\/api\/accounts\/([\w-]+)\/reveal-token$/, (req, res, body, [, id]) => {
+      if (body.field !== "accessToken" && body.field !== "refreshToken") {
+        throw bad("只能显示 Access Token 或 Refresh Token");
+      }
+      return engine.exclusive(id, () => {
+        const account = store.account(id);
+        if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
+        return { value: store.secrets(account)[body.field] || "" };
+      });
+    }],
     ["POST", /^\/api\/accounts\/([\w-]+)\/status$/, async (req, res, body, [, id]) => {
       if (!store.account(id)) throw new HttpError(404, "NOT_FOUND", "账号不存在");
       let ok = true;
@@ -1075,7 +1085,7 @@ export function createApp(options = {}) {
       return { batch: engine.checkinAll() };
     }],
     ["GET", /^\/api\/export$/, (req, res) => {
-      // The only endpoint that returns secrets, and only on explicit request.
+      // Portable credentials are included only in this explicit export request.
       const document = {
         format: EXPORT_FORMAT,
         version: EXPORT_VERSION,

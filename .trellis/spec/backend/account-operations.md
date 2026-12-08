@@ -27,6 +27,7 @@ Source anchors: server/store.js Store.save; server/engine.js exclusive, context,
 - Checkpoint writes only when store.account(account.id) === account. Temporary accounts must not call Store.save or add durable activity.
 - Validate the complete edit before changing the live account. A rejected token or schedule update leaves both memory and disk unchanged.
 - Acquire exclusive before reading the account snapshot used by an edit. Preserve the live object's identity for concurrent consumers. Do not nest verify() inside the same exclusive lock; use verifyUnlocked().
+- Explicit token reveal uses POST /api/accounts/:id/reveal-token with only accessToken or refreshToken. Keep authentication, Origin checking and no-store; resolve the current account and read only that field inside exclusive. Reveal performs no upstream request, save or activity write. Ordinary state remains redacted. The UI keeps revealed display separate from submitted edits so a stale display cannot overwrite rotated credentials.
 
 ## 4. Validation and error matrix
 
