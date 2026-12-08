@@ -77,7 +77,7 @@ test("轮询到外部时区变化后，通知保存不覆盖新时区", async ({
   expect(updated.ok()).toBeTruthy();
   const planned = (await (await request.get("/api/state")).json()).accounts[0].nextRunAt;
   // Observe the real polling loop, not a manually patched client state.
-  const polled = await page.waitForResponse((response) => response.url().endsWith("/api/state") && response.request().method() === "GET");
+  const polled = await page.waitForResponse((response) => response.url().endsWith("/api/state") && response.request().method() === "GET", { timeout: 25000 });
   expect((await polled.json()).settings.timezone).toBe("UTC");
   await expect(dialog.getByLabel("定时签到时区", { exact: true })).toHaveValue("Asia/Shanghai");
   const writes = [];
@@ -105,7 +105,7 @@ test("轮询到外部时区变化后，通知保存不覆盖新时区", async ({
     const again = await openSettings(page);
     await again.getByLabel("定时签到时区", { exact: true }).selectOption("Asia/Shanghai");
     expect((await request.put("/api/settings", { data: { timezone: "Asia/Shanghai" } })).ok()).toBeTruthy();
-    await page.waitForResponse((response) => response.url().endsWith("/api/state") && response.request().method() === "GET");
+    await page.waitForResponse((response) => response.url().endsWith("/api/state") && response.request().method() === "GET", { timeout: 25000 });
     const aligned = (await (await request.get("/api/state")).json()).accounts[0].nextRunAt;
     await again.getByRole("button", { name: "保存", exact: true }).click();
     await expect(again).toBeHidden();
