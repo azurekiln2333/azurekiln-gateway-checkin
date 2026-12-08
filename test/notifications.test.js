@@ -219,6 +219,56 @@ test("failed check-in alerts deduplicate account/reason for six hours across res
   assert.equal(restarted.deliveries.length, 3);
 });
 
+test("incomplete channel preflight leaves alerts and summaries eligible", async () => {
+  const clock = () => Date.parse("2026-12-08T12:00:00Z"); // 20:00 Shanghai
+  const cases = [
+    ["webhook", { url: null }],
+    ["telegram", { botToken: null, chatId: null }],
+    ["telegram", { botToken: null }],
+    ["telegram", { chatId: null }],
+    ["bark", { serverUrl: null, deviceKey: null }],
+    ["bark", { serverUrl: null }],
+    ["bark", { deviceKey: null }],
+  ];
+  for (const [channel, missing] of cases) {
+    const h = harness({ clock });
+    const complete = allChannels().channels[channel];
+    await h.app.notifications.update({ channels: { [channel]: complete },
+      events: { dailySummary: true, summaryTime: "20:00" } });
+    await h.app.notifications.update({ channels: { [channel]: missing } });
+    const entry = account(h.app, `acct_${channel}`);
+    entry.lastRun = { message: "synthetic failure" };
+    h.app.notifications.enqueueResult(entry, "failed", "schedule");
+    await h.app.notifications.flush();
+    await h.app.notifications.tick();
+    assert.equal(h.deliveries.length, 0, `${channel} incomplete configuration starts no HTTP`);
+    assert.deepEqual(h.app.notifications.state.dedup, {});
+    assert.deepEqual(h.app.notifications.state.sent, {});
+    const disk = JSON.parse(fs.readFileSync(h.app.store.file, "utf8")).notifications;
+    assert.deepEqual(disk.dedup, {});
+    assert.deepEqual(disk.sent, {});
+
+    const restarted = harness({ dataDir: h.dataDir, clock });
+    const restored = restarted.app.store.account(entry.id);
+    restarted.app.notifications.enqueueResult(restored, "failed", "schedule");
+    await restarted.app.notifications.flush();
+    await restarted.app.notifications.tick();
+    assert.equal(restarted.deliveries.length, 0);
+    await restarted.app.notifications.update({ channels: { [channel]: complete } });
+    // HTTP actually starts but fails uncertainly: retain the durable receipts.
+    restarted.mode.delivery = "throw";
+    restarted.app.notifications.enqueueResult(restored, "failed", "schedule");
+    await restarted.app.notifications.flush();
+    await restarted.app.notifications.tick();
+    assert.equal(restarted.deliveries.length, 2, `${channel} attempts the eligible alert and summary`);
+    const again = harness({ dataDir: h.dataDir, clock });
+    again.app.notifications.enqueueResult(again.app.store.account(entry.id), "failed", "schedule");
+    await again.app.notifications.flush();
+    await again.app.notifications.tick();
+    assert.equal(again.deliveries.length, 0, `${channel} genuine attempts remain suppressed after restart`);
+  }
+});
+
 test("2FA, CAPTCHA and nonrenewable credentials notify attention without changing errors", async () => {
   for (const scenario of ["2fa", "captcha", "expired"]) {
     const { app, deliveries, mode } = harness();

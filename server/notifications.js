@@ -181,6 +181,15 @@ export class NotificationService {
     return text;
   }
 
+  prepareChannel(channel, { force = false } = {}) {
+    const config = this.decryptConfig()[channel];
+    if (!force && !config.enabled) return null;
+    if (channel === "webhook" && !config.url) return null;
+    if (channel === "telegram" && (!config.botToken || !config.chatId)) return null;
+    if (channel === "bark" && (!config.serverUrl || !config.deviceKey)) return null;
+    return config;
+  }
+
   async test(channel) {
     if (!CHANNELS.includes(channel)) throw new TypeError("通知渠道不受支持");
     const result = await this.sendChannel(channel, {
@@ -209,13 +218,14 @@ export class NotificationService {
       }
       if (event && this.state.events[event]) {
         for (const channel of CHANNELS) {
-          if (!this.state.channels[channel].enabled) continue;
-          const key = createHash("sha256").update(JSON.stringify([channel, account.id, reason])).digest("hex");
+          const prepared = this.prepareChannel(channel);
+          if (!prepared) continue;
+          const key = createHash("sha256").update(JSON.stringify([channel, payload.account.id, payload.message])).digest("hex");
           const last = this.state.dedup[key];
           if (last !== undefined && at - last < SIX_HOURS) continue;
           // Persist before sending: an uncertain delivery must not be repeated.
           await this.store.save({ notificationReceipt: { kind: "dedup", key, at } });
-          await this.sendChannel(channel, payload);
+          await this.sendChannel(channel, payload, { prepared });
         }
       }
       this.prune(at);
@@ -230,13 +240,13 @@ export class NotificationService {
 
   async flush() { await this.queue; }
 
-  async sendChannel(channel, payload, { force = false } = {}) {
+  async sendChannel(channel, payload, { force = false, prepared = null } = {}) {
     try {
-      const config = this.decryptConfig()[channel];
-      if (!force && !config.enabled) return { ok: false, message: "通知渠道未启用" };
-      if (channel === "webhook" && !config.url) return { ok: false, message: "Webhook 未配置" };
-      if (channel === "telegram" && (!config.botToken || !config.chatId)) return { ok: false, message: "Telegram 未配置" };
-      if (channel === "bark" && (!config.serverUrl || !config.deviceKey)) return { ok: false, message: "Bark 未配置" };
+      const config = prepared || this.prepareChannel(channel, { force });
+      if (!config) {
+        const label = channel === "webhook" ? "Webhook" : channel === "telegram" ? "Telegram" : "Bark";
+        return { ok: false, message: !force && !this.state.channels[channel].enabled ? "通知渠道未启用" : `${label} 未配置` };
+      }
       let url;
       let body;
       let headers = {};
@@ -274,9 +284,10 @@ export class NotificationService {
         + (summary.failures.length ? `。失败原因：${summary.failures.map((item) => `${item.label || item.accountId}：${item.reason}`).join("；")}` : "。");
       const payload = { event: "dailySummary", title: "网关签到 · 每日汇总", message, at: new Date(now).toISOString(), summary };
       for (const channel of CHANNELS) {
-        if (!this.state.channels[channel].enabled || this.state.sent[`${channel}:${date}`] !== undefined) continue;
+        const prepared = this.prepareChannel(channel);
+        if (!prepared || this.state.sent[`${channel}:${date}`] !== undefined) continue;
         await this.store.save({ notificationReceipt: { kind: "sent", key: `${channel}:${date}`, at: now } });
-        await this.sendChannel(channel, payload);
+        await this.sendChannel(channel, payload, { prepared });
       }
       this.prune(now);
       await this.store.save();
