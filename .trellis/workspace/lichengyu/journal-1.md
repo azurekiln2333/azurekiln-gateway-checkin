@@ -58,3 +58,35 @@ production host remain outside the observed hosted acceptance.
 
 All executable validation used GitHub-hosted Actions. No local builds/tests or
 artifact downloads were performed.
+
+
+## Session 3: Deliver panel SSO and conclude authorized site checks
+<!-- trellis-session: v=2 fp=8274b7ac2b310990 -->
+
+**Date**: 2026-12-09
+**Task**: Deliver panel SSO and conclude authorized site checks
+**Branch**: `main`
+
+### Summary
+
+Merged PR10 after both exact-head workflows passed; 536 Node tests and 68 browser cases. Preserved password legacy and isolated ordinary/admin SSO workspaces. Closed Jianzhile CAPTCHA and image-login blockers per user direction; no claim POST. Recycled the clean SSO worktree and removed integrated branches. Final documentation main image certification continues in the release coordinator.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `14b00dd` | Merge pull request #10 from azurekiln2333/feat/panel-sso |
+| `dddb374` | test(auth): target panel settings and encode OIDC fixture HTML |
+| `33ef7c0` | docs(sites): record authorized checks and skipped blockers |
+
+### Testing
+
+- [OK] PR48156322025 and push48156307081 success; Windows536/536 and browser68/68 direct logs; Docker, installed extension and package success.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Certify final main push image digest and hosted anonymous pull; do not reuse pre-SSO digest.
