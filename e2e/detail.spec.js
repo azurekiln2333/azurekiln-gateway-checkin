@@ -25,7 +25,7 @@ test("账号详情抽屉显示签到日历、时间线和凭证详情", async ({
   await expect(drawer).toContainText("上次续期");
   await expect(drawer).toContainText("本轮周期");
   await expect(drawer).toContainText("下次重置");
-  await drawer.getByRole("button", { name: "关闭", exact: true }).click();
+  await drawer.getByLabel("关闭", { exact: true }).click();
   await expect(drawer).toBeHidden();
 });
 
@@ -74,7 +74,7 @@ test("导入文件后新账号出现在列表里", async ({ page }) => {
   await dialog.getByLabel("导入账号文件（JSON）").setInputFiles(file);
   await dialog.getByRole("button", { name: "导入账号", exact: true }).click();
   await expect(dialog).toContainText("导入完成：新增 1");
-  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await dialog.getByLabel("关闭", { exact: true }).click();
   await expect(dialog).toBeHidden();
   const card = accountCard(page, "导入账号");
   await expect(card).toBeVisible();
@@ -100,7 +100,7 @@ test("导入文件里有一个非法账号时整份文件被拒绝", async ({ pa
   await dialog.getByLabel("导入账号文件（JSON）").setInputFiles(file);
   await dialog.getByRole("button", { name: "导入账号", exact: true }).click();
   await expect(dialog).toContainText("导入失败，未更改任何数据");
-  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await dialog.getByLabel("关闭", { exact: true }).click();
   await expect(accountCard(page, "保留账号")).toBeVisible();
   await expect(accountCard(page, "新账号")).toHaveCount(0);
 });

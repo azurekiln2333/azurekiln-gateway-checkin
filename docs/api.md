@@ -96,8 +96,7 @@ returns `400 BAD_REQUEST`. `POST`/`PUT /api/accounts` also accept the field for 
 ## Import and export
 
 `GET /api/export` is the only endpoint that returns plaintext credentials, and only when the user
-explicitly asks for it. The response sets `Content-Disposition: attachment` and contains:
-```
+explicitly asks for it. The response sets `Content-Disposition: attachment` and contains:```
 { format: "gateway-checkin-accounts", version: 2, exportedAt,
   accounts: [
     { provider: "chatflows", site: "https://ai.chatflowsai.com", id, name, email,
@@ -115,6 +114,10 @@ New API site per address and becomes an account-password account. Sites are crea
 reused by gateway + base URL. Duplicates are matched by **site + username/user ID**:
 `policy: "skip"` (default) keeps the existing account, `policy: "replace"` overwrites it. Imported
 accounts start with the scheduled check-in disabled.
+
+`accounts[].id` is the upstream account ID when the account was verified, otherwise the local
+account id; both are accepted on import, so an export always re-imports. Legacy records without a
+`site` fall back to `https://ai.chatflowsai.com` for the `chatflows` provider.
 
 AccountInput
 ```

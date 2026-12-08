@@ -297,7 +297,9 @@ export function createApp(options = {}) {
     const entry = {
       provider: site?.gateway === "newapi" ? "newapi" : "chatflows",
       site: site?.baseUrl || "",
-      id: String(account.userId || account.id),
+      // Prefer the upstream-verified account ID; the local id is only a fallback
+      // for an account that was never verified.
+      id: String(account.identity?.userId || account.userId || account.id),
       name: account.label || "",
       email: account.identity?.email || "",
     };
@@ -364,8 +366,10 @@ export function createApp(options = {}) {
       throw bad(`${prefix}的站点无效：${error.message}`);
     }
     const id = typeof raw.id === "number" ? String(raw.id) : raw.id;
-    if (typeof id !== "string" || !/^\d{1,20}$/.test(id) || id === "0") {
-      throw bad(`${prefix}的账号 ID 必须是正整数`);
+    // Legacy exports use the upstream numeric ID. Local ids are accepted too so
+    // our own export round-trips for an account that was never verified.
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || id === "0") {
+      throw bad(`${prefix}的账号 ID 格式不正确`);
     }
     const entry = {
       provider: raw.provider,

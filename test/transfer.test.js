@@ -213,6 +213,32 @@ test("import rejects malformed documents and size limits without writing", async
   }
 });
 
+test("export uses the upstream account id so its own output re-imports", async () => {
+  const { app } = tempApp();
+  const http = await listen(app);
+  try {
+    await importFile(http, oldV2);
+    const accounts = (await http.call("GET", "/api/state")).data.accounts;
+    // Simulate a verified account: the upstream id wins over the local id.
+    app.store.account(accounts[0].id).identity = { userId: "42", email: "chat@example.invalid", username: "" };
+    const exported = await http.call("GET", "/api/export");
+    assert.deepEqual(exported.data.accounts.map((item) => item.id).sort(), ["42", "7"]);
+
+    // A local (unverified) id still round-trips instead of failing the import.
+    const unverified = app.store.account(accounts[1].id);
+    unverified.identity = null;
+    unverified.userId = "";
+    const second = await http.call("GET", "/api/export");
+    assert.equal(second.data.accounts.find((item) => item.provider === "newapi").id, accounts[1].id);
+    const roundTrip = await importFile(http, second.data, "replace");
+    assert.equal(roundTrip.status, 200, JSON.stringify(roundTrip.data));
+    assert.equal(roundTrip.data.added, 0);
+    assert.equal(roundTrip.data.updated, 1);
+  } finally {
+    await http.close();
+  }
+});
+
 test("import duplicate policy is site plus user identity, not provider alone", async () => {
   const { app } = tempApp();
   const http = await listen(app);
