@@ -305,6 +305,8 @@ export class NotificationService {
 
   ready(date, now) {
     for (const account of this.store.accounts) {
+      const activeDate = this.scheduler?.runningDates.get(account.id);
+      if (this.scheduler?.runningDates.has(account.id) && (!activeDate || activeDate <= date)) return false;
       if (account.enabled === false || !account.schedule?.enabled) continue;
       const next = account.nextRunAt ? Date.parse(account.nextRunAt) : 0;
       const runDate = account.scheduleRunDate || (next ? dayKey(next, this.store.settings.timezone) : null);

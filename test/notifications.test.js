@@ -494,6 +494,75 @@ test("scheduled engine entry snapshots the date before an async reschedule", asy
   await h.app.notifications.flush();
 });
 
+test("a timezone reschedule cannot publish a still-running prior occurrence", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T15:49:00Z") });
+  const h = harness();
+  await h.app.notifications.update({ ...webhookOnly(), events: {
+    failure: false, attention: false, dailySummary: true, summaryTime: "23:59",
+  } });
+  const entry = account(h.app);
+  entry.schedule.time = "23:50";
+  await h.app.scheduler.reschedule(entry);
+  t.mock.timers.setTime(Date.parse("2026-12-08T15:50:00Z"));
+  h.app.scheduler.lastSweep = Date.now();
+  await h.app.scheduler.tick();
+  assert.equal(entry.retry, 1);
+  assert.equal(h.app.notifications.state.daily["2026-12-08"][entry.id].result, "failed");
+
+  let release;
+  let started;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const upstreamStarted = new Promise((resolve) => { started = resolve; });
+  const fetchImpl = h.app.engine.fetchImpl;
+  t.mock.method(h.app.engine, "fetchImpl", async (...args) => {
+    started();
+    await gate;
+    return fetchImpl(...args);
+  });
+  const capturedDates = [];
+  const capture = h.app.notifications.captureResult.bind(h.app.notifications);
+  t.mock.method(h.app.notifications, "captureResult", (...args) => {
+    capturedDates.push(args[3].scheduleRunDate);
+    return capture(...args);
+  });
+  const api = await listen(h.app);
+  h.mode.result = "success";
+  t.mock.timers.setTime(Date.parse(entry.nextRunAt));
+  const running = h.app.scheduler.tick();
+  try {
+    await upstreamStarted;
+    assert.equal(h.app.engine.isBusy(entry.id), true);
+    assert.equal(h.app.scheduler.running.has(entry.id), true);
+    assert.equal(h.app.scheduler.runningDates.get(entry.id), "2026-12-08");
+    const changed = await api.call("PUT", "/api/settings", { timezone: "Pacific/Auckland" });
+    assert.equal(changed.status, 200);
+    await h.app.store.writing;
+    assert.equal(entry.scheduleRunDate, "2026-12-09", "actual timezone route replaces the live plan");
+    assert.equal(entry.retry, 0);
+    assert.equal(h.app.scheduler.runningDates.get(entry.id), "2026-12-08", "active occurrence is not relabeled");
+    await h.app.notifications.tick();
+    assert.equal(h.deliveries.length, 0, "do not reserve yesterday's summary before its retry completes");
+    assert.deepEqual(h.app.notifications.state.sent, {});
+  } finally {
+    release();
+    await running;
+    await api.close();
+  }
+  assert.deepEqual(capturedDates, ["2026-12-08"]);
+  assert.equal(h.app.scheduler.runningDates.has(entry.id), false);
+  assert.equal(h.app.notifications.state.daily["2026-12-08"][entry.id].result, "success");
+  assert.equal(h.app.notifications.state.daily["2026-12-09"], undefined);
+  assert.equal(h.deliveries.length, 1);
+  assert.deepEqual(h.deliveries[0].body.summary, {
+    date: "2026-12-08", success: 1, already: 0, failed: 0, failures: [],
+  });
+  await h.app.notifications.tick();
+  const restarted = harness({ dataDir: h.dataDir });
+  await restarted.app.notifications.tick();
+  assert.equal(h.deliveries.length, 1);
+  assert.equal(restarted.deliveries.length, 0, "only the completed occurrence is summarized, once across restart");
+});
+
 test("prior-day summaries ignore unrelated next-day work but wait on their occurrence", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T16:10:00Z") });
   const h = harness();
@@ -507,12 +576,30 @@ test("prior-day summaries ignore unrelated next-day work but wait on their occur
   assert.equal(h.deliveries.length, 0);
   entry.scheduleRunDate = "2026-12-09";
   entry.retry = 1;
-  h.app.scheduler.running.add(entry.id);
+  entry.nextRunAt = new Date().toISOString();
+  h.mode.result = "success";
+  let release;
+  let started;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const upstreamStarted = new Promise((resolve) => { started = resolve; });
+  const fetchImpl = h.app.engine.fetchImpl;
+  t.mock.method(h.app.engine, "fetchImpl", async (...args) => {
+    started();
+    await gate;
+    return fetchImpl(...args);
+  });
+  h.app.scheduler.lastSweep = Date.now();
+  const running = h.app.scheduler.tick();
   try {
+    await upstreamStarted;
+    assert.equal(h.app.engine.isBusy(entry.id), true);
+    assert.equal(h.app.scheduler.runningDates.get(entry.id), "2026-12-09");
     await h.app.notifications.tick();
-    assert.equal(h.deliveries.length, 1, "next-day busy/retry work does not hold yesterday");
+    assert.equal(h.deliveries.length, 1, "actual next-day busy/retry work does not hold yesterday");
     assert.equal(h.deliveries[0].body.summary.date, "2026-12-08");
-  } finally { h.app.scheduler.running.clear(); }
+  } finally { release(); await running; }
+  assert.equal(h.app.notifications.state.daily["2026-12-09"][entry.id].result, "success");
+  assert.equal(h.deliveries.length, 1, "the next-day result waits for its own summary time");
 });
 
 test("notification metadata preserves the base DST and overlapping-tick rules", async (t) => {
@@ -547,6 +634,7 @@ test("notification metadata preserves the base DST and overlapping-tick rules", 
   try { await scheduler.tick(); }
   finally { release(); await pending; }
   assert.deepEqual(runs, ["first", "second"]);
+  assert.equal(scheduler.runningDates.size, 0);
   for (const item of accounts) {
     assert.equal(item.nextRunAt, "2026-12-09T00:00:00.000Z");
     assert.equal(item.scheduleRunDate, "2026-12-09");

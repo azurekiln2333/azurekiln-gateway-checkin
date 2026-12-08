@@ -97,6 +97,7 @@ export class Scheduler {
     this.log = log;
     this.timers = [];
     this.running = new Set();
+    this.runningDates = new Map();
     this.lastSweep = 0;
   }
 
@@ -143,6 +144,8 @@ export class Scheduler {
       if (account.enabled === false || !account.schedule?.enabled
           || !(previousRunAt <= now) || this.running.has(account.id)) continue;
       this.running.add(account.id);
+      // A timezone/plan edit may replace the live date while this run awaits.
+      this.runningDates.set(account.id, account.scheduleRunDate || null);
       try {
         const updated = await this.engine.checkin(account.id, "schedule");
         const result = updated?.lastRun?.result;
@@ -160,6 +163,7 @@ export class Scheduler {
         await this.reschedule(account, { previousRunAt });
       } finally {
         this.running.delete(account.id);
+        this.runningDates.delete(account.id);
       }
     }
     const sweepEvery = this.config.renewIntervalMinutes * 60000;
