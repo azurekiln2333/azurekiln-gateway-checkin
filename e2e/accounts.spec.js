@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures.js";
+import { test, expect, control, mockState } from "./fixtures.js";
 import { TOTP_SECRET, PASSWORD, UPSTREAMS } from "./test-data.js";
 import { addAccount, addNewApiAccount, addSite, addSub2Account, accountCard, openAccountMenu } from "./helpers.js";
 
@@ -73,14 +73,21 @@ test("未填写 2FA 密钥时弹出验证码对话框并完成登录", async ({ 
 
 // Protects Engine's 401 → refresh-token rotation → retry status path.
 test("假上游让 Sub2API access token 失效后刷新状态仍成功并自动续期", async ({ page, request }) => {
-  await addSub2Account(page, { label: "令牌轮换账号" });
-  const card = accountCard(page, "令牌轮换账号");
+  const card = await addSub2Account(page, { label: "令牌轮换账号", schedule: false });
   await expect(card).toContainText("凭证有效");
-  await request.post(`${UPSTREAMS.sub2api.url}/__control`, { data: { username: "alice", invalidateAccess: true } });
+  const balance = card.locator("dl > div").filter({ hasText: "余额" }).locator("dd");
+  await expect(balance).toHaveText("12.5");
+  const { alice: before } = await control(request, "sub2api", {
+    username: "alice", invalidateAccess: true, balance: 34.75,
+  });
   await card.getByRole("button", { name: "刷新状态", exact: true }).click();
+  await expect(balance).toHaveText("34.75");
   await expect(card).toContainText("凭证有效");
   await expect(card).toContainText("可签到");
-  await expect(card).not.toContainText("需处理");
+  const { alice: after } = await mockState(request, "sub2api");
+  expect(after.counts.rejectedAuth).toBe(before.counts.rejectedAuth + 1);
+  expect(after.counts.refresh).toBe(before.counts.refresh + 1);
+  expect(after.counts.login).toBe(before.counts.login);
 });
 
 // Protects schedule persistence and the user-visible next-run time.
@@ -92,8 +99,9 @@ test("编辑账号定时时间后卡片显示新的下次签到时间", async ({
   await card.getByRole("menuitem", { name: "编辑账号", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "编辑账号", exact: true });
   await dialog.getByLabel("签到时间").fill("09:30");
+  await dialog.getByLabel("随机延后").selectOption("0");
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(card).toContainText("每天 09:30");
-  await expect(card).toContainText("下次");
+  await expect(card).toContainText(/下次 (?:今天|明天) 09:30/);
 });

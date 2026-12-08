@@ -1,199 +1,303 @@
-# Local HTTP API contract
+# 本地 HTTP API 契约
 
-The Node server (`server/`) serves the built Vue app (`web/dist`) and this JSON API.
-All bodies are JSON (`Content-Type: application/json`). Errors use HTTP status plus
-`{ "error": { "code": "STRING_CODE", "message": "中文说明" } }`.
-Secrets (password, TOTP secret, access/refresh tokens, cookies) are write-only: the API
-never returns them, only `has.*` booleans.
+Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JSON API。除静态页面外，接口请求体均为 JSON 对象；成功响应的 `Content-Type` 为 `application/json; charset=utf-8`。错误响应统一为：
 
-## Types
-
-Site
-```
-{ id, gateway: "sub2api" | "newapi", name, baseUrl, createdAt,
-  info: { systemName?, turnstile?: bool, passwordLogin?: bool, encryption?: bool, quotaPerUnit?: number } }
+```json
+{ "error": { "code": "STRING_CODE", "message": "中文说明" } }
 ```
 
-Account
-```
-{ id, siteId, label, enabled: bool, createdAt,
-  authMode: "password" | "token",
-  username,                      // sub2api: email; newapi: username; "" in token mode
-  userId,                        // newapi token mode input; otherwise verified identity id or ""
-  has: { password, totp, accessToken, refreshToken, cookies },   // booleans
-  session: { state: "valid" | "expiring" | "expired" | "none", expiresAt: ISO|null,
-             autoRenew: "refresh"|"password"|"refresh+password"|null,
-             lastRefreshAt: ISO|null, lastLoginAt: ISO|null },
-  schedule: { enabled: bool, time: "HH:MM", jitter: 0..120 },     // minutes of random delay
-  nextRunAt: ISO|null,
-  identity: { userId, email, username } | null,
-  status: Status | null, statusAt: ISO|null,
-  lastRun: { at, result: "success"|"already"|"unavailable"|"failed"|"attention",
-             message, rewardText: string|null, source: "manual"|"schedule"|"batch" } | null,
-  attention: string | null,      // needs human action (2FA without secret, wrong password)
-  needCode: boolean,             // a stashed 2FA challenge is still pending
-  needTurnstile: boolean,        // the site demands a one-shot Turnstile check
-  turnstileKind: "login"|"checkin"|null,
-  busy: boolean,                 // a serialized action is running for this account
-  history: [ { at, kind: "checkin"|"login"|"refresh"|"status", ok: bool, message } ],  // newest first, ≤30
-  checkins: [ { at, day: "YYYY-MM-DD", periodKey, rewardText: string|null } ],  // confirmed, newest first, ≤30
-  lastCheckedInAt: ISO|null
+服务只有两个网关：`sub2api` 和 `newapi`。数据层级固定为 **网关 → 站点 → 账号**：`Site.gateway` 归属网关，`Account.siteId` 归属站点。站点地址、会话和账号秘密按站点隔离。
+
+密码、TOTP 密钥、Access Token、Refresh Token 和 Cookie 是只写秘密：普通 API 不返回明文，只返回 `account.has.*` 布尔值；只有用户明确请求的 `GET /api/export` 返回可移植凭据文件。
+
+## 公共类型
+
+### Site
+
+```text
+{
+  id: string,
+  gateway: "sub2api" | "newapi",
+  name: string,
+  baseUrl: string,
+  createdAt: string,
+  info: {
+    systemName?: string,
+    turnstile?: boolean,
+    // 公开 sitekey 标识（字符串，trim 后最多 256 字符）；不是面板域名授权证明
+    turnstileSiteKey?: string,
+    passwordLogin?: boolean,
+    encryption?: boolean,
+    quotaPerUnit?: number | null,
+    quotaDisplayType?: string,
+    usdExchangeRate?: number | null,
+    customCurrencySymbol?: string,
+    customCurrencyRate?: number | null,
+    // Sub2API：匿名探测得到的签到路由族；null 表示站点把签到放在外部页面
+    checkin?: { variant: "legacy" | "v1" | "user" } | null,
+    // New API
+    checkinEnabled?: boolean,
+    powEnabled?: boolean,
+    loginCheckin?: boolean
+  }
 }
 ```
 
-Status
+`info` 由对应网关的站点探测结果产生；不同站点支持的字段不同。站点创建时服务也会保存 `baseUrl`、`name`、`createdAt`。
+
+`checkin.variant` 通过匿名探测站点状态接口判定：`legacy` 为 `/api/checkin/*`，`v1` 为 `/api/v1/check-in/*`，`user` 为同时承担状态和领取的单一 `/api/v1/user/checkin`。若运行中发现路由族已迁移，适配器会重新探测并就地更新该字段。
+
+`info.loginCheckin` 表示该 New API 站点的每日奖励来自“重新登录”而不是签到接口：标准签到接口对谁都返回权限错误，因此无需凭据即可公开识别。站点编辑对话框可以手动覆盖该开关。
+
+### Account（`Engine.view()` 公共视图）
+
+```text
+{
+  id: string,
+  siteId: string,
+  label: string,
+  enabled: boolean,
+  createdAt: string,
+  authMode: "password" | "token",
+  username: string,
+  userId: string,
+  has: {
+    password: boolean,
+    totp: boolean,
+    accessToken: boolean,
+    refreshToken: boolean,
+    cookies: boolean
+  },
+  session: {
+    state: "valid" | "expiring" | "expired" | "none",
+    expiresAt: string | null,
+    issuedAt: string | null,
+    autoRenew: "refresh+password" | "refresh" | "password" | null,
+    lastRefreshAt: string | null,
+    lastLoginAt: string | null
+  },
+  schedule: {
+    enabled: boolean,
+    time: "HH:MM",
+    jitter: integer
+  },
+  nextRunAt: string | null,
+  identity: { userId: string, email: string, username: string } | null,
+  status: Status | null,
+  statusAt: string | null,
+  lastRun: {
+    at: string,
+    result: "success" | "already" | "unavailable" | "failed" | "attention",
+    message: string,
+    rewardText: string | null,
+    source: "manual" | "schedule" | "batch"
+  } | null,
+  attention: string | null,
+  needCode: boolean,
+  busy: boolean,
+  history: [
+    {
+      at: string,
+      kind: "checkin" | "login" | "refresh" | "status",
+      ok: boolean,
+      message: string
+    }
+  ]
+}
 ```
-{ checkedIn: bool, canCheckin: bool, enabled: bool,
-  balanceText: string|null, todayRewardText: string|null, rewardRangeText: string|null,
-  periodKey: string|null, checkedInAt: ISO|null, nextResetAt: ISO|null, message: string|null,
-  monthRecords: [ { date: "YYYY-MM-DD", rewardText: string|null } ],  // site-published month, newest first
-  lastCheckinDate: "YYYY-MM-DD"|null }
+
+服务端内部的 `mark.day` 是最近一次成功“登录即签到”的本地日期（按 `settings.timezone`），所以读取状态不会触发登录、不会消耗奖励。内部 `mark.quota` 是适配器最近一次读到的余额，用于计算下次奖励，并在站点拒绝读取个人信息时仍能展示余额。`mark` 不属于 `Engine.view()` 公共响应；客户端通过 `status` 查看签到结果。
+
+`session.state` 的判断使用是否有 Access Token/Cookie 以及 `expiresAt`；`issuedAt` 是会话签发或最近一次登录/续期时记录的时间。`autoRenew` 表示当前凭证可用的自动续期路径：Sub2API 使用 Refresh Token，New API 使用刷新 Cookie，密码可作为登录兜底；没有可用路径时为 `null`。`needCode` 只有在服务端保存了尚未过期的两步验证待完成流程时才为 `true`。`busy` 表示该账号当前有串行操作。
+
+### Status
+
+```text
+{
+  checkedIn: boolean,
+  canCheckin: boolean,
+  enabled: boolean,
+  balanceText: string | null,
+  todayRewardText: string | null,
+  rewardRangeText: string | null,
+  periodKey: string | null,
+  checkedInAt: string | null,
+  nextResetAt: string | null,
+  message: string | null
+}
 ```
 
-`status.periodKey`, `status.checkedInAt` and `status.nextResetAt` describe the current
-check-in cycle. Only an observed successful check-in supplies a local `checkedInAt`
-when the site omits it. Unknown `periodKey` / `nextResetAt` stay `null` and render
-as `—`; panel midnight is never presented as an upstream reset. A real upstream
-reset bounds status freshness. Without it, the UI treats current eligibility as a
-60-second cache and refreshes stale details; upstream day keys remain historical
-facts rather than a declaration of the site's timezone.
+### Activity event
 
-Activity event: `{ id, at, accountId, siteId, kind, ok, message }` (newest first, ≤200).
+存储层最多保留 200 条活动记录；`GET /api/state` 返回最新 60 条：
 
-## Endpoints
+```text
+{ id: string, at: string, accountId: string, siteId: string,
+  kind: "checkin" | "login" | "refresh" | "status",
+  ok: boolean, message: string }
+```
 
-| Method | Path | Body | Response |
+### Batch
+
+```text
+{
+  running: boolean,
+  total: integer,
+  done: integer,
+  startedAt: string | null,
+  finishedAt: string | null,
+  results: [
+    { accountId: string,
+      result: "success" | "already" | "unavailable" | "failed" | "attention",
+      message: string }
+  ]
+}
+```
+
+服务启动时和没有批量签到时，`batch` 也会返回上述结构。
+
+## 认证、元数据和错误
+
+`meta` 的完整字段为：
+
+```text
+{
+  version: string,
+  now: string,
+  timezone: string,
+  authRequired: boolean,
+  authed: boolean,
+  renewAheadMinutes: integer
+}
+```
+
+当设置了 `ADMIN_PASSWORD` 时，除标记为开放的认证登录、认证退出和 `GET /api/state` 外，接口需要当前 `gc_session` HttpOnly Cookie；`GET /api/health` 也属于受保护接口。未登录的 `GET /api/state` 只返回 `{ meta }`；其他受保护接口返回 HTTP `401` 和 `AUTH_REQUIRED`。
+
+未设置 `ADMIN_PASSWORD` 时不建立登录门槛，但 Host 仍需是回环地址，或匹配 `ALLOWED_HOSTS`。非回环环境应设置管理密码。非 GET 的跨站 Origin 请求会返回 `ORIGIN_FORBIDDEN`。
+
+常见错误状态：请求校验失败 `400 BAD_REQUEST`，请求体过大 `413 TOO_LARGE`，认证失败 `401`，资源不存在 `404 NOT_FOUND`，重复站点 `409 DUPLICATE`，上游或网关问题通常为 `422`，临时上游错误为 `503`，未捕获服务错误为 `500 INTERNAL`。
+
+## 路由
+
+### 服务和认证
+
+| 方法 | 路径 | 请求体 | 成功响应 |
 | --- | --- | --- | --- |
-| GET | /api/health | – | `{ ok: true }` |
-| GET | /api/state | – | `{ meta, settings, sites, accounts, activity, batch }` |
-| POST | /api/auth/login | `{ password }` | `{ ok: true }` (sets HttpOnly cookie) |
-| POST | /api/auth/logout | – | `{ ok: true }` |
-| PUT | /api/settings | `{ timezone }` | `{ settings }` |
-| POST | /api/sites/probe | `{ gateway, baseUrl }` | `{ baseUrl, name, info }` |
-| POST | /api/sites | `{ gateway, baseUrl, name? }` | `{ site }` |
-| PUT | /api/sites/:id | `{ name?, baseUrl? }` | `{ site }` |
-| DELETE | /api/sites/:id | – | `{ ok: true }` (also deletes its accounts) |
-| POST | /api/accounts | AccountInput + `{ siteId }` | `{ account, verify }` |
-| POST | /api/accounts/preview | AccountInput + `{ siteId }` | `{ status, ok, message, needCode, needTurnstile, turnstileKind }` |
-| POST | /api/accounts/checkin-once | AccountInput + `{ siteId }` | `{ status, ok, message, rewardText, checkedInAt, needCode, needTurnstile, turnstileKind }` |
-| PUT | /api/accounts/:id | AccountInput (partial) | `{ account, verify }` |
-| DELETE | /api/accounts/:id | – | `{ ok: true }` |
-| POST | /api/accounts/:id/status | – | `{ account, ok, message }` |
-| POST | /api/accounts/:id/checkin | `{ turnstile? }` | `{ account }` |
-| POST | /api/accounts/:id/login | `{ code?, turnstile? }` | `{ account }` |
-| POST | /api/accounts/:id/refresh | `{ turnstile? }` | `{ account }` |
-| POST | /api/checkin-all | – | `202 { batch }` (runs in background) |
-| GET | /api/export | – | account file (see below) |
-| POST | /api/import | `{ file, policy? }` | `{ added, updated, skipped, total }` |
+| `GET` | `/api/health` | 无 | `{ ok: true, version }` |
+| `POST` | `/api/auth/login` | `{ password: string }` | `{ ok: true }`，启用管理密码时设置 `gc_session` HttpOnly、`SameSite=Strict` Cookie |
+| `POST` | `/api/auth/logout` | 无 | `{ ok: true }`，清除当前服务进程中的会话并过期 Cookie |
+| `GET` | `/api/state` | 无 | 已认证时 `{ meta, settings, sites, accounts, activity, batch }`；未认证时仅 `{ meta }` |
 
-`meta = { version, now, timezone, authRequired, authed }`. When `authRequired && !authed`,
-every other endpoint answers 401 `AUTH_REQUIRED` and `/api/state` returns only `{ meta }`.
+认证登录密码错误会延迟响应并返回 `401 BAD_PASSWORD`。管理会话只保存在当前服务进程内。
 
-`settings = { timezone }` (IANA name, default `Asia/Shanghai`).
+### 设置
 
-`batch = { running: bool, total, done, startedAt, finishedAt, results: [{ accountId, siteId, label, siteName, gateway, currentLabel, result, message, rewardText: string|null, at }] }`.
-Each account appends one result as it is processed, which the UI shows as an expandable list.
+| 方法 | 路径 | 请求体 | 成功响应 |
+| --- | --- | --- | --- |
+| `PUT` | `/api/settings` | `{ timezone?: string }` | `{ settings: { timezone } }` |
 
-`turnstile` is forwarded for **every** auth mode, including `token`. The New API
-check-in middleware guards check-in as well as login, so a token account still
-needs a human result; refusing it would drop a capability the previous page had.
+`timezone` 必须是有效 IANA 时区；省略时保留当前值。更改时区会重新计算所有启用定时签到账号的 `nextRunAt`。默认时区为 `Asia/Shanghai`。
 
-`code` on save, preview, checkin-once and `/api/accounts/:id/login` accepts an
-authenticator code or an alphanumeric recovery code (for example `ABCD-EF12`).
-After trim it must match `[A-Za-z0-9][A-Za-z0-9-]{3,62}`; non-string or malformed
-input returns `400` before state/upstream changes. The upstream decides whether
-the supplied code is valid. Wrong codes preserve a still-live pending challenge.
+### 站点
 
-`turnstile` is optional on save, login, refresh, check-in and the unsaved endpoints.
-After trim it is at most 4096 characters, without whitespace or control characters;
-invalid values return `400` before saving. It travels only as `ctx.creds.turnstile`
-and is cleared after the operation; each protected adapter POST consumes it once.
-Login and check-in require separate fresh answers. There is no second login-answer
-field. A real interactive Web dialog is **not yet integrated**: hostname
-sitekey authorization or a legitimate original-site return-window protocol must
-be established first. The existing paste field does not meet that acceptance.
+| 方法 | 路径 | 请求体 | 成功响应 |
+| --- | --- | --- | --- |
+| `POST` | `/api/sites/probe` | `{ gateway: "auto" | "sub2api" | "newapi", baseUrl: string }` | `{ gateway, baseUrl, name, info }` |
+| `POST` | `/api/sites` | `{ gateway: "sub2api" | "newapi", baseUrl: string, name?: string, force?: boolean, loginCheckin?: boolean }` | `{ site }` |
+| `PUT` | `/api/sites/:id` | `{ name?: string, baseUrl?: string, reprobe?: boolean, loginCheckin?: boolean }` | `{ site }` |
+| `DELETE` | `/api/sites/:id` | 无 | `{ ok: true }`，同时删除该站点下的全部账号 |
 
-`POST /api/accounts/preview` and `/api/accounts/checkin-once` operate without
-writing an account, Store notes, activity or state.json. They retain a bounded
-process-local session for at most five minutes (64 slots) to continue 2FA and
-separate login/check-in human challenges. The binding includes authenticated
-caller, gateway, normalized site and original credentials; without a management
-password an HttpOnly SameSite=Strict `gc_ephemeral` browser cookie separates
-caller. The cookie is refreshed per request without extending a context's absolute
-five-minute lifetime; completing one credential-bound operation does not erase
-another context's browser identity. Transient code/turnstile values are excluded from the binding. Reuse the
-same original credential body to continue; wrong codes may retry the pending
-challenge without re-submitting the password. Successful preview can feed the
-one-off check-in. A completed one-off check-in discards its context; expiration,
-server shutdown or a changed caller/site/credential binding cannot reuse it.
+`baseUrl` 会规范化为 HTTPS 站点地址并去掉末尾 `/api` 或 `/api/v1`；仅允许回环地址使用 HTTP。`POST /api/sites/probe` 的 `gateway: "auto"` 依次尝试两个已配置网关并返回识别出的网关，不能产生第三种网关。创建站点时会自动探测；只有显式传入 `force: true` 才会在探测失败时仍保存站点。相同网关和地址不能重复添加。
 
-Unsaved responses contain only public status/attention facts, never upstream
-access/refresh/cookie/flow/session material. Same-binding operations serialize;
-capacity exhaustion returns `503 EPHEMERAL_CAPACITY`. The single check-in POST is
-not repeated after an uncertain timeout: a status read confirms the result.
+更新站点时只有非空 `name` 才会替换显示名称；`reprobe: true` 会重新探测并在成功时更新 `info`。`loginCheckin` 只对 `newapi` 站点有效，保存在 `site.info.loginCheckin`；重新探测会保留手动设置的 `loginCheckin`。
 
-## Import and export
+### 账号
 
-`GET /api/export` is the only endpoint that returns plaintext credentials, and only when the user
-explicitly asks for it. The response sets `Content-Disposition: attachment` and contains:
-```
-{ format: "gateway-checkin-accounts", version: 2, exportedAt,
-  accounts: [
-    { provider: "chatflows"|"newapi", site, id, name, email, username,
-      auth_mode: "password"|"token", user_id?, password?, token?, refresh_token?, totp? } ] }
+#### AccountInput
+
+创建和更新都接受以下字段：
+
+```text
+{
+  siteId?: string,              // 创建时必填；更新时不能改变账号所属站点
+  label?: string,               // 最多 60 个字符
+  enabled?: boolean,
+  authMode?: "password" | "token",
+  username?: string,             // Sub2API 邮箱 trim/254；New API 原样 1–8192（含空白）
+  userId?: string | number,      // 数字字符串，最多 20 位
+  password?: string | null,      // 省略或空字符串保持；null 清除
+  totp?: string | null,          // Base32 或 otpauth://；null 清除
+  accessToken?: string | null,   // 省略或空字符串保持；null 清除
+  refreshToken?: string | null,  // 省略或空字符串保持；null 清除
+  schedule?: {
+    enabled?: boolean,
+    time?: "HH:MM",
+    jitter?: integer             // 0–120 分钟
+  },
+  code?: string,                // 临时验证码或恢复码，不持久化
+  turnstile?: string,            // 单次验证答案，不持久化
+  verify?: boolean
+}
 ```
 
-The v2 extension preserves both gateways' primary auth mode and every configured
-password/TOTP/access/refresh credential (including password fallback on token
-accounts). Cookies, pending challenges and session IDs are not portable inputs.
-The original legacy v2 provider-specific records are still accepted: omitted
-`auth_mode` means password for New API with a password, token for New API with
-only a token, and token for Chatflows. Sub2API refresh-only token accounts are
-supported; New API token mode also requires its numeric `user_id` or numeric id.
-Passwords and legacy New API usernames retain exact bytes (1–8192 characters,
-including spaces), and labels retain the legacy 60-character limit. TOTP is
-normalized as on account input. Successful v1 browser migration leaves
-`chatflows-checkin.accounts.v1` byte-for-byte unchanged as the rollback backup;
-successful v2 browser-copy cleanup retains its existing behavior.
+创建密码账号必须同时提供用户名和密码。Sub2API 令牌账号至少需要 Access Token 或 Refresh Token；New API 令牌账号必须提供系统访问令牌和用户 ID。更新密码、用户名、用户 ID、Access Token 或认证方式会清除旧会话并使账号重新验证；更新 Refresh Token 不会把它返回给客户端。新建账号的 `schedule` 默认关闭、时间 `08:00`、随机延后 `0`；前端新建表单会显式提交自己的默认值。
 
-`POST /api/import` validates the whole document before writing anything: `file` is the JSON text
-(≤2 MiB, ≤1000 accounts). Any invalid record, wrong format/version, or duplicate identity returns
-`400` and leaves the existing data untouched (neither memory nor `state.json` change). Mapping:
-`provider: "chatflows"` is the Sub2API gateway label (its canonical site `https://ai.chatflowsai.com`
-is used when a record omits `site`; explicit sites such as gogo/omniai are kept).
-Legacy Chatflows records map `token` / `refresh_token` to token credentials and
-legacy New API records map username/password to password credentials. Explicit
-`auth_mode` and the extended credential fields above preserve current supported
-modes. Sites are created on demand and reused by gateway + base URL. Duplicate matching prefers a known upstream ID
-across auth modes; conflicting known IDs remain distinct even if usernames match.
-Without that fact, matching falls back to compatible username/local export ID.
-`policy: "skip"` (default) keeps existing objects and retry/nextRunAt unchanged;
-`replace` clears old verified identity/session while preserving the existing
-schedule/retry deadline. Only new imported accounts start with scheduling disabled.
+| 方法 | 路径 | 请求体 | 成功响应 |
+| --- | --- | --- | --- |
+| `POST` | `/api/accounts` | `AccountInput`，创建时包含 `siteId` | `{ account, verify }` |
+| `PUT` | `/api/accounts/:id` | `AccountInput` 的部分字段 | `{ account, verify }` |
+| `DELETE` | `/api/accounts/:id` | 无 | `{ ok: true }` |
 
-The import parses/validates the complete document, acquires a structure-write lock,
-then stable-sorted account locks and recalculates matches from live objects. It
-submits detached sealed replacements and unchanged live references through
-`Store.commitAccounts({sites,accounts})`; successful durable rename precedes live
-publication and same-ID objects retain identity. A failed candidate submission
-publishes no live arrays/objects or pending-state changes. Account create/update/
-delete and site structural writes share that serialization boundary. This requires
-the base Store candidate API; there is no unsafe swap-before-save fallback.
+`verify` 默认是 `true`。`verify: false` 时保存后不验证并返回 `verify: null`；否则服务会尝试登录、识别身份和读取状态。账号即使验证失败也会保存，验证结果为 `{ ok: false, message, needCode }`；成功时为 `{ ok: true, message }`。更新时若未修改凭证且未显式 `verify: true`，服务不重复验证并返回 `verify: null`。
 
-`accounts[].id` is the upstream account ID when the account was verified, otherwise the local
-account id; both are accepted on import, so an export always re-imports. Legacy records without a
-`site` fall back to `https://ai.chatflowsai.com` for the `chatflows` provider.
+#### 账号操作
 
-AccountInput
-```
-{ label?, enabled?, authMode?, username?, userId?,
-  password?, totp?, accessToken?, refreshToken?,   // omitted or "" keeps the stored value; null clears it
-  code?, turnstile?,                               // transient verification inputs; never stored
-  schedule?: { enabled?, time?, jitter? },
-  verify?: bool }                                  // default true: log in / validate right after saving
-```
-`verify = { ok: bool, message, needCode?, needTurnstile?, turnstileKind? }` describes
-post-save validation; a successful durable save is kept even when upstream
-verification fails. Save routes already holding the account lock use
-`engine.verifyUnlocked`; standalone `verify` acquires the lock itself.
-`totp` accepts a Base32 secret or an `otpauth://` URI.
+| 方法 | 路径 | 请求体 | 成功响应 |
+| --- | --- | --- | --- |
+| `POST` | `/api/accounts/:id/status` | 无 | `{ account, ok, message }` |
+| `POST` | `/api/accounts/:id/checkin` | 无 | `{ account }` |
+| `POST` | `/api/accounts/:id/login` | `{ code?: string }` | `{ account, ok, message }` |
+| `POST` | `/api/accounts/:id/refresh` | 无 | `{ account, ok, message }` |
+| `POST` | `/api/checkin-all` | 无 | HTTP `202`，`{ batch }`；后台按启用账号顺序执行 |
+
+`status`、`login` 和 `refresh` 的 HTTP 响应通常仍为 `200`，上游操作失败时通过响应中的 `ok: false` 和 `message` 表示，并返回最新 `account` 视图。`code` 接受验证器验证码或恢复码，trim 后匹配 `[A-Za-z0-9][A-Za-z0-9-]{3,62}`；非法输入在任何上游/持久化操作前返回 400。错误码保留未过期 pending，成功由适配器清除。`checkin` 先读取状态，只在 `canCheckin` 时提交一次，并在成功后再次读取状态；已签到、不可签到和失败结果记录在 `account.lastRun`。临时错误不会盲目重复提交。
+
+## 账号对齐：临时操作、明细和迁移
+
+所有保存、登录、续期、签到及临时操作只接受一个可选 `turnstile`（trim 后最多 4096 字符，不含空白或控制字符）。它只进入 `ctx.creds.turnstile`，受保护 POST 消费后不恢复；每次 login/2FA/checkin 要分别取得新答案。普通状态、活动和磁盘中不包含答案。
+
+| 方法 | 路径 | 请求 / 返回 |
+| --- | --- | --- |
+| POST | `/api/accounts/preview` | AccountInput + siteId；`{status,ok,message,needCode,needTurnstile,turnstileKind}` |
+| POST | `/api/accounts/checkin-once` | 同上；另含 `rewardText,checkedInAt` |
+| GET | `/api/export` | 显式下载含明文凭据的 v2 JSON |
+| POST | `/api/import` | `{file:JSON字符串,policy?:"skip"或"replace"}`；`{added,updated,skipped,total}` |
+
+临时操作不保存账号、活动、history 或 state.json。五分钟/64 槽的进程内续接绑定管理会话（无密码时为 HttpOnly SameSite=Strict 的 `gc_ephemeral` Cookie）+网关+规范站点+原凭据；`code/turnstile` 不属于绑定。保持原凭据继续错误码或新的单次验证；已完成的登录不为签到答案重跑。一次签到完成即丢弃该绑定，不清其他绑定。临时 site 是深拷贝，路由能力学习不更改 live/disk site。容量耗尽返回 `503 EPHEMERAL_CAPACITY`。
+
+Account 公共视图另含 `needTurnstile:boolean,turnstileKind:"login"|"checkin"|null`、`checkins:[{at,day,periodKey,rewardText}]`（最近30天）和 `lastCheckedInAt`。Status 另含站点月记录 `monthRecords:[{date,rewardText}]` 和 `lastCheckinDate`。本地只为观察到的成功填写缺失 `checkedInAt`；未知 period/reset 保留 null，不按面板午夜伪造。真实 reset 决定新鲜度，未知站点时钟使用60秒资格缓存；历史日历仍保留。Batch 每条另含 siteId/label/siteName/gateway/currentLabel/rewardText/at。
+
+导出结构为 `{format:"gateway-checkin-accounts",version:2,exportedAt,accounts:[{provider:"chatflows"|"newapi",site,id,name,email,username,auth_mode,user_id?,password?,token?,refresh_token?,totp?}]}`。保留两网关两种模式及所有配置的密码/TOTP/访问/刷新能力，不导出 Cookie/sessionId/pending。密码与 New API 用户名保留1–8192原字符（含空白），备注60；支持原始legacy v2字段。真实 v1 浏览器迁移保留 `chatflows-checkin.accounts.v1` 原值作为回滚备份；v2成功清理行为不变。
+
+导入整体校验后才取 structure→排序账号锁，按 live 身份重算重复匹配；1000账号/2MiB上限，任一非法不写。优先同站点已知上游ID，冲突ID不合并，其他用兼容用户名/local ID。skip 保持现有对象/重试/计划；replace 清 identity/session/mark/pending，保计划/重试；仅新增初始化计划。`Store.commitAccounts` FIFO durable rename 后才发布，保同ID引用；失败不发布或清pending，无swap-before-save fallback。POST/PUT/DELETE/site写与timezone重排共用structure锁；timezone不等待运行中账号锁。PUT用纯draft比较解密值，仅语义变化验证/重排，投影在本次exclusive释放后。
+
+### 页面和静态资源
+
+所有不以 `/api/` 开头的 `GET` 和 `HEAD` 请求由 `server/index.js` 从 `web/dist` 提供：已存在的文件按扩展名返回，其他路径回退到 `index.html` 以支持前端路由。构建产物不存在时返回 HTTP `503` 提示先运行 `npm run build`。非 GET/HEAD 静态请求返回 `405 METHOD`。
+
+## 上游适配器协议
+
+本地路由只暴露统一的站点/账号模型；实际请求由站点所属的两个网关适配器完成：
+
+- **Sub2API**：登录和刷新使用 `/api/v1/auth/*`；登录答案使用可选 JSON `turnstile_token`。签到按探测到的 `legacy`、`v1`、`user` 路由族选择，分别为 `/api/checkin/*`、`/api/v1/check-in/*`、`/api/v1/user/checkin`。
+- **New API**：探测使用 `/api/status`，登录使用 `/api/user/login`，身份使用 `/api/user/self`；状态查询 `/api/user/checkin` 不传 `month`，由上游选择其当前月。标准签到使用 `POST /api/user/checkin`；登录、legacy 2FA、flow verify、标准签到分别可附加编码后的 `?turnstile=`。支持会话刷新端点 `/api/user/auth/refresh` 的部署会保存刷新 Cookie。
+
+适配器的人机验证输入只有 `ctx.creds.turnstile`。在受保护 POST 构造边界捕获答案，调用可选 `ctx.rememberSecrets(answer)` 后立即清空输入，再以局部值构造 URL 或 JSON；成功、拒绝、401 和网络失败都不恢复旧答案。普通 GET 与会话刷新不消费答案。登录答案不可复用于 2FA 或签到；临时会话续接应保留 Cookie/待验证挑战并提供新的答案，不应为获得签到答案重新执行已成功的登录。
+
+若 New API 密码登录返回 flow/legacy 两步验证，或 Sub2API 返回 `requires_2fa` 与 `temp_token`，即使当次已有 code/TOTP，也要在内联第二 POST 前保存 challenge。首个 OTP 拒绝后保留原临时 token；New API 登录消耗 A 后，第二 POST 要求新 B 时保留原 flow/Cookie；两者均保持原到期时间，续接不重跑 password login。有已保存 TOTP 时由适配器重算；无 seed 时需重新提供当前 code，不把 code 跨请求保存，New API 第二步 Turnstile 拒绝同时带 `needCode` 与 `needTurnstile`。账号对齐分支的 pending 读取不消费、到期即清；两适配器在认证成功 adopt 后优先调用 `clearPending()`，旧上下文没有该钩子时使用其原有破坏式 `takePending()` 清除已用 challenge。失败不执行成功清理。
+
+上游 Turnstile 登录/签到拒绝映射为 `attention`，附带 `needTurnstile: true` 和 `turnstileKind: "login" | "checkin"`；Sub2API 的已验证接线仅用于登录，不猜测未发现的签到验证码字段。公共 `info.turnstileSiteKey` 来自上游公开 `turnstile_site_key`，非字符串返回空串；不含答案或上游私钥，也不代表 Cloudflare 授权当前面板 hostname。仅提供粘贴输入不能宣告真实验证窗口验收完成。
+
+真实验证窗口可采用上游授权的面板域名、原站支持的回传握手，或已获用户批准的原站轻量扩展辅助；公开 key、粘贴输入或 synthetic widget 均不是实际验收证明。扩展由账号对齐分支实现，使用现有浏览器、不打包浏览器内核，只回传绑定操作的新鲜答案，不读取账号、Cookie 或存储。Runanytime 原签到 callback 会立即执行 PoW/POST，扩展不得触发它；跨 IP/会话接受及 PoW 仍需真实用户完成或上游证据。
+
+以上为适配器契约；将 route body 接到上下文和临时会话的 Engine/routes/UI 变更由账号对齐分支集成，本节不宣称本分支已有完整浏览器验证流程。适配器只将会话交给服务端内存和加密存储；前端和公共 API 不接收上游登录/刷新令牌或 Cookie。

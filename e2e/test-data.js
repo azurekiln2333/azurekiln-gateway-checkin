@@ -15,5 +15,6 @@ export const USERS = {
   newapi: [
     { id: 7, username: "alice", email: "alice@newapi.example.test" },
     { id: 8, username: "bob", email: "bob@newapi.example.test" },
+    { id: 9, username: "carol", email: "carol@newapi.example.test" },
   ],
 };

@@ -1,10 +1,11 @@
-import { CookieJar } from "./http.js";
+import { CookieJar, protectFetch, SecretScope } from "./http.js";
 import { GatewayError } from "./gateways/common.js";
 import { sub2api } from "./gateways/sub2api.js";
 import { newapi } from "./gateways/newapi.js";
 import { dayKey } from "./scheduler.js";
 
 export const GATEWAYS = { sub2api, newapi };
+export const hasGateway = (id) => typeof id === "string" && Object.hasOwn(GATEWAYS, id);
 
 const CHECKIN_WINDOW_DAYS = 30;
 
@@ -34,9 +35,8 @@ export class Engine {
   }
 
   adapter(site) {
-    const adapter = GATEWAYS[site?.gateway];
-    if (!adapter) throw new GatewayError("attention", "站点网关类型未知");
-    return adapter;
+    if (!hasGateway(site?.gateway)) throw new GatewayError("attention", "站点网关类型未知");
+    return GATEWAYS[site.gateway];
   }
 
   aheadMs() {
@@ -73,44 +73,38 @@ export class Engine {
     return this.locks.has(accountId);
   }
 
+  livePending(accountId) {
+    const pending = this.pending.get(accountId);
+    if (pending && pending.expiresAt > Date.now()) return pending;
+    this.pending.delete(accountId);
+    return null;
+  }
+
   context(account, { ephemeral = false } = {}) {
-    const site = this.store.site(account.siteId);
-    if (!site) throw new GatewayError("attention", "账号所属站点已被删除");
+    const liveSite = this.store.site(account.siteId);
+    if (!liveSite) throw new GatewayError("attention", "账号所属站点已被删除");
+    const site = ephemeral ? structuredClone(liveSite) : liveSite;
+    const pending = ephemeral ? new Map() : this.pending;
+    const livePending = () => {
+      const value = pending.get(account.id);
+      if (value && value.expiresAt > Date.now()) return value;
+      pending.delete(account.id);
+      return null;
+    };
     const secrets = this.store.secrets(account);
     const notes = [];
-    const remembered = new Set();
-    const rememberSecrets = (...values) => {
-      for (const value of values.flat(Infinity)) {
-        if (typeof value === "string" && value) remembered.add(value);
-      }
-    };
-    rememberSecrets(account.username, secrets.password, secrets.totp, secrets.accessToken, secrets.refreshToken,
-      secrets.sessionId, secrets.cookies);
-    let self;
-    const safeMessage = (value) => {
-      if (typeof value !== "string") return value;
-      rememberSecrets(self?.session?.accessToken, self?.session?.refreshToken, self?.session?.sessionId,
-        self?.session?.cookies?.toJSON());
-      return [...remembered].sort((a, b) => b.length - a.length)
-        .reduce((message, secret) => message.split(secret).join("[已隐藏]"), value);
-    };
-    // A one-off account is not in the store, so it must not share the pending map
-    // with saved accounts: a stashed 2FA challenge would outlive the request and
-    // be keyed by an id no user can ever see again.
-    const pending = ephemeral ? new Map() : this.pending;
-    self = {
+    const scope = new SecretScope();
+    const ctx = {
+      ephemeral,
       site,
       timezone: this.store.settings.timezone,
       timeoutMs: this.config.requestTimeoutMs,
-      fetch: this.fetchImpl,
       creds: {
         authMode: account.authMode,
         username: account.username || "",
         password: secrets.password,
         totp: secrets.totp,
         userId: account.userId || "",
-        // One-shot Turnstile answer for this call only; never persisted, never
-        // logged, and cleared by the owning route after the operation settles.
         turnstile: "",
       },
       session: {
@@ -124,42 +118,52 @@ export class Engine {
         email: account.identity?.email || "",
         username: account.identity?.username || "",
       },
+      mark: { ...(account.mark || {}) },
       notes,
-      ephemeral,
-      rememberSecrets,
-      safeMessage,
-      note: (kind, ok, message) => notes.push({ kind, ok, message: safeMessage(message) }),
+      note: (kind, ok, message) => notes.push({ kind, ok, message }),
       setPending: (value) => {
-        rememberSecrets(value);
-        pending.set(account.id, value);
+        scope.remember(value?.type === "legacy" ? "" : value?.token);
+        return pending.set(account.id, value);
       },
-      hasPending: () => {
-        const value = pending.get(account.id);
-        if (!value || value.expiresAt <= Date.now()) {
-          pending.delete(account.id);
-          return false;
-        }
-        return true;
-      },
+      hasPending: () => Boolean(livePending()),
       clearPending: () => pending.delete(account.id),
-      // Read without consuming: an invalid code must leave an unexpired flow
-      // available for the next request.
       takePending: () => {
-        const value = pending.get(account.id);
-        if (!value || value.expiresAt <= Date.now()) {
-          pending.delete(account.id);
-          return null;
-        }
+        const value = livePending();
+        scope.remember(value?.type === "legacy" ? "" : value?.token);
         return value;
       },
     };
-    return self;
+    const collect = () => {
+      scope.remember(secrets, ctx.creds.password, ctx.creds.totp, ctx.creds.turnstile,
+        ctx.session.accessToken, ctx.session.refreshToken, ctx.session.sessionId, ctx.session.cookies.toJSON());
+      const value = pending.get(account.id);
+      if (value?.type !== "legacy") scope.remember(value?.token);
+      return scope;
+    };
+    ctx.fetch = protectFetch(this.fetchImpl, collect);
+    ctx.rememberSecrets = (...values) => scope.remember(...values);
+    ctx.safeMessage = (message) => collect().safeMessage(message);
+    ctx.safeValue = (value) => collect().safeValue(value);
+    ctx.safeError = (error) => collect().safeError(error);
+    let unprotect = ephemeral ? null : this.store.protect?.(account, collect());
+    ctx.clearSecrets = () => {
+      ctx.scrub?.();
+      unprotect?.();
+      unprotect = null;
+      scope.clear();
+    };
+    ctx.scrub = () => { if (!ephemeral) this.store.scrub?.(account, collect()); };
+    ctx.checkpoint = async () => {
+      // Preview/one-shot contexts must never write durable state or activity.
+      if (ephemeral || this.store.account(account.id) !== account) return;
+      this.persist(account, ctx);
+      await this.store.save();
+    };
+    return ctx;
   }
 
   persist(account, ctx) {
-    // A concurrent replace must never checkpoint credentials into a detached
-    // object. The import path holds the same account lock before swapping it.
-    if (this.store.account(account.id) !== account) return;
+    if (ctx.ephemeral || this.store.account(account.id) !== account) return;
     const s = ctx.session;
     this.store.setSecrets(account, {
       accessToken: s.accessToken || null,
@@ -168,21 +172,39 @@ export class Engine {
       sessionId: s.sessionId || null,
     });
     const now = new Date().toISOString();
-    const sessionMeta = { ...(account.session || {}) };
-    delete sessionMeta.sessionId;
     account.session = {
-      ...sessionMeta,
+      ...(account.session || {}),
       expiresAt: s.expiresAt ? new Date(s.expiresAt).toISOString() : null,
       issuedAt: s.issuedAt ? new Date(s.issuedAt).toISOString() : null,
     };
+    delete account.session.sessionId;
     for (const note of ctx.notes) {
       if (note.ok && note.kind === "refresh") account.session.lastRefreshAt = now;
       if (note.ok && note.kind === "login") account.session.lastLoginAt = now;
-      this.store.record(account, note.kind, note.ok, note.message);
+      this.store.record(account, note.kind, note.ok, ctx.safeMessage(note.message));
     }
     ctx.notes.length = 0;
     if (s.userId || s.email || s.username) {
-      account.identity = { userId: s.userId || "", email: s.email || "", username: s.username || "" };
+      account.identity = ctx.safeValue({ userId: s.userId || "", email: s.email || "", username: s.username || "" });
+    }
+    if (Object.keys(ctx.mark).length) {
+      const { siteInfo, ...mark } = ctx.mark;
+      if (Object.keys(mark).length) account.mark = mark;
+    }
+    // Keep the mark inside the checkpoint's scrub-and-save boundary.
+    ctx.mark.siteInfo = false;
+    ctx.scrub();
+  }
+
+  async finish(account, ctx) {
+    try {
+      if (ctx) {
+        ctx.creds.turnstile = "";
+        this.persist(account, ctx);
+      }
+      await this.store.save();
+    } finally {
+      ctx?.clearSecrets();
     }
   }
 
@@ -194,11 +216,10 @@ export class Engine {
   async ensure(ctx, adapter, { force = false, code = "" } = {}) {
     const s = ctx.session;
     const now = Date.now();
-    if (ctx.hasPending?.()) {
+    if (ctx.hasPending()) {
       if (!code && !ctx.creds.totp) throw new GatewayError("attention", "该账号开启了两步验证：请输入验证码", { needCode: true });
-      // The adapter owns pending-code/TOTP completion and clears its challenge
-      // only after authentication succeeds. A Turnstile rejection keeps it live.
       await adapter.login(ctx, { code: String(code).trim() });
+      await ctx.checkpoint();
       return;
     }
     const has = adapter.hasSession(ctx);
@@ -209,8 +230,10 @@ export class Engine {
     if (adapter.canRefresh(ctx)) {
       try {
         await adapter.refresh(ctx);
+        await ctx.checkpoint();
         return;
       } catch (error) {
+        if (error.code === "STORE_WRITE_FAILED") throw error;
         lastError = error;
         if (error.kind !== "auth") {
           if (has && !expired && !force) return;
@@ -220,6 +243,7 @@ export class Engine {
     }
     if (adapter.canLogin(ctx)) {
       await adapter.login(ctx, { code: String(code).trim() });
+      await ctx.checkpoint();
       return;
     }
     if (has && !expired && !force) return;
@@ -244,8 +268,7 @@ export class Engine {
 
   setAttention(account, error, ctx = null) {
     const attention = error.kind === "attention";
-    const message = ctx?.safeMessage ? ctx.safeMessage(error.message) : error.message;
-    account.attention = attention ? message : null;
+    account.attention = attention ? (ctx?.safeMessage ? ctx.safeMessage(error.message) : error.message) : null;
     account.attentionAt = attention ? new Date().toISOString() : null;
     account.needCode = Boolean(error.needCode || (ctx?.hasPending?.() && !ctx.creds.totp));
     account.needTurnstile = Boolean(error.needTurnstile);
@@ -260,15 +283,12 @@ export class Engine {
     account.turnstileKind = null;
   }
 
-  /** Fill the period facts a site does not publish from local knowledge. */
   completePeriod(account, confirmedAt = "") {
     account.status ||= {};
     if (!account.status.periodKey) account.status.periodKey = null;
     if (!account.status.checkedInAt && confirmedAt) account.status.checkedInAt = confirmedAt;
-    // Do not infer the upstream cycle or reset from the dashboard timezone.
   }
 
-  /** Append one confirmed check-in, at most once per local day. */
   confirmCheckin(account, at, rewardText) {
     const timezone = this.store.settings.timezone;
     const day = dayKey(Date.parse(at) || Date.now(), timezone);
@@ -285,9 +305,9 @@ export class Engine {
 
   async readStatus(account, ctx, adapter, { code = "" } = {}) {
     const status = await this.authed(ctx, adapter, () => adapter.status(ctx), { code });
-    account.status = status;
+    account.status = ctx.safeValue(status);
     account.statusAt = new Date().toISOString();
-    return status;
+    return account.status;
   }
 
   async status(accountId) {
@@ -299,13 +319,12 @@ export class Engine {
         await this.readStatus(account, ctx, adapter);
         this.clearAttention(account);
       } catch (error) {
+        ctx.safeError(error);
         this.setAttention(account, error, ctx);
-        this.store.record(account, "status", false, ctx.safeMessage(error.message));
+        this.store.record(account, "status", false, error.message);
         throw error;
       } finally {
-        ctx.creds.turnstile = "";
-        this.persist(account, ctx);
-        await this.store.save();
+        await this.finish(account, ctx);
       }
       return account;
     });
@@ -322,70 +341,85 @@ export class Engine {
       let ctx = null;
       let confirmedAt = "";
       try {
-        ctx = this.context(account);
-        ctx.creds.turnstile = turnstile;
-        ctx.rememberSecrets(turnstile);
-        const adapter = this.adapter(ctx.site);
-        const before = await this.readStatus(account, ctx, adapter);
-        if (before.checkedIn) {
-          result = "already";
-          rewardText = before.todayRewardText;
-          message = rewardText ? `今天已签到（${rewardText}）` : "今天已签到";
-        } else if (!before.canCheckin) {
-          result = "unavailable";
-          message = before.message || "当前不可签到";
-        } else {
-          try {
-            const done = await this.authed(ctx, adapter, () => adapter.checkin(ctx));
-            result = "success";
-            rewardText = done.rewardText;
-            message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
-            confirmedAt = at;
-          } catch (error) {
-            if (error.kind === "already") {
-              result = "already";
-              message = "今天已签到";
+        try {
+          ctx = this.context(account);
+          ctx.creds.turnstile = turnstile;
+          ctx.rememberSecrets(turnstile);
+          const adapter = this.adapter(ctx.site);
+          const before = await this.readStatus(account, ctx, adapter);
+          if (before.checkedIn) {
+            result = "already";
+            rewardText = before.todayRewardText;
+            message = rewardText ? `今天已签到（${rewardText}）` : "今天已签到";
+          } else if (!before.canCheckin) {
+            result = "unavailable";
+            message = before.message || "当前不可签到";
+          } else {
+            try {
+              const done = await this.authed(ctx, adapter, () => adapter.checkin(ctx));
+              result = "success";
+              rewardText = ctx.safeMessage(done.rewardText);
+              message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
               confirmedAt = at;
-            } else if (error.kind === "transient") {
-              // Outcome unknown: confirm by reading status instead of posting again.
-              const after = await this.readStatus(account, ctx, adapter).catch(() => null);
-              if (after?.checkedIn) {
-                result = "success";
-                rewardText = after.todayRewardText;
-                message = "签到请求超时，但状态确认已签到";
+            } catch (error) {
+              if (error.kind === "already") {
+                result = "already";
+                message = "今天已签到";
                 confirmedAt = at;
+              } else if (error.kind === "transient") {
+                // Outcome unknown: confirm by reading status instead of posting again.
+                const after = await this.confirmStatus(account, ctx, adapter);
+                if (after?.checkedIn) {
+                  result = "success";
+                  rewardText = after.todayRewardText;
+                  message = "签到请求超时，但状态确认已签到";
+                  confirmedAt = at;
+                } else {
+                  throw error;
+                }
               } else {
                 throw error;
               }
-            } else {
-              throw error;
+            }
+            if (result === "success") {
+              const after = await this.confirmStatus(account, ctx, adapter);
+              if (after?.todayRewardText && !rewardText) rewardText = after.todayRewardText;
             }
           }
-          if (result === "success") {
-            const after = await this.readStatus(account, ctx, adapter).catch(() => null);
-            if (after?.todayRewardText && !rewardText) rewardText = after.todayRewardText;
+          this.clearAttention(account);
+        } catch (error) {
+          ctx?.safeError(error);
+          if (error.code === "STORE_WRITE_FAILED") throw error;
+          result = error.kind === "attention" ? "attention" : error.kind === "disabled" ? "unavailable" : "failed";
+          message = error.message;
+          this.setAttention(account, error, ctx);
+        } finally {
+          if (ctx) {
+            ctx.creds.turnstile = "";
+            this.persist(account, ctx);
           }
         }
-        this.clearAttention(account);
-      } catch (error) {
-        result = error.kind === "attention" ? "attention" : error.kind === "disabled" ? "unavailable" : "failed";
-        message = ctx?.safeMessage ? ctx.safeMessage(error.message) : error.message;
-        this.setAttention(account, error, ctx);
+        if (account.status) this.completePeriod(account, confirmedAt);
+        if (confirmedAt) this.confirmCheckin(account, confirmedAt, rewardText);
+        account.lastRun = { at, result, message: ctx?.safeMessage(message || RESULT_TEXT[result]) ?? (message || RESULT_TEXT[result]), rewardText, source };
+        const sourceText = source === "schedule" ? "定时" : source === "batch" ? "批量" : "手动";
+        this.store.record(account, "checkin", result === "success" || result === "already",
+          `${sourceText}：${message || RESULT_TEXT[result]}`);
+        await this.store.save();
+        return account;
       } finally {
-        if (ctx) {
-          ctx.creds.turnstile = "";
-          this.persist(account, ctx);
-        }
+        ctx?.clearSecrets();
       }
-      if (account.status) this.completePeriod(account, confirmedAt);
-      if (confirmedAt) this.confirmCheckin(account, confirmedAt, rewardText);
-      account.lastRun = { at, result, message: message || RESULT_TEXT[result], rewardText, source };
-      const sourceText = source === "schedule" ? "定时" : source === "batch" ? "批量" : "手动";
-      this.store.record(account, "checkin", result === "success" || result === "already",
-        `${sourceText}：${message || RESULT_TEXT[result]}`);
-      await this.store.save();
-      return account;
     });
+  }
+
+  async confirmStatus(account, ctx, adapter) {
+    try {
+      return await this.readStatus(account, ctx, adapter);
+    } catch (error) {
+      if (error.code === "STORE_WRITE_FAILED") throw error;
+      return null;
+    }
   }
 
   /** Force a fresh login (optionally completing a pending 2FA with a one-time code). */
@@ -394,27 +428,27 @@ export class Engine {
       const account = this.require(accountId);
       const ctx = this.context(account);
       ctx.creds.turnstile = turnstile;
-      ctx.rememberSecrets?.(turnstile, code);
+      ctx.rememberSecrets(turnstile, String(code).trim());
       const adapter = this.adapter(ctx.site);
       try {
         if (code || adapter.canLogin(ctx)) {
           await adapter.login(ctx, { code: String(code).trim() });
+          await ctx.checkpoint();
         } else {
           await this.ensure(ctx, adapter, { force: true });
         }
         await this.readStatus(account, ctx, adapter).catch((error) => {
-          if (error.kind === "attention" || error.kind === "auth") throw error;
+          if (error.code === "STORE_WRITE_FAILED" || error.kind === "attention" || error.kind === "auth") throw error;
         });
         this.clearAttention(account);
       } catch (error) {
+        ctx.safeError(error);
         this.setAttention(account, error, ctx);
-        if (!ctx.notes.length) this.store.record(account, "login", false, ctx.safeMessage(error.message));
+        if (!ctx.notes.length) this.store.record(account, "login", false, error.message);
         throw error;
       } finally {
-        ctx.creds.turnstile = "";
-        this.persist(account, ctx);
         if (account.status) this.completePeriod(account);
-        await this.store.save();
+        await this.finish(account, ctx);
       }
       return account;
     });
@@ -426,19 +460,18 @@ export class Engine {
       const account = this.require(accountId);
       const ctx = this.context(account);
       ctx.creds.turnstile = turnstile;
-      ctx.rememberSecrets?.(turnstile);
+      ctx.rememberSecrets(turnstile);
       const adapter = this.adapter(ctx.site);
       try {
         await this.ensure(ctx, adapter, { force: true });
         this.clearAttention(account);
       } catch (error) {
+        ctx.safeError(error);
         this.setAttention(account, error, ctx);
-        if (!ctx.notes.length) this.store.record(account, "refresh", false, ctx.safeMessage(error.message));
+        if (!ctx.notes.length) this.store.record(account, "refresh", false, error.message);
         throw error;
       } finally {
-        ctx.creds.turnstile = "";
-        this.persist(account, ctx);
-        await this.store.save();
+        await this.finish(account, ctx);
       }
       return account;
     });
@@ -449,38 +482,36 @@ export class Engine {
     return this.exclusive(accountId, () => this.verifyUnlocked(accountId, options));
   }
 
-  /** The save route already owns exclusive(accountId); do not acquire it twice. */
+  /** Caller already owns this account's exclusive lock (e.g. an atomic edit). */
   async verifyUnlocked(accountId, { turnstile = "", code = "" } = {}) {
     const account = this.require(accountId);
     let ctx = null;
     try {
       ctx = this.context(account);
       ctx.creds.turnstile = turnstile;
-      ctx.rememberSecrets?.(turnstile, code);
+      ctx.rememberSecrets(turnstile, code);
       const adapter = this.adapter(ctx.site);
+      if (!ctx.hasPending() && adapter.canLogin(ctx) && !adapter.hasSession(ctx)) {
+        await adapter.login(ctx, { code: String(code).trim() });
+        await ctx.checkpoint();
+      }
       await this.authed(ctx, adapter, () => adapter.identify(ctx), { code });
       await this.readStatus(account, ctx, adapter).catch((error) => {
-        if (error.kind === "auth" || error.kind === "attention") throw error;
+        if (error.code === "STORE_WRITE_FAILED" || error.kind === "auth" || error.kind === "attention") throw error;
         account.status = null;
       });
       this.clearAttention(account);
       const who = ctx.session.email || ctx.session.username || (ctx.session.userId ? `ID ${ctx.session.userId}` : "");
-      return { ok: true, message: who ? `验证通过：${who}` : "验证通过" };
+      return { ok: true, message: ctx.safeMessage(who ? `验证通过：${who}` : "验证通过") };
     } catch (error) {
+      ctx?.safeError(error);
       this.setAttention(account, error, ctx);
-      const message = ctx?.safeMessage ? ctx.safeMessage(error.message) : error.message;
-      this.store.record(account, "login", false, message);
-      return {
-        ok: false, message, needCode: Boolean(account.needCode),
-        needTurnstile: Boolean(error.needTurnstile), turnstileKind: account.turnstileKind || null,
-      };
+      this.store.record(account, "login", false, error.message);
+      return { ok: false, message: error.message, needCode: Boolean(account.needCode),
+        needTurnstile: Boolean(account.needTurnstile), turnstileKind: account.turnstileKind || null };
     } finally {
-      if (ctx) {
-        ctx.creds.turnstile = "";
-        this.persist(account, ctx);
-      }
       if (account.status) this.completePeriod(account);
-      await this.store.save();
+      await this.finish(account, ctx);
     }
   }
 
@@ -527,11 +558,9 @@ export class Engine {
         this.batch.results.push({
           accountId: account.id,
           siteId: account.siteId,
-          label: account.label || account.identity?.email || account.identity?.username
-            || account.username || `ID ${account.userId || account.id}`,
+          label: account.label || account.identity?.email || account.identity?.username || account.username || `ID ${account.userId || account.id}`,
           siteName: site?.name || "",
           gateway: site?.gateway || "",
-          // Live status, so a result list rendered later still names the account.
           currentLabel: account.label || "",
           result: updated?.lastRun?.result || "failed",
           message: updated?.lastRun?.message || "签到失败",
@@ -554,6 +583,7 @@ export class Engine {
 
   /** Public view: never includes secrets. */
   view(account) {
+    this.store.scrub?.(account);
     const site = this.store.site(account.siteId);
     const has = {
       password: this.store.hasSecret(account, "password"),
@@ -589,6 +619,7 @@ export class Engine {
       session: {
         state,
         expiresAt,
+        issuedAt: account.session?.issuedAt || null,
         autoRenew,
         lastRefreshAt: account.session?.lastRefreshAt || null,
         lastLoginAt: account.session?.lastLoginAt || null,
@@ -600,7 +631,7 @@ export class Engine {
       statusAt: account.statusAt || null,
       lastRun: account.lastRun || null,
       attention: account.attention || null,
-      needCode: Boolean(account.needCode) && this.pending.has(account.id),
+      needCode: Boolean(account.needCode) && Boolean(this.livePending(account.id)),
       needTurnstile: Boolean(account.needTurnstile),
       turnstileKind: account.needTurnstile ? (account.turnstileKind || null) : null,
       busy: this.isBusy(account.id),
@@ -610,17 +641,10 @@ export class Engine {
     };
   }
 
-  /** Confirmed check-ins inside the 30-day window the drawer draws. */
   recentCheckins(account) {
     const timezone = this.store.settings.timezone;
     const since = Date.now() - CHECKIN_WINDOW_DAYS * 86400000;
-    return (account.checkins || [])
-      .filter((entry) => entry && entry.ok !== false && Date.parse(entry.at) >= since)
-      .map((entry) => ({
-        at: entry.at,
-        day: dayKey(Date.parse(entry.at), timezone),
-        periodKey: entry.periodKey || "",
-        rewardText: entry.rewardText || null,
-      }));
+    return (account.checkins || []).filter((entry) => entry && entry.ok !== false && Date.parse(entry.at) >= since)
+      .map((entry) => ({ at: entry.at, day: dayKey(Date.parse(entry.at), timezone), periodKey: entry.periodKey || "", rewardText: entry.rewardText || null }));
   }
 }
