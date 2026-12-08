@@ -88,7 +88,7 @@ async function sendTest(channel) {
   finally { sending[channel] = false; }
 }
 
-const placeholder = (channel, field) => cleared[channel][field.key] ? "保存后移除" : settings.value.channels[channel][field.has] ? "已保存，留空则保持不变" : "";
+const placeholder = (channel, field) => cleared[channel][field.key] ? "保存后移除" : field.has && settings.value.channels[channel][field.has] ? "已保存，留空则保持不变" : "";
 defineExpose({ save });
 </script>
 

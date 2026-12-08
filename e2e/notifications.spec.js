@@ -67,6 +67,7 @@ test("通知设置显示测试失败且支持 Telegram 和 Bark 折叠表单", a
   await expect(telegram.getByLabel("Chat ID", { exact: true })).toBeVisible();
   const bark = await expand(dialog, "Bark");
   await expect(bark.getByLabel("Bark 服务器地址", { exact: true })).toBeVisible();
+  await expect(bark.getByLabel("Bark 服务器地址", { exact: true })).not.toHaveAttribute("placeholder", "已保存，留空则保持不变");
   await expect(bark.getByLabel("Device Key", { exact: true })).toHaveAttribute("type", "password");
 });
 

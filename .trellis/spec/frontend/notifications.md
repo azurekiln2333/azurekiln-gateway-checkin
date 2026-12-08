@@ -12,7 +12,7 @@
 
 ## 3. Contracts
 
-- Server response contains only presence flags for secret fields. Never assign a server secret/ciphertext to an input or global state.
+- Server response contains only presence flags for secret fields. Never assign a server secret/ciphertext to an input or global state. Only fields declaring a `has` presence flag may show the saved-secret placeholder; Bark's public server URL is not a secret field.
 - Child owns draft URL/header/token/chat/device inputs; blank preserves stored data. Clear draft fields after successful save and on component destruction. Removal sends `null` only after the explicit per-field remove choice.
 - Read configuration on open. Capture the timezone at dialog open as the user's dirty baseline. Unchanged notification data does not cause a PUT during timezone-only saves. Send a timezone PUT only when the user selected a value different from that baseline **and** it still differs from the latest global state; background polling must not let a stale untouched selection overwrite another client's newer timezone. Notification-only saves must not PUT an unchanged timezone: that endpoint reschedules every account and clears pending retries. A failed initial read must not send defaults or delete existing channels; show a retry action.
 - Successful save uses the original timezone/schedule message only when a timezone PUT actually occurred; notification-only and already-aligned selections use `设置已保存`.
