@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newapi } from "../server/gateways/newapi.js";
+import { sub2api } from "../server/gateways/sub2api.js";
 import { CookieJar } from "../server/http.js";
 import { totp } from "../server/totp.js";
 
@@ -66,16 +67,11 @@ for (const family of ["flow", "legacy"]) {
           return json(404, { success: false });
         },
       };
-      // The consumer, not the adapter, clears pending only after authentication succeeds.
-      const authenticate = async (code) => {
-        const result = await newapi.login(ctx, { code });
-        ctx.clearPending();
-        return result;
-      };
-      await assert.rejects(() => authenticate(source === "explicit code" ? CODE : ""), (error) => {
+      await assert.rejects(() => newapi.login(ctx, { code: source === "explicit code" ? CODE : "" }), (error) => {
         assert.equal(error.kind, "attention");
         assert.equal(error.needTurnstile, true);
         assert.equal(error.turnstileKind, "login");
+        assert.equal(Boolean(error.needCode), source === "explicit code", "manual codes must be re-entered alongside B; stored TOTP can be recomputed");
         return true;
       });
       const retained = pending;
@@ -87,8 +83,16 @@ for (const family of ["flow", "legacy"]) {
       assert.equal(clears, 0, "a rejected factor must not clear pending");
       assert.equal(ctx.creds.turnstile, "");
       assert.equal(ctx.session.cookies.get("pending"), "synthetic-factor-cookie");
+      assert.equal(Object.hasOwn(retained, "code"), false, "never retain a one-time code across requests");
       ctx.creds.turnstile = B;
-      await authenticate(source === "explicit code" ? CODE : totp(SEED));
+      if (source === "explicit code") {
+        const beforeMissingCode = calls.length;
+        await assert.rejects(() => newapi.login(ctx), (error) => error.kind === "attention" && error.needCode === true);
+        assert.equal(calls.length, beforeMissingCode, "missing manual code must not restart password login or spend B");
+        assert.equal(ctx.creds.turnstile, B);
+        assert.equal(pending, retained);
+      }
+      await newapi.login(ctx, { code: source === "explicit code" ? CODE : "" });
       assert.equal(logins, 1, "B must resume the factor rather than spend another password login");
       assert.equal(factors, 2, "the first rejected factor and the successful B factor are distinct requests");
       const posts = calls.filter((call) => call.body !== null);
@@ -99,8 +103,44 @@ for (const family of ["flow", "legacy"]) {
       assert.equal(saved.length, 1);
       assert.equal(ctx.session.cookies.get("session"), "synthetic-authenticated-cookie");
       assert.equal(ctx.creds.turnstile, "");
-      assert.equal(pending, null, "successful consumer clears pending");
+      assert.equal(pending, null, "successful adapter authentication clears pending");
       assert.equal(clears, 1);
     });
   }
+}
+
+for (const source of ["explicit code", "saved TOTP"]) {
+  test(`Sub2API pending ${source} preserves a rejected challenge and clears only after success`, async () => {
+    const challenge = { token: "synthetic-sub2-pending", expiresAt: Date.now() + 5 * 60000 };
+    let pending = challenge;
+    let clears = 0;
+    let attempts = 0;
+    const ctx = {
+      site: { baseUrl: "https://continuation.example.test", info: {} },
+      creds: { username: "synthetic@example.test", password: "synthetic-password", totp: source === "saved TOTP" ? SEED : "" },
+      session: { accessToken: "", refreshToken: "", cookies: new CookieJar() },
+      timeoutMs: 5000, note() {}, setPending() {},
+      takePending() { return pending; },
+      clearPending() { clears += 1; pending = null; },
+      fetch: async (input, init) => {
+        const url = new URL(input);
+        assert.equal(url.pathname, "/api/v1/auth/login/2fa", "pending must never restart password login");
+        const body = JSON.parse(init.body);
+        assert.equal(body.temp_token, challenge.token);
+        assert.equal(source === "explicit code" ? body.totp_code === CODE
+          : [-30000, 0, 30000].some((offset) => body.totp_code === totp(SEED, Date.now() + offset)), true);
+        attempts += 1;
+        if (attempts === 1) return json(400, { code: 400, message: "Synthetic invalid code" });
+        return json(200, { code: 0, data: { access_token: "synthetic-sub2-access", expires_in: 3600 } });
+      },
+    };
+    const options = { code: source === "explicit code" ? CODE : "" };
+    await assert.rejects(() => sub2api.login(ctx, options), (error) => error.kind === "attention");
+    assert.equal(pending, challenge);
+    assert.equal(clears, 0);
+    await sub2api.login(ctx, options);
+    assert.equal(attempts, 2);
+    assert.equal(pending, null);
+    assert.equal(clears, 1);
+  });
 }
