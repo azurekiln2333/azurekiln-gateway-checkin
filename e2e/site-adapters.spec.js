@@ -1,5 +1,5 @@
 import { test, expect, control, mockState } from "./fixtures.js";
-import { addAccount, addSite } from "./helpers.js";
+import { addAccount, addSite, closeAccountDialog } from "./helpers.js";
 import { PASSWORD, TOTP_SECRET, UPSTREAMS } from "./test-data.js";
 
 /** The site nav item that owns `name`, whether or not it is the active one. */
@@ -41,6 +41,8 @@ test("New API 站点显示并可保存「登录即签到」开关", async ({ pag
   await dialog.getByLabel("显示名称").fill("登录即签到站点");
   await dialog.getByRole("button", { name: "添加站点", exact: true }).click();
   await expect(dialog).toBeHidden();
+  // Creating a site opens the account dialog; close it before touching the site nav.
+  await closeAccountDialog(page);
 
   await openSiteEditor(page, "登录即签到站点");
   const edit = page.getByRole("dialog", { name: "编辑站点", exact: true });
