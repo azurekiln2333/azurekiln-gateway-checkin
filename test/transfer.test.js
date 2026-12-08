@@ -232,8 +232,10 @@ test("export uses the upstream account id so its own output re-imports", async (
     assert.equal(second.data.accounts.find((item) => item.provider === "newapi").id, accounts[1].id);
     const roundTrip = await importFile(http, second.data, "replace");
     assert.equal(roundTrip.status, 200, JSON.stringify(roundTrip.data));
-    assert.equal(roundTrip.data.added, 0);
-    assert.equal(roundTrip.data.updated, 1);
+    assert.equal(roundTrip.data.added, 0, "both records already exist");
+    assert.equal(roundTrip.data.updated, 2);
+    const after = (await http.call("GET", "/api/state")).data.accounts;
+    assert.equal(after.length, 2, "a round-trip never duplicates accounts");
   } finally {
     await http.close();
   }
