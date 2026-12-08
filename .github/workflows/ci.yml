@@ -32,7 +32,7 @@ jobs:
           test -n "${GITHUB_SHA:-}"
 
   verify:
-    name: Verify on ${{ matrix.os }}
+    name: Test and build on ${{ matrix.os }}
     needs: cloud-guard
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -45,50 +45,109 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with:
-          python-version: '3.12'
-      - name: Set up Node for frontend checks
+      - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24'
-      - name: Test backend
-        run: python -B -m unittest discover -s tests -v
-      - name: Check frontend syntax
-        run: node --check public/app.js
-      - name: Test frontend
-        run: node --test tests/test_frontend.cjs
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Check server syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          for source in server/*.js server/gateways/*.js; do
+            node --check "$source"
+          done
+      - name: Test
+        run: npm test
+      - name: Build front end
+        run: npm run build
+      - name: Smoke-test the built server
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DATA_DIR="$RUNNER_TEMP/gateway-data" PORT=8799
+          node server/index.js > "$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:$PORT/api/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:$PORT/api/health"
+          curl -fsS "http://127.0.0.1:$PORT/" | grep -q '<div id="app">'
+          curl -fsS "http://127.0.0.1:$PORT/api/state" | grep -q '"authRequired":false'
+          kill "$pid"
+          cat "$RUNNER_TEMP/server.log"
 
-  package:
-    name: Package verified source
+  docker:
+    name: Build and smoke-test container image
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Archive application source and provenance
+      - name: Build image
+        run: docker build --pull -t gateway-checkin:ci .
+      - name: Run container and probe it
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/gateway-package"
-          git archive --format=zip --output="$RUNNER_TEMP/gateway-package/gateway-checkin-source.zip" HEAD server.py start.cmd public README.md docs
-          printf 'revision=%s\nrun_id=%s\nsigning=source-only; no native certificate\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$RUNNER_TEMP/gateway-package/BUILD_INFO.txt"
-          cd "$RUNNER_TEMP/gateway-package"
-          sha256sum gateway-checkin-source.zip BUILD_INFO.txt > SHA256SUMS.txt
-      - name: Upload verified source package
+          docker run -d --name gateway-ci -p 127.0.0.1:8765:8765 gateway-checkin:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8765/api/health > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8765/api/health
+          curl -fsS http://127.0.0.1:8765/ | grep -q '<div id="app">'
+          docker exec gateway-ci sh -c 'test "$(id -u)" != 0 && test -w /data && ls -la /data'
+          docker logs gateway-ci
+          docker rm -f gateway-ci
+
+  package:
+    name: Package runnable release
+    needs: [verify, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Build and archive server, built UI and Docker files
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          stage="$RUNNER_TEMP/gateway-checkin"
+          out="$RUNNER_TEMP/gateway-package"
+          mkdir -p "$stage" "$out"
+          git archive --format=tar HEAD server package.json package-lock.json vite.config.js web Dockerfile docker-compose.yml .dockerignore start.cmd README.md docs | tar -x -C "$stage"
+          cp -r web/dist "$stage/web/dist"
+          (cd "$RUNNER_TEMP" && zip -qr "$out/gateway-checkin.zip" gateway-checkin)
+          printf 'revision=%s\nrun_id=%s\nruntime=node>=22.12, no npm runtime dependencies\nsigning=source-only; no native certificate\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$out/BUILD_INFO.txt"
+          cd "$out"
+          sha256sum gateway-checkin.zip BUILD_INFO.txt > SHA256SUMS.txt
+      - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: gateway-checkin-source-${{ github.sha }}
+          name: gateway-checkin-${{ github.sha }}
           path: ${{ runner.temp }}/gateway-package/*
           if-no-files-found: error
           retention-days: 14
 
   release:
-    name: Publish tagged source release
+    name: Publish tagged release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: package
     permissions:
@@ -105,5 +164,5 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh run download "$GITHUB_RUN_ID" --name "gateway-checkin-source-$GITHUB_SHA" --dir "$RUNNER_TEMP/release"
+          gh run download "$GITHUB_RUN_ID" --name "gateway-checkin-$GITHUB_SHA" --dir "$RUNNER_TEMP/release"
           gh release create "$RELEASE_TAG" "$RUNNER_TEMP/release/"* --verify-tag --generate-notes --title "Gateway Check-in $RELEASE_TAG"

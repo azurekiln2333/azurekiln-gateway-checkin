@@ -1,0 +1,73 @@
+<script setup>
+import { computed } from "vue";
+import Icon from "./Icon.vue";
+import { state, freshStatus } from "../state.js";
+import { GATEWAY_LABEL } from "../format.js";
+
+const props = defineProps({ selected: { type: String, default: "all" } });
+const emit = defineEmits(["select", "add-site", "edit-site"]);
+
+const groups = computed(() => ["sub2api", "newapi"].map((gateway) => ({
+  gateway,
+  label: GATEWAY_LABEL[gateway],
+  sites: state.sites.filter((site) => site.gateway === gateway),
+})));
+
+function accountsOf(siteId) {
+  return state.accounts.filter((account) => account.siteId === siteId);
+}
+
+function health(siteId) {
+  const accounts = accountsOf(siteId).filter((account) => account.enabled);
+  if (!accounts.length) return "";
+  if (accounts.some((account) => account.attention)) return "warn";
+  if (accounts.every((account) => freshStatus(account)?.checkedIn)) return "ok";
+  return "accent";
+}
+</script>
+
+<template>
+  <nav class="panel nav" aria-label="站点">
+    <button class="nav-item" :class="{ active: props.selected === 'all' }" type="button" @click="emit('select', 'all')">
+      <Icon name="users" />
+      <span class="name">全部账号</span>
+      <span class="count">{{ state.accounts.length }}</span>
+    </button>
+    <button
+      class="nav-item"
+      :class="{ active: props.selected === 'attention' }"
+      type="button"
+      @click="emit('select', 'attention')"
+    >
+      <Icon name="alert" />
+      <span class="name">需要处理</span>
+      <span class="count">{{ state.accounts.filter((a) => a.attention).length }}</span>
+    </button>
+
+    <div v-for="group in groups" :key="group.gateway" class="nav-group">
+      <div class="nav-group-head">
+        <span>{{ group.label }}</span>
+        <button class="icon-btn" type="button" :aria-label="`添加 ${group.label} 站点`" :title="`添加 ${group.label} 站点`" @click="emit('add-site', group.gateway)">
+          <Icon name="plus" />
+        </button>
+      </div>
+      <button
+        v-for="site in group.sites"
+        :key="site.id"
+        class="nav-item"
+        :class="{ active: props.selected === site.id }"
+        type="button"
+        @click="emit('select', site.id)"
+      >
+        <span class="gw-badge" :class="site.gateway">{{ site.gateway === "sub2api" ? "S" : "N" }}</span>
+        <span class="name" :title="site.baseUrl">{{ site.name }}</span>
+        <span v-if="health(site.id)" class="dot" :class="health(site.id)"></span>
+        <span class="count">{{ accountsOf(site.id).length }}</span>
+        <span class="icon-btn edit" role="button" tabindex="0" title="编辑站点" @click.stop="emit('edit-site', site)" @keydown.enter.stop="emit('edit-site', site)">
+          <Icon name="edit" />
+        </span>
+      </button>
+      <p v-if="!group.sites.length" class="nav-empty">还没有 {{ group.label }} 站点</p>
+    </div>
+  </nav>
+</template>
