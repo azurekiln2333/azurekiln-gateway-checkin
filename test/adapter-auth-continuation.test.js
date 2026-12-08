@@ -217,3 +217,69 @@ for (const source of ["explicit code", "saved TOTP"]) {
     assert.equal(calls[2].pending, retained);
   });
 }
+
+for (const adapterCase of [
+  { label: "New API legacy", adapter: newapi, family: "newapi-legacy" },
+  { label: "New API flow", adapter: newapi, family: "newapi-flow" },
+  { label: "Sub2API", adapter: sub2api, family: "sub2api" },
+]) {
+  test(`${adapterCase.label} clears a successfully completed challenge for legacy destructive takePending contexts`, async () => {
+    let pending = null;
+    let passwordLogins = 0;
+    let factorPosts = 0;
+    const validCode = (value) => [-30000, 0, 30000].some((offset) => value === totp(SEED, Date.now() + offset));
+    const calls = [];
+    const ctx = {
+      site: { baseUrl: "https://legacy-context.example.test", info: {} },
+      creds: {
+        username: adapterCase.family === "sub2api" ? "synthetic@example.test" : "synthetic-user",
+        password: "synthetic-password", totp: SEED, turnstile: "",
+      },
+      session: { accessToken: "", refreshToken: "", cookies: new CookieJar(), sessionId: "", userId: "" },
+      timeoutMs: 5000, note() {}, setPending(value) { pending = value; },
+      // Pre-parity context behavior: takePending deletes the stored challenge.
+      takePending() { const value = pending; pending = null; return value; },
+      fetch: async (input, init) => {
+        const url = new URL(input);
+        const body = init.body ? JSON.parse(init.body) : null;
+        calls.push({ path: url.pathname, body });
+        if (url.pathname === "/api/user/login/encryption-key") return json(404, null);
+        if (url.pathname === "/api/user/login" || url.pathname === "/api/v1/auth/login") {
+          passwordLogins += 1;
+          const data = adapterCase.family === "newapi-flow"
+            ? { require_verification: true, flow_token: FLOW, methods: [{ method: "2fa", available: true }] }
+            : adapterCase.family === "newapi-legacy"
+              ? { require_2fa: true }
+              : { requires_2fa: true, temp_token: "synthetic-legacy-temp" };
+          return adapterCase.family === "sub2api"
+            ? json(200, { code: 0, data })
+            : json(200, { success: true, data }, "pending=synthetic-cookie-challenge; Path=/; HttpOnly");
+        }
+        if (["/api/user/login/verify", "/api/user/login/2fa", "/api/v1/auth/login/2fa"].includes(url.pathname)) {
+          factorPosts += 1;
+          const valid = adapterCase.family === "newapi-flow"
+            ? body.flow_token === FLOW && body.method === "2fa" && validCode(body.code)
+            : adapterCase.family === "newapi-legacy"
+              ? validCode(body.code)
+              : body.temp_token === "synthetic-legacy-temp" && validCode(body.totp_code);
+          if (!valid) return adapterCase.family === "sub2api"
+            ? json(400, { code: 400, message: "synthetic factor invalid" })
+            : json(400, { success: false, message: "synthetic factor invalid" });
+          return adapterCase.family === "sub2api"
+            ? json(200, { code: 0, data: { access_token: `synthetic-access-${passwordLogins}`, expires_in: 3600 } })
+            : json(200, { success: true, data: { id: 17, username: "synthetic-user" } }, "session=synthetic-authenticated; Path=/; HttpOnly");
+        }
+        return json(404, null);
+      },
+    };
+
+    // Successful inline OTP adoption must not leave a spent challenge behind for
+    // the old context shape, which has no explicit clearPending hook.
+    await adapterCase.adapter.login(ctx);
+    assert.equal(pending, null);
+    await adapterCase.adapter.login(ctx);
+    assert.equal(passwordLogins, 2, "the second intentional login starts a fresh password flow");
+    assert.equal(factorPosts, 2);
+    assert.equal(calls.filter(({ path }) => path === (adapterCase.family === "sub2api" ? "/api/v1/auth/login" : "/api/user/login")).length, 2);
+  });
+}
