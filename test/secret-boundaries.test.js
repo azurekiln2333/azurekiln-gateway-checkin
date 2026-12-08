@@ -81,6 +81,7 @@ test("requestJson redacts bare response authorization tokens while retaining dia
 });
 
 
+test("session identifiers are sealed and legacy plaintext layout is migrated on persist", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-secret-boundary-"));
   const box = SecretBox.load(root);
   const store = new Store(root, box, { timezone: "UTC" });

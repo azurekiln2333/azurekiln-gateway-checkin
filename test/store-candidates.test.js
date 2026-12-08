@@ -37,7 +37,9 @@ test("commitAccounts publishes only after atomic write and preserves live refere
   const blocked = `${store.file}.${process.pid}.tmp`;
   fs.mkdirSync(blocked);
   await assert.rejects(store.commitAccounts({ sites: [site], accounts: [candidate] }), { code: "STORE_WRITE_FAILED" });
-  const live = store.account(first.id);
+  assert.equal(store.account(first.id), live);
+  assert.equal(live.label, "first");
+  assert.deepEqual(live.mark, { day: "2026-12-08" });
   assert.equal(store.state.notifications, notifications);
   assert.equal(store.state.notifications.latest, "notification-live");
   assert.deepEqual(store.state.notifications.daily["2026-12-08"][first.id], { result: "success" });
