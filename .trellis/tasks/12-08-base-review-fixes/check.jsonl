@@ -1,0 +1,4 @@
+{"file":".trellis/spec/guides/cloud-delivery.md","reason":"Hosted-only validation, source protection and integration policy"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Account data, API, worker and persistence contracts"}
+{"file":".trellis/tasks/12-08-base-review-fixes/research/pr3-review.md","reason":"Concrete review findings and original evidence"}
+{"file": ".trellis/tasks/12-08-base-review-fixes/research/context-contract.md", "reason": "Verify shared persistence and confidentiality contracts after integration"}

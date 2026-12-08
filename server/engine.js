@@ -1,9 +1,10 @@
-import { CookieJar } from "./http.js";
+import { CookieJar, protectFetch, SecretScope } from "./http.js";
 import { GatewayError } from "./gateways/common.js";
 import { sub2api } from "./gateways/sub2api.js";
 import { newapi } from "./gateways/newapi.js";
 
 export const GATEWAYS = { sub2api, newapi };
+export const hasGateway = (id) => typeof id === "string" && Object.hasOwn(GATEWAYS, id);
 
 const RESULT_TEXT = {
   success: "签到成功",
@@ -32,9 +33,8 @@ export class Engine {
   }
 
   adapter(site) {
-    const adapter = GATEWAYS[site?.gateway];
-    if (!adapter) throw new GatewayError("attention", "站点网关类型未知");
-    return adapter;
+    if (!hasGateway(site?.gateway)) throw new GatewayError("attention", "站点网关类型未知");
+    return GATEWAYS[site.gateway];
   }
 
   aheadMs() {
@@ -71,16 +71,24 @@ export class Engine {
     return this.locks.has(accountId);
   }
 
-  context(account) {
+  livePending(accountId) {
+    const pending = this.pending.get(accountId);
+    if (pending && pending.expiresAt > Date.now()) return pending;
+    this.pending.delete(accountId);
+    return null;
+  }
+
+  context(account, { ephemeral = false } = {}) {
     const site = this.store.site(account.siteId);
     if (!site) throw new GatewayError("attention", "账号所属站点已被删除");
     const secrets = this.store.secrets(account);
     const notes = [];
-    return {
+    const scope = new SecretScope();
+    const ctx = {
+      ephemeral,
       site,
       timezone: this.store.settings.timezone,
       timeoutMs: this.config.requestTimeoutMs,
-      fetch: this.fetchImpl,
       creds: {
         authMode: account.authMode,
         username: account.username || "",
@@ -94,20 +102,51 @@ export class Engine {
         cookies: new CookieJar(secrets.cookies),
         expiresAt: account.session?.expiresAt ? Date.parse(account.session.expiresAt) : 0,
         issuedAt: account.session?.issuedAt ? Date.parse(account.session.issuedAt) : 0,
-        sessionId: account.session?.sessionId || "",
+        sessionId: secrets.sessionId || account.session?.sessionId || "",
         userId: account.identity?.userId || account.userId || "",
         email: account.identity?.email || "",
         username: account.identity?.username || "",
       },
       notes,
       note: (kind, ok, message) => notes.push({ kind, ok, message }),
-      setPending: (value) => this.pending.set(account.id, value),
+      setPending: (value) => {
+        scope.remember(value?.type === "legacy" ? "" : value?.token);
+        return this.pending.set(account.id, value);
+      },
       takePending: () => {
-        const value = this.pending.get(account.id);
+        const value = this.livePending(account.id);
+        scope.remember(value?.type === "legacy" ? "" : value?.token);
         this.pending.delete(account.id);
-        return value && value.expiresAt > Date.now() ? value : null;
+        return value;
       },
     };
+    const collect = () => {
+      scope.remember(secrets, ctx.creds.password, ctx.creds.totp, ctx.creds.turnstile,
+        ctx.session.accessToken, ctx.session.refreshToken, ctx.session.sessionId, ctx.session.cookies.toJSON());
+      const pending = this.pending.get(account.id);
+      if (pending?.type !== "legacy") scope.remember(pending?.token);
+      return scope;
+    };
+    ctx.fetch = protectFetch(this.fetchImpl, collect);
+    ctx.rememberSecrets = (...values) => scope.remember(...values);
+    ctx.safeMessage = (message) => collect().safeMessage(message);
+    ctx.safeValue = (value) => collect().safeValue(value);
+    ctx.safeError = (error) => collect().safeError(error);
+    let unprotect = this.store.protect?.(account, collect());
+    ctx.clearSecrets = () => {
+      ctx.scrub?.();
+      unprotect?.();
+      unprotect = null;
+      scope.clear();
+    };
+    ctx.scrub = () => this.store.scrub?.(account, collect());
+    ctx.checkpoint = async () => {
+      // Preview/one-shot contexts must never write durable state or activity.
+      if (ephemeral || this.store.account(account.id) !== account) return;
+      this.persist(account, ctx);
+      await this.store.save();
+    };
+    return ctx;
   }
 
   persist(account, ctx) {
@@ -116,22 +155,33 @@ export class Engine {
       accessToken: s.accessToken || null,
       refreshToken: s.refreshToken || null,
       cookies: s.cookies.size ? s.cookies.toJSON() : null,
+      sessionId: s.sessionId || null,
     });
     const now = new Date().toISOString();
     account.session = {
       ...(account.session || {}),
       expiresAt: s.expiresAt ? new Date(s.expiresAt).toISOString() : null,
       issuedAt: s.issuedAt ? new Date(s.issuedAt).toISOString() : null,
-      sessionId: s.sessionId || "",
     };
+    delete account.session.sessionId;
     for (const note of ctx.notes) {
       if (note.ok && note.kind === "refresh") account.session.lastRefreshAt = now;
       if (note.ok && note.kind === "login") account.session.lastLoginAt = now;
-      this.store.record(account, note.kind, note.ok, note.message);
+      this.store.record(account, note.kind, note.ok, ctx.safeMessage(note.message));
     }
     ctx.notes.length = 0;
     if (s.userId || s.email || s.username) {
-      account.identity = { userId: s.userId || "", email: s.email || "", username: s.username || "" };
+      account.identity = ctx.safeValue({ userId: s.userId || "", email: s.email || "", username: s.username || "" });
+    }
+    ctx.scrub();
+  }
+
+  async finish(account, ctx) {
+    try {
+      if (ctx) this.persist(account, ctx);
+      await this.store.save();
+    } finally {
+      ctx?.clearSecrets();
     }
   }
 
@@ -151,8 +201,10 @@ export class Engine {
     if (adapter.canRefresh(ctx)) {
       try {
         await adapter.refresh(ctx);
+        await ctx.checkpoint();
         return;
       } catch (error) {
+        if (error.code === "STORE_WRITE_FAILED") throw error;
         lastError = error;
         if (error.kind !== "auth") {
           if (has && !expired && !force) return;
@@ -162,6 +214,7 @@ export class Engine {
     }
     if (adapter.canLogin(ctx)) {
       await adapter.login(ctx);
+      await ctx.checkpoint();
       return;
     }
     if (has && !expired && !force) return;
@@ -196,13 +249,11 @@ export class Engine {
     }
   }
 
-  /** Notifications observe safe outcomes and cannot change operation results. */
-  notifyResult(account, result, source, ctx, message, outcome) {
+  /** Only detached outcomes cross the operation's secret-scope lifetime. */
+  notifyResult(account, result, source, outcome) {
+    if (!outcome) return;
     try {
-      this.notifications?.enqueueResult(account, result, source, {
-        message, outcome,
-        safeMessage: ctx?.safeMessage ? (value) => ctx.safeMessage(value) : undefined,
-      });
+      this.notifications?.enqueueResult(account, result, source, { outcome });
     } catch {
       this.log.warn?.("[notifications] 通知处理失败");
     }
@@ -223,9 +274,9 @@ export class Engine {
 
   async readStatus(account, ctx, adapter) {
     const status = await this.authed(ctx, adapter, () => adapter.status(ctx));
-    account.status = status;
+    account.status = ctx.safeValue(status);
     account.statusAt = new Date().toISOString();
-    return status;
+    return account.status;
   }
 
   async status(accountId) {
@@ -237,13 +288,14 @@ export class Engine {
         await this.readStatus(account, ctx, adapter);
         this.clearAttention(account);
       } catch (error) {
+        ctx.safeError(error);
         this.setAttention(account, error);
         this.store.record(account, "status", false, error.message);
         throw error;
       } finally {
-        this.persist(account, ctx);
-        await this.store.save();
-        if (account.attention) this.notifyResult(account, "attention", "status", ctx, account.attention);
+        const outcome = account.attention ? this.captureNotification(account, "attention", "status", ctx, account.attention) : null;
+        await this.finish(account, ctx);
+        this.notifyResult(account, "attention", "status", outcome);
       }
       return account;
     });
@@ -251,7 +303,7 @@ export class Engine {
 
   /** Query, check in only when eligible, then confirm. Never repeats an uncertain POST. */
   async checkin(accountId, source = "manual") {
-    // Snapshot before even waiting on the account lock: a reschedule may follow.
+    // A reschedule while waiting on the lock must not relabel this occurrence.
     const scheduleRunDate = source === "schedule" ? this.store.account(accountId)?.scheduleRunDate ?? null : null;
     return this.exclusive(accountId, async () => {
       const account = this.require(accountId);
@@ -261,62 +313,77 @@ export class Engine {
       let rewardText = null;
       let ctx = null;
       try {
-        ctx = this.context(account);
-        const adapter = this.adapter(ctx.site);
-        const before = await this.readStatus(account, ctx, adapter);
-        if (before.checkedIn) {
-          result = "already";
-          rewardText = before.todayRewardText;
-          message = rewardText ? `今天已签到（${rewardText}）` : "今天已签到";
-        } else if (!before.canCheckin) {
-          result = "unavailable";
-          message = before.message || "当前不可签到";
-        } else {
-          try {
-            const done = await this.authed(ctx, adapter, () => adapter.checkin(ctx));
-            result = "success";
-            rewardText = done.rewardText;
-            message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
-          } catch (error) {
-            if (error.kind === "already") {
-              result = "already";
-              message = "今天已签到";
-            } else if (error.kind === "transient") {
-              // Outcome unknown: confirm by reading status instead of posting again.
-              const after = await this.readStatus(account, ctx, adapter).catch(() => null);
-              if (after?.checkedIn) {
-                result = "success";
-                rewardText = after.todayRewardText;
-                message = "签到请求超时，但状态确认已签到";
+        try {
+          ctx = this.context(account);
+          const adapter = this.adapter(ctx.site);
+          const before = await this.readStatus(account, ctx, adapter);
+          if (before.checkedIn) {
+            result = "already";
+            rewardText = before.todayRewardText;
+            message = rewardText ? `今天已签到（${rewardText}）` : "今天已签到";
+          } else if (!before.canCheckin) {
+            result = "unavailable";
+            message = before.message || "当前不可签到";
+          } else {
+            try {
+              const done = await this.authed(ctx, adapter, () => adapter.checkin(ctx));
+              result = "success";
+              rewardText = ctx.safeMessage(done.rewardText);
+              message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
+            } catch (error) {
+              if (error.kind === "already") {
+                result = "already";
+                message = "今天已签到";
+              } else if (error.kind === "transient") {
+                // Outcome unknown: confirm by reading status instead of posting again.
+                const after = await this.confirmStatus(account, ctx, adapter);
+                if (after?.checkedIn) {
+                  result = "success";
+                  rewardText = after.todayRewardText;
+                  message = "签到请求超时，但状态确认已签到";
+                } else {
+                  throw error;
+                }
               } else {
                 throw error;
               }
-            } else {
-              throw error;
+            }
+            if (result === "success") {
+              const after = await this.confirmStatus(account, ctx, adapter);
+              if (after?.todayRewardText && !rewardText) rewardText = after.todayRewardText;
             }
           }
-          if (result === "success") {
-            const after = await this.readStatus(account, ctx, adapter).catch(() => null);
-            if (after?.todayRewardText && !rewardText) rewardText = after.todayRewardText;
-          }
+          this.clearAttention(account);
+        } catch (error) {
+          ctx?.safeError(error);
+          if (error.code === "STORE_WRITE_FAILED") throw error;
+          result = error.kind === "attention" ? "attention" : error.kind === "disabled" ? "unavailable" : "failed";
+          message = error.message;
+          this.setAttention(account, error);
+        } finally {
+          if (ctx) this.persist(account, ctx);
         }
-        this.clearAttention(account);
-      } catch (error) {
-        result = error.kind === "attention" ? "attention" : error.kind === "disabled" ? "unavailable" : "failed";
-        message = error.message;
-        this.setAttention(account, error);
+        account.lastRun = { at, result, message: ctx?.safeMessage(message || RESULT_TEXT[result]) ?? (message || RESULT_TEXT[result]), rewardText, source };
+        const sourceText = source === "schedule" ? "定时" : source === "batch" ? "批量" : "手动";
+        this.store.record(account, "checkin", result === "success" || result === "already",
+          `${sourceText}：${message || RESULT_TEXT[result]}`);
+        const outcome = this.captureNotification(account, result, source, ctx, account.lastRun.message, scheduleRunDate);
+        await this.store.save({ notificationDaily: outcome?.daily });
+        this.notifyResult(account, result, source, outcome);
+        return account;
       } finally {
-        if (ctx) this.persist(account, ctx);
+        ctx?.clearSecrets();
       }
-      account.lastRun = { at, result, message: message || RESULT_TEXT[result], rewardText, source };
-      const sourceText = source === "schedule" ? "定时" : source === "batch" ? "批量" : "手动";
-      this.store.record(account, "checkin", result === "success" || result === "already",
-        `${sourceText}：${message || RESULT_TEXT[result]}`);
-      const outcome = this.captureNotification(account, result, source, ctx, account.lastRun.message, scheduleRunDate);
-      await this.store.save({ notificationDaily: outcome?.daily });
-      this.notifyResult(account, result, source, ctx, account.lastRun.message, outcome);
-      return account;
     });
+  }
+
+  async confirmStatus(account, ctx, adapter) {
+    try {
+      return await this.readStatus(account, ctx, adapter);
+    } catch (error) {
+      if (error.code === "STORE_WRITE_FAILED") throw error;
+      return null;
+    }
   }
 
   /** Force a fresh login (optionally completing a pending 2FA with a one-time code). */
@@ -324,25 +391,28 @@ export class Engine {
     return this.exclusive(accountId, async () => {
       const account = this.require(accountId);
       const ctx = this.context(account);
+      ctx.rememberSecrets(String(code).trim());
       const adapter = this.adapter(ctx.site);
       try {
         if (code || adapter.canLogin(ctx)) {
           await adapter.login(ctx, { code: String(code).trim() });
+          await ctx.checkpoint();
         } else {
           await this.ensure(ctx, adapter, { force: true });
         }
         await this.readStatus(account, ctx, adapter).catch((error) => {
-          if (error.kind === "attention" || error.kind === "auth") throw error;
+          if (error.code === "STORE_WRITE_FAILED" || error.kind === "attention" || error.kind === "auth") throw error;
         });
         this.clearAttention(account);
       } catch (error) {
+        ctx.safeError(error);
         this.setAttention(account, error);
         if (!ctx.notes.length) this.store.record(account, "login", false, error.message);
         throw error;
       } finally {
-        this.persist(account, ctx);
-        await this.store.save();
-        if (account.attention) this.notifyResult(account, "attention", "login", ctx, account.attention);
+        const outcome = account.attention ? this.captureNotification(account, "attention", "login", ctx, account.attention) : null;
+        await this.finish(account, ctx);
+        this.notifyResult(account, "attention", "login", outcome);
       }
       return account;
     });
@@ -358,13 +428,14 @@ export class Engine {
         await this.ensure(ctx, adapter, { force: true });
         this.clearAttention(account);
       } catch (error) {
+        ctx.safeError(error);
         this.setAttention(account, error);
         if (!ctx.notes.length) this.store.record(account, "refresh", false, error.message);
         throw error;
       } finally {
-        this.persist(account, ctx);
-        await this.store.save();
-        if (account.attention) this.notifyResult(account, "attention", "renew", ctx, account.attention);
+        const outcome = account.attention ? this.captureNotification(account, "attention", "renew", ctx, account.attention) : null;
+        await this.finish(account, ctx);
+        this.notifyResult(account, "attention", "renew", outcome);
       }
       return account;
     });
@@ -372,31 +443,38 @@ export class Engine {
 
   /** After saving: log in / validate, read identity and status. Returns { ok, message }. */
   async verify(accountId) {
-    return this.exclusive(accountId, async () => {
-      const account = this.require(accountId);
-      let ctx = null;
-      try {
-        ctx = this.context(account);
-        const adapter = this.adapter(ctx.site);
-        if (adapter.canLogin(ctx) && !adapter.hasSession(ctx)) await adapter.login(ctx);
-        await this.authed(ctx, adapter, () => adapter.identify(ctx));
-        await this.readStatus(account, ctx, adapter).catch((error) => {
-          if (error.kind === "auth" || error.kind === "attention") throw error;
-          account.status = null;
-        });
-        this.clearAttention(account);
-        const who = ctx.session.email || ctx.session.username || (ctx.session.userId ? `ID ${ctx.session.userId}` : "");
-        return { ok: true, message: who ? `验证通过：${who}` : "验证通过" };
-      } catch (error) {
-        this.setAttention(account, error);
-        this.store.record(account, "login", false, error.message);
-        return { ok: false, message: error.message, needCode: Boolean(error.needCode) };
-      } finally {
-        if (ctx) this.persist(account, ctx);
-        await this.store.save();
-        if (account.attention) this.notifyResult(account, "attention", "verify", ctx, account.attention);
+    return this.exclusive(accountId, () => this.verifyUnlocked(accountId));
+  }
+
+  /** Caller already owns this account's exclusive lock (e.g. an atomic edit). */
+  async verifyUnlocked(accountId) {
+    const account = this.require(accountId);
+    let ctx = null;
+    try {
+      ctx = this.context(account);
+      const adapter = this.adapter(ctx.site);
+      if (adapter.canLogin(ctx) && !adapter.hasSession(ctx)) {
+        await adapter.login(ctx);
+        await ctx.checkpoint();
       }
-    });
+      await this.authed(ctx, adapter, () => adapter.identify(ctx));
+      await this.readStatus(account, ctx, adapter).catch((error) => {
+        if (error.code === "STORE_WRITE_FAILED" || error.kind === "auth" || error.kind === "attention") throw error;
+        account.status = null;
+      });
+      this.clearAttention(account);
+      const who = ctx.session.email || ctx.session.username || (ctx.session.userId ? `ID ${ctx.session.userId}` : "");
+      return { ok: true, message: ctx.safeMessage(who ? `验证通过：${who}` : "验证通过") };
+    } catch (error) {
+      ctx?.safeError(error);
+      this.setAttention(account, error);
+      this.store.record(account, "login", false, error.message);
+      return { ok: false, message: error.message, needCode: Boolean(error.needCode) };
+    } finally {
+      const outcome = account.attention ? this.captureNotification(account, "attention", "verify", ctx, account.attention) : null;
+      await this.finish(account, ctx);
+      this.notifyResult(account, "attention", "verify", outcome);
+    }
   }
 
   /** Background renewal: keep every enabled account's session fresh. */
@@ -459,6 +537,7 @@ export class Engine {
 
   /** Public view: never includes secrets. */
   view(account) {
+    this.store.scrub?.(account);
     const site = this.store.site(account.siteId);
     const has = {
       password: this.store.hasSecret(account, "password"),
@@ -478,7 +557,8 @@ export class Engine {
     const canLogin = Boolean(account.username) && has.password;
     let autoRenew = null;
     if (site?.gateway === "sub2api" && has.refreshToken) autoRenew = canLogin ? "refresh+password" : "refresh";
-    else if (site?.gateway === "newapi" && has.cookies && account.session?.sessionId) autoRenew = canLogin ? "refresh+password" : "refresh";
+    else if (site?.gateway === "newapi" && has.cookies
+      && (this.store.hasSecret(account, "sessionId") || account.session?.sessionId)) autoRenew = canLogin ? "refresh+password" : "refresh";
     else if (canLogin) autoRenew = "password";
     return {
       id: account.id,
@@ -493,6 +573,7 @@ export class Engine {
       session: {
         state,
         expiresAt,
+        issuedAt: account.session?.issuedAt || null,
         autoRenew,
         lastRefreshAt: account.session?.lastRefreshAt || null,
         lastLoginAt: account.session?.lastLoginAt || null,
@@ -504,7 +585,7 @@ export class Engine {
       statusAt: account.statusAt || null,
       lastRun: account.lastRun || null,
       attention: account.attention || null,
-      needCode: Boolean(account.needCode) && this.pending.has(account.id),
+      needCode: Boolean(account.needCode) && Boolean(this.livePending(account.id)),
       busy: this.isBusy(account.id),
       history: account.history || [],
     };
