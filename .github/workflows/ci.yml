@@ -227,7 +227,7 @@ jobs:
           stage="$RUNNER_TEMP/gateway-checkin"
           out="$RUNNER_TEMP/gateway-package"
           mkdir -p "$stage" "$out"
-          git archive --format=tar HEAD server browser-extension package.json package-lock.json vite.config.js web Dockerfile docker-compose.yml docker-compose.build.yml .dockerignore start.cmd README.md docs | tar -x -C "$stage"
+          git archive --format=tar HEAD server browser-extension package.json package-lock.json vite.config.js web Dockerfile docker-compose.yml docker-compose.build.yml .dockerignore .env.example start.cmd README.md docs | tar -x -C "$stage"
           cp -r web/dist "$stage/web/dist"
           (cd "$RUNNER_TEMP" && zip -qr "$out/gateway-checkin.zip" gateway-checkin)
           printf 'revision=%s\nrun_id=%s\nruntime=node>=22.12, no npm runtime dependencies\nsigning=source-only; no native certificate\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$out/BUILD_INFO.txt"

@@ -64,7 +64,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 Compose 从部署目录的 `.env` 或 shell 读取插值；应用另外通过可选 `env_file` 接收运行配置。没有 `.env` 时仍使用默认值。`.env` 包含部署秘密，限制文件访问权限，不提交仓库、不粘贴到公开日志。不要公开 `docker compose config` 的展开结果。
 
-部署端可自行创建，例如：
+复制仓库中的 `.env.example` 为部署目录的 `.env`，填写自己的管理密码和域名；不要提交 `.env`。也可自行创建，例如：
 
 ```dotenv
 # 替换占位值后使用；不是可直接使用的生产密码。
@@ -73,6 +73,21 @@ ALLOWED_HOSTS=checkin.example.com
 GATEWAY_BIND_HOST=127.0.0.1
 GATEWAY_PORT=21831
 ```
+
+### 宝塔 / Nginx 反向代理
+
+同机反代的目标地址填写 `http://127.0.0.1:21831`，发送域名填写浏览器访问的域名，例如 `checkin.example.com`。在已有代理 `location` 中保留外部 Host：
+
+```nginx
+proxy_pass http://127.0.0.1:21831;
+proxy_set_header Host $http_host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+若配置已有 `proxy_set_header Host`，替换该行，避免重复。保存后重载 Nginx。`ORIGIN_FORBIDDEN` 表示浏览器的 Origin 与后端收到的 Host 不一致；`ALLOWED_HOSTS` 不会跳过这项检查。使用 HTTPS 对外访问，并设置管理密码。
+
+## 环境变量
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
