@@ -19,6 +19,34 @@ async function bounded(promise, stage, timeout = 10000) {
   } finally { clearTimeout(timer); }
 }
 
+async function logPopupStatus(popup, stage) {
+  if (popup.isClosed()) {
+    console.log(`Hosted extension fixture: ${stage} popup closed`);
+    return;
+  }
+  try {
+    // Only the extension's fixed status node, never bindings or page/form data.
+    const status = await bounded(popup.locator("#status").textContent({ timeout: 2000 }), `${stage} popup status`, 2000);
+    console.log(`Hosted extension fixture: ${stage} popup status=${JSON.stringify(status)}`);
+  } catch {
+    console.log(`Hosted extension fixture: ${stage} popup status unavailable`);
+  }
+}
+
+async function approvePopup(popup, stage) {
+  try {
+    await expect(popup.locator("#approve")).toBeVisible({ timeout: 10000 });
+    await logPopupStatus(popup, `${stage} before approval`);
+    console.log(`Hosted extension fixture: ${stage} trusted approval click started`);
+    await bounded(popup.locator("#approve").click({ timeout: 10000 }), `${stage} approval click`);
+    console.log(`Hosted extension fixture: ${stage} trusted approval click returned`);
+    await logPopupStatus(popup, `${stage} after approval`);
+  } catch (error) {
+    await logPopupStatus(popup, `${stage} failed approval`);
+    throw error;
+  }
+}
+
 function upstreamHtml() {
   return `<!doctype html><html><head><meta charset="utf-8"></head><body>
     <form id="original"><input type="password" value="must-not-read"><input type="hidden" value="must-not-copy"></form>
@@ -96,10 +124,10 @@ async function browserFixture() {
   expect(manifest.permissions).toEqual(["activeTab", "scripting"]);
   expect(manifest.host_permissions).toBeUndefined();
   const toolbar = async (page) => {
-    await page.bringToFront();
-    const { targetInfos } = await cdp.send("Target.getTargets", {
+    await bounded(page.bringToFront(), "activate the approved tab");
+    const { targetInfos } = await bounded(cdp.send("Target.getTargets", {
       filter: [{ type: "tab", exclude: false }, { exclude: true }],
-    });
+    }), "find the approved tab target");
     // triggerAction requires the browser's tab target, not its renderer page.
     const tabs = targetInfos.filter((target) => target.type === "tab" && target.url === page.url());
     expect(tabs, "exactly one tab target for the approved page").toHaveLength(1);
@@ -151,26 +179,49 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       await dialog.getByRole("button", { name: "仅查询，不保存", exact: true }).click();
       await expect(panel.locator("#gc-verification-request")).toHaveCount(1);
       const popup = await toolbar(panel);
-      await expect(popup.locator("#approve")).toBeVisible();
-      const upstreamPromise = context.waitForEvent("page");
-      await popup.locator("#approve").click();
-      const upstream = await upstreamPromise;
-      await upstream.waitForURL(`${origin}/login`);
-      await upstream.waitForLoadState("domcontentloaded");
-      expect(await upstream.evaluate(() => window.ownedRenders)).toBe(0, "opening alone does not grant the second injection");
+      await expect(popup.locator("#approve")).toBeVisible({ timeout: 10000 });
+      const upstreamPromise = context.waitForEvent("page", { timeout: 10000 });
+      // Observe failure immediately; awaiting the original promise still rejects.
+      void upstreamPromise.catch(() => {});
+      await approvePopup(popup, "panel popup");
+      let upstream;
+      try {
+        upstream = await bounded(upstreamPromise, "first approval upstream page");
+      } catch (error) {
+        await logPopupStatus(popup, "panel popup after missing upstream page");
+        throw error;
+      }
+      console.log("Hosted extension fixture: first approval created the upstream page");
+      await bounded(upstream.waitForURL(`${origin}/login`, { timeout: 10000 }), "upstream login navigation");
+      await bounded(upstream.waitForLoadState("domcontentloaded", { timeout: 10000 }), "upstream login DOM");
+      console.log("Hosted extension fixture: upstream login DOM loaded");
+      expect(await bounded(upstream.evaluate(() => window.ownedRenders), "initial upstream render read")).toBe(0, "opening alone does not grant the second injection");
       const approval = await toolbar(upstream);
-      await expect(approval.locator("#approve")).toBeVisible();
-      await approval.locator("#approve").click();
-      await expect(upstream.getByRole("button", { name: "Complete synthetic owned widget" })).toBeVisible();
-      expect(await upstream.evaluate(() => ({ submits: window.originalSubmissions, callbacks: window.originalCallbacks, renders: window.ownedRenders })))
+      await approvePopup(approval, "upstream popup");
+      try {
+        await expect(upstream.getByRole("button", { name: "Complete synthetic owned widget" }))
+          .toBeVisible({ timeout: 10000 });
+      } catch (error) {
+        await logPopupStatus(approval, "upstream popup after missing owned widget");
+        throw error;
+      }
+      console.log("Hosted extension fixture: second approval rendered the owned widget");
+      expect(await bounded(upstream.evaluate(() => ({ submits: window.originalSubmissions, callbacks: window.originalCallbacks, renders: window.ownedRenders })), "owned widget state read"))
         .toEqual({ submits: 0, callbacks: 0, renders: 1 });
-      await upstream.getByRole("button", { name: "Complete synthetic owned widget" }).click();
-      await expect(dialog).toContainText("临时查询成功");
-      await expect(panel.locator("#gc-verification-request")).toHaveCount(0);
+      await bounded(upstream.getByRole("button", { name: "Complete synthetic owned widget" }).click({ timeout: 10000 }), "owned widget completion click");
+      console.log("Hosted extension fixture: owned widget completion click returned");
+      try {
+        await expect(dialog).toContainText("临时查询成功", { timeout: 10000 });
+        await expect(panel.locator("#gc-verification-request")).toHaveCount(0, { timeout: 10000 });
+      } catch (error) {
+        await logPopupStatus(approval, "upstream popup after failed panel continuation");
+        throw error;
+      }
+      console.log("Hosted extension fixture: panel continuation completed");
       expect(server.loginPosts()).toBe(2, "one initial challenge and one approved continuation, no replay");
       expect(server.app.store.accounts).toHaveLength(0);
       expect(server.app.store.state.activity).toHaveLength(0);
-      expect(await panel.content()).not.toContain(answer);
+      expect(await bounded(panel.content(), "final panel markup read")).not.toContain(answer);
     } catch (error) {
       testError = error;
       console.error(`Hosted extension fixture: flow failed (${error.name}: ${error.message})`);
