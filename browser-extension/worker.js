@@ -3,6 +3,7 @@ import { readPanelRequest, readDocument, connectPanel, cancelOwnedWidget } from 
 import { runOwnedWidget } from "./widget.js";
 
 const fixedError = (code) => Object.assign(new Error(code), { code });
+const diagnostic = (stage) => console.error(`[gc-verification-stage] ${stage}`);
 
 /** Browser-supplied InjectionResult/MessageSender own every document identity. */
 export class ExtensionController {
@@ -77,23 +78,31 @@ export class ExtensionController {
       this.operation = operation;
       const { entry } = operation;
       operation.timer = this.setTimer(() => { void this.cancel("EXPIRED", operation); }, Math.max(0, entry.expiresAt - this.now()));
+      let stage = "panel-connect-injection";
       try {
         const connected = await this.inject(identity.tabId, connectPanel, { documentId: identity.documentId,
           args: [{ request: entry.request, expiresAt: entry.expiresAt }] });
+        stage = "panel-current-operation";
         if (!this.current(operation)) throw fixedError("SESSION_LOST");
+        stage = "panel-injected-identity";
         this.broker.assertPanel(connected.identity, entry.request.pageNonce, entry.request.requestNonce);
+        stage = "panel-port-present";
         if (!operation.port) throw fixedError("SESSION_LOST");
+        stage = "upstream-window-create";
         const popup = await this.api.windows.create({ url: entry.request.siteOrigin + UPSTREAMS[entry.request.siteOrigin].loginPath,
           type: "normal", width: 520, height: 760 });
         const tabId = popup?.tabs?.[0]?.id;
+        stage = "upstream-current-operation";
         if (!this.current(operation)) {
           if (Number.isInteger(tabId)) await this.api.tabs.remove(tabId).catch(() => {});
           throw fixedError("SESSION_LOST");
         }
+        stage = "upstream-popup-binding";
         this.broker.bindPopup(tabId);
         operation.entry = this.broker.snapshot(); // Retain cleanup identity past expiry.
         return { type: "opened", expiresAt: entry.expiresAt };
       } catch (error) {
+        diagnostic(stage);
         await this.cancel("SESSION_LOST", operation);
         throw error;
       }
@@ -113,10 +122,12 @@ export class ExtensionController {
     const entry = this.broker.snapshot();
     const sender = port.sender;
     const identity = { tabId: sender?.tab?.id, documentId: sender?.documentId, frameId: sender?.frameId, url: sender?.url };
+    let stage = "panel-port-current-operation";
     try {
       if (!this.current(operation) || operation.port || port.name !== `gc-verification-panel:${entry.request.requestNonce}`) throw fixedError("SESSION_LOST");
+      stage = "panel-port-sender-identity";
       this.broker.assertPanel(identity, entry.request.pageNonce, entry.request.requestNonce);
-    } catch { port.disconnect(); return; }
+    } catch { diagnostic(stage); port.disconnect(); return; }
     operation.port = port;
     const onMessage = (message) => {
       if (!this.current(operation)) { void this.cancel("SESSION_LOST", operation); return; }
@@ -125,7 +136,7 @@ export class ExtensionController {
         if (message.type === "cancel") void this.cancel("CANCELLED", operation);
       } catch { void this.cancel("SESSION_LOST", operation); }
     };
-    const onDisconnect = () => { void this.cancel("PAGE_CHANGED", operation); };
+    const onDisconnect = () => { diagnostic("panel-port-disconnected"); void this.cancel("PAGE_CHANGED", operation); };
     operation.detach = () => {
       port.onMessage.removeListener(onMessage);
       port.onDisconnect.removeListener(onDisconnect);

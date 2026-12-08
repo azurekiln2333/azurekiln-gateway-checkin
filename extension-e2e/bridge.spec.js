@@ -109,6 +109,16 @@ async function browserFixture() {
     ignoreDefaultArgs: ["--disable-extensions"],
     args: ["--enable-unsafe-extension-debugging"],
   });
+  const fixedStages = new Set(["panel-connect-injection", "panel-current-operation", "panel-injected-identity", "panel-port-present",
+    "upstream-window-create", "upstream-current-operation", "upstream-popup-binding",
+    "panel-port-current-operation", "panel-port-sender-identity", "panel-port-disconnected"]);
+  context.on("console", (message) => {
+    const prefix = "[gc-verification-stage] ";
+    const text = message.text();
+    if (message.type() === "error" && text.startsWith(prefix) && fixedStages.has(text.slice(prefix.length))) {
+      console.log(`Hosted extension fixture: ${text}`);
+    }
+  });
   const browser = context.browser();
   const cdp = await browser.newBrowserCDPSession();
   console.log("Hosted extension fixture: loading unpacked production source");
