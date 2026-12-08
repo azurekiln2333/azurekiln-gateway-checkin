@@ -62,6 +62,16 @@ For unknown Sub2API user-route check-in `reason`, call `ctx.safeMessage` on the
 expose a partial secret that the operation registry cannot identify. Retain
 existing duplicate, `OK` and `claimed_today` behavior.
 
+Sub2API `redeem` uses GET/POST `/api/v1/redeem/checkin`, the existing Bearer and
+`X-User-UI-Request: 1` headers, and no POST body. Discover only with GET. Require
+Boolean `checked_in`, finite nonnegative `reward`, and valid optional date/balance;
+zero reward disables eligibility. Preserve upstream date without inventing a
+reset timestamp. Previously stored null capability may recheck this new GET;
+HTTP 404/405 mean absent even with a JSON error body, preserving external-only
+status and safe route fallback.
+Never retry a duplicate, unconfirmed or uncertain POST, or change auth/checkpoint
+semantics to support this route.
+
 A public sitekey is not a hostname allowlist or a credential. Do not claim a
 working panel widget without upstream hostname authorization/verification
 compatibility or a supported original-site return handshake. The user-approved

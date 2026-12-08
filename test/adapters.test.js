@@ -88,6 +88,7 @@ test("Sub2API reports no standard check-in route for a custom-only site", async 
     "GET /api/v1/settings/public": () => json(200, { code: 0, data: { site_name: "Xingchi" } }),
     "GET /api/checkin/status": () => json(404, null),
     "GET /api/v1/check-in/status": () => json(404, null),
+    "GET /api/v1/redeem/checkin": () => json(404, null),
   };
   const { fetchImpl } = fakeFetch(routes);
   const site = { baseUrl: "https://xingchi.example.com", info: {} };
@@ -202,6 +203,7 @@ test("Sub2API treats an external-only site as a human step, never a POST", async
     "GET /api/checkin/status": () => json(404, null),
     "GET /api/v1/check-in/status": () => json(404, null),
     "GET /api/v1/user/checkin": () => json(404, null),
+    "GET /api/v1/redeem/checkin": () => json(404, null),
   };
   const { fetchImpl, calls } = fakeFetch(routes);
   const site = { baseUrl: "https://custom.example.com", info: { checkin: null } };

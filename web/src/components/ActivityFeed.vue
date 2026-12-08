@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "vue";
 import Icon from "./Icon.vue";
+import BatchResults from "./BatchResults.vue";
 import { state } from "../state.js";
 import { dayTime, fromNow } from "../format.js";
 
@@ -22,24 +23,31 @@ const items = computed(() => state.activity.slice(0, 60).map((item) => {
 </script>
 
 <template>
-  <section class="panel aside">
+  <section class="panel aside" aria-label="最近动态">
     <div class="panel-head">
       <h2>最近动态</h2>
       <span class="muted small">自动续期 · 定时签到 · 手动操作</span>
     </div>
-    <ul v-if="items.length" class="activity-list">
-      <li v-for="item in items" :key="item.id" class="activity-item">
-        <span class="activity-icon" :class="item.ok ? 'ok' : 'fail'"><Icon :name="item.kindInfo.icon" /></span>
-        <div class="activity-body">
-          <div class="line">{{ item.message }}</div>
-          <div class="who">
-            <span>{{ item.name }}</span>
-            <span v-if="item.siteName">· {{ item.siteName }}</span>
-            <span :title="dayTime(item.at, state.settings.timezone)">· {{ fromNow(item.at) }}</span>
+    <div class="activity-content">
+      <BatchResults />
+      <ul v-if="items.length" class="activity-list">
+        <li v-for="item in items" :key="item.id" class="activity-item">
+          <span class="activity-icon" :class="item.ok ? 'ok' : 'fail'"><Icon :name="item.kindInfo.icon" /></span>
+          <div class="activity-body">
+            <div class="line">{{ item.message }}</div>
+            <div class="who">
+              <span>{{ item.name }}</span>
+              <span v-if="item.siteName">· {{ item.siteName }}</span>
+              <span :title="dayTime(item.at, state.settings.timezone)">· {{ fromNow(item.at) }}</span>
+            </div>
           </div>
-        </div>
-      </li>
-    </ul>
-    <div v-else class="activity-empty">还没有动态。添加账号后，登录、续期和签到记录会显示在这里。</div>
+        </li>
+      </ul>
+      <div v-else class="activity-empty">还没有动态。添加账号后，登录、续期和签到记录会显示在这里。</div>
+    </div>
   </section>
 </template>
+
+<style scoped>
+.activity-content { overflow-y: auto; min-height: 0; }
+</style>

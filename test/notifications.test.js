@@ -970,6 +970,11 @@ test("failed daily captures cannot leak through an unrelated save, reload or sum
       await h.app.engine.checkin(entry.id, "schedule");
       await h.app.notifications.flush();
     } else await h.app.store.save();
+    // An explicit status refresh can discover a new eligible upstream round
+    // without replacing the prior scheduled aggregate being protected here.
+    h.mode.result = "success";
+    await h.app.engine.status(entry.id);
+    assert.equal(entry.status.checkedIn, false);
     const previousDaily = structuredClone(h.app.notifications.state.daily);
     const before = fs.readFileSync(h.app.store.file, "utf8");
     const rename = fs.renameSync;
@@ -985,7 +990,6 @@ test("failed daily captures cannot leak through an unrelated save, reload or sum
       }
       return rename(...args);
     });
-    h.mode.result = "success";
     const readStatus = h.app.engine.readStatus.bind(h.app.engine);
     const statusMock = t.mock.method(h.app.engine, "readStatus", async (account, ctx, adapter) => {
       const status = await readStatus(account, ctx, adapter);

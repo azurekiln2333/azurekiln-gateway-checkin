@@ -7,6 +7,7 @@ const props = defineProps({
   subtitle: { type: String, default: "" },
   narrow: { type: Boolean, default: false },
   dismissible: { type: Boolean, default: true },
+  closeOnBackdrop: { type: Boolean, default: true },
 });
 const emit = defineEmits(["close"]);
 
@@ -17,7 +18,7 @@ function onDown(event) {
 }
 
 function onBackdropClick(event) {
-  if (pressedBackdrop && event.target === event.currentTarget && props.dismissible) emit("close");
+  if (pressedBackdrop && event.target === event.currentTarget && props.dismissible && props.closeOnBackdrop) emit("close");
   pressedBackdrop = false;
 }
 

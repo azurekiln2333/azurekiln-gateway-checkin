@@ -7,7 +7,6 @@ import AccountCard from "./components/AccountCard.vue";
 import ActivityFeed from "./components/ActivityFeed.vue";
 import AccountDialog from "./components/AccountDialog.vue";
 import AccountDetail from "./components/AccountDetail.vue";
-import BatchResults from "./components/BatchResults.vue";
 import TransferDialog from "./components/TransferDialog.vue";
 import SiteDialog from "./components/SiteDialog.vue";
 import CodeDialog from "./components/CodeDialog.vue";
@@ -268,8 +267,6 @@ onMounted(async () => {
 
       <main class="main">
         <SummaryBar @checkin-all="checkinAll" />
-
-        <BatchResults />
 
         <div class="toolbar">
           <h2>{{ heading.title }} <span class="sub">{{ heading.sub }}</span></h2>
