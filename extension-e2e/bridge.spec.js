@@ -233,8 +233,14 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
         throw error;
       }
       console.log("Hosted extension fixture: first approval created the upstream page");
-      await bounded(upstream.waitForURL(`${origin}/login`, { timeout: 10000 }), "upstream login navigation");
-      await bounded(upstream.waitForLoadState("domcontentloaded", { timeout: 10000 }), "upstream login DOM");
+      // Install the synthetic document in the extension-created page after target
+      // interception attaches; this does not cover its initial navigation.
+      const upstreamResponse = await bounded(upstream.goto(`${origin}/login`, { waitUntil: "domcontentloaded", timeout: 10000 }), "synthetic upstream document navigation");
+      expect(upstreamResponse).not.toBeNull();
+      expect(upstreamResponse.status()).toBe(200);
+      expect(upstreamResponse.headers()["x-gc-extension-fixture"]).toBe("synthetic-upstream");
+      expect(upstreamResponse.url()).toBe(`${origin}/login`);
+      expect(upstream.url()).toBe(`${origin}/login`);
       console.log("Hosted extension fixture: upstream login DOM loaded");
       const bootstrap = await bounded(upstream.evaluate(() => ({
         htmlMarked: document.querySelector('meta[name="gc-extension-fixture"]')?.content === "synthetic-upstream",
@@ -248,7 +254,7 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       // The marker and flag are produced only by the fulfilled document itself,
       // never by evaluate/addInitScript or a fallback assignment in the test.
       expect(bootstrap).toEqual({ htmlMarked: true, scriptReady: true, renderCounterPresent: true, renderApiPresent: true, domReady: true });
-      expect(await bounded(upstream.evaluate(() => window.ownedRenders), "initial upstream render read")).toBe(0, "opening alone does not grant the second injection");
+      expect(await bounded(upstream.evaluate(() => window.ownedRenders), "initial upstream render read"), "opening alone does not grant the second injection").toBe(0);
       const approval = await toolbar(upstream);
       await approvePopup(approval, "upstream popup");
       try {
@@ -271,7 +277,7 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
         throw error;
       }
       console.log("Hosted extension fixture: panel continuation completed");
-      expect(server.loginPosts()).toBe(2, "one initial challenge and one approved continuation, no replay");
+      expect(server.loginPosts(), "one initial challenge and one approved continuation, no replay").toBe(2);
       expect(server.app.store.accounts).toHaveLength(0);
       expect(server.app.store.state.activity).toHaveLength(0);
       expect(await bounded(panel.content(), "final panel markup read")).not.toContain(answer);
