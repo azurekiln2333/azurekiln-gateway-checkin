@@ -1,5 +1,71 @@
 # Continuation and delegation contract
 
+## Current coordinator checkpoint — 2026-12-08 18:05 +08
+
+This section supersedes every older status and ownership statement below.
+Coordinator remains `wA6:p9`. p2 explicitly returned canonical product/Git
+ownership to the coordinator; p2 only updates the base verification record until
+handback, then reviews integration read-only. Existing task authorization and the
+user's requirement to finish all commits, reviewed merges and cleanup continue.
+
+Base product head `4bb58cd5fffb5a610a3b9938c931c5fe7c660817` has successful PR
+`48034396361` and push `48034383163`. It includes R02 and response-header secret
+redaction, sealed session identifiers, R05/R12/R13, the atomic account-candidate
+API, and the PUT projection after its own lock releases. Candidate-test syntax
+repairs `7a227e8` passed 46/46 on both OSes. PUT regressions `f68c4f7` failed only
+the intended idle-response assertion (47/48 each OS); the fixed head passes
+48/48. The genuine queued-operation busy assertion stays true. The coordinator
+owns exact-head integration and the E2E worktree.
+
+Notification product `333117f` and records head `10fef7f` passed independent
+review and their applicable hosted jobs. The latter's PR/push runs are
+`48031199510` / `48031187381`, with 35/35 node tests per OS and 18/18 browser
+tests. p4 is now documenting the five-branch merge contracts in its existing
+research directory. Capture safe attention outcomes before base finish clears
+the secret scope; enqueue only after the original awaited finish succeeds.
+Merge notification candidate options into the base Store FIFO, retaining atomic
+publication, same-ID live references and unrelated notification state.
+
+Adapters `3216f11` includes A08 Sub2API inline-factor challenge retention. Its
+two A08 regressions pass; the old Engine destructive-pending compatibility case
+and R05 baseline dependency remain. p5 owns that compatibility correction and
+its branch records. On an observed connection timeout the coordinator restarted
+p5, verified the new session `01a25515-39ad-7547-bf70-b87a36a38986`, restored
+`newapi/gpt-6.1-sol` / `max`, redispatched full context and verified tool use.
+Keep all its existing WIP and `pr-body.md`.
+
+Parity p3 owns pending/TOTP continuation, the approved lightweight MV3 extension
+and two newly confirmed integration regressions: serialize timezone mutation
+with the existing structural lock so a queued account candidate cannot restore
+an obsolete plan; detach ephemeral context site metadata so adapter capability
+fallback cannot mutate a saved site. Preserve active scheduler rescheduling and
+existing features. Complete independent commits and hosted evidence; do not
+copy foreign branches before the baseline handoff. Extension implementation
+must create its own widget/callback, preserve the documented document/origin/
+nonce/account/action/expiry boundaries, and use the installed browser. Real
+human verification acceptance is still outstanding.
+
+Integration order remains #3 → #4 → #5 → #7 → #6. Legacy draft #2 stays until
+replacement parity is established. PR #3 merged as `11dc1a3`; its main run
+`48035571450` succeeded. E2E #4 integrated that main as `86d80d2`, passed PR/push
+`48037053665` / `48037040164`, and merged as `6041752`. Its only textual conflict
+was `.gitignore`; data, coverage and both browser-output ignores were retained.
+Both p5/sites and p4/notifications are authorized to merge this main into their
+own worktrees now, resolve their owned contracts and push for hosted validation.
+p5 retains sites Git ownership after the explicit renewed baseline assignment.
+p4 may integrate base persistence now and then synchronize #5/#7 before its final
+merge; #6 still follows #7. p2 reviews parity integration boundaries read-only.
+The main checkout is not yet deployable as the final integrated application.
+After each baseline merge notify the next owner, review conflicts and run the
+complete hosted suite on the resulting head before merging.
+
+The long-context instruction has been explicitly redispatched to all four Pi
+workers, with observed tool execution. Session usage showed about 215k–407k
+input tokens including cached input; the configured Sol context window is
+1,048,576. This is usage/configuration evidence, not a guarantee about a remote
+provider. Keep complete task/spec/review/call-chain context and durable
+checkpoints. Do not pad unrelated text or leave submitted prompts in editors.
+
 ## Current coordinator checkpoint — 2026-12-08 17:00 +08
 
 This section supersedes older ownership/status statements below. Coordinator is
