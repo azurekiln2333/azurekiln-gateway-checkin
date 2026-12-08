@@ -226,6 +226,7 @@ async function removeTotp() {
   <BaseModal
     :title="editing ? '编辑账号' : '添加账号'"
     :subtitle="editing ? '修改凭证后会重新登录验证' : '保存后立即登录验证；凭证加密保存在本机服务端'"
+    :close-on-backdrop="false"
     @close="closeDialog"
   >
     <div v-if="!state.sites.length" class="empty">

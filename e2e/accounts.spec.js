@@ -2,6 +2,25 @@ import { test, expect, control, mockState } from "./fixtures.js";
 import { TOTP_SECRET, PASSWORD, UPSTREAMS } from "./test-data.js";
 import { addAccount, addNewApiAccount, addSite, addSub2Account, accountCard, openAccountMenu } from "./helpers.js";
 
+// Account forms keep in-progress credentials when the user clicks outside, but Cancel still closes them.
+test("账号表单点击弹窗外不会丢失内容且取消仍可关闭", async ({ page }) => {
+  await addSite(page, "sub2api");
+  await page.locator("header.topbar").getByRole("button", { name: "添加账号", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "添加账号", exact: true });
+  await dialog.getByLabel("邮箱").fill("draft@example.test");
+  await dialog.locator("#acc-pass").fill("draft-password");
+  await dialog.getByLabel(/备注/).fill("未提交草稿");
+
+  await page.locator(".modal-backdrop").click({ position: { x: 5, y: 5 } });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("邮箱")).toHaveValue("draft@example.test");
+  await expect(dialog.locator("#acc-pass")).toHaveValue("draft-password");
+  await expect(dialog.getByLabel(/备注/)).toHaveValue("未提交草稿");
+
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(dialog).toBeHidden();
+});
+
 // Protects AccountCard's visible "立即签到" action and the complete verified-card flow.
 test("Sub2API 自动识别、账号验证、自动续期、立即签到和奖励", async ({ page }) => {
   await page.getByRole("button", { name: "添加 Sub2API 站点", exact: true }).last().click();
