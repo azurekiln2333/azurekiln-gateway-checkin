@@ -12,4 +12,6 @@ docs
 test
 *.md
 *.cmd
-docker-compose.yml
+docker-compose*.yml
+.env
+.env.*

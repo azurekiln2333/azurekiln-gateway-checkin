@@ -1,18 +1,45 @@
+# 拉取版：镜像发布到 GHCR 后，docker compose up -d 启动应用与限定范围的自动更新。
+# 可选 .env 需要 Docker Compose 2.24+；没有 .env 时使用下列默认值。
+# 保留原 Compose 项目名和 gateway-data 卷；不要用 down -v 删除持久数据。
 services:
   gateway-checkin:
-    build: .
-    image: gateway-checkin:local
-    container_name: gateway-checkin
-    restart: unless-stopped
-    ports:
-      # Only reachable from this machine. To expose it further, set ADMIN_PASSWORD first.
-      - "127.0.0.1:8765:8765"
+    image: ${GATEWAY_IMAGE:-ghcr.io/azurekiln2333/azurekiln-gateway-checkin:latest}
+    container_name: ${GATEWAY_CONTAINER_NAME:-gateway-checkin}
+    restart: ${GATEWAY_RESTART:-unless-stopped}
+    env_file:
+      - path: .env
+        required: false
     environment:
-      TZ_DEFAULT: Asia/Shanghai
-      # ADMIN_PASSWORD: change-me
-      # ALLOWED_HOSTS: checkin.example.com
+      HOST: "0.0.0.0"
+      PORT: "${PORT:-8765}"
+      DATA_DIR: /data
+      TZ_DEFAULT: "${TZ_DEFAULT:-Asia/Shanghai}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
+      APP_SECRET: "${APP_SECRET:-}"
+    ports:
+      # 保持默认只监听宿主机回环；对外开放前设置 ADMIN_PASSWORD 并配置 HTTPS。
+      - "${GATEWAY_BIND_HOST:-127.0.0.1}:${GATEWAY_PORT:-8765}:${PORT:-8765}"
     volumes:
       - gateway-data:/data
+    labels:
+      com.centurylinklabs.watchtower.enable: "${GATEWAY_AUTO_UPDATE:-true}"
+      com.centurylinklabs.watchtower.scope: "${GATEWAY_WATCHTOWER_SCOPE:-azurekiln-gateway-checkin}"
+
+  watchtower:
+    image: ${WATCHTOWER_IMAGE:-nickfedor/watchtower:1.23.2}
+    restart: ${WATCHTOWER_RESTART:-unless-stopped}
+    environment:
+      # 固定开启标签筛选；同时限定 scope，不接管宿主机其它项目的容器。
+      WATCHTOWER_LABEL_ENABLE: "true"
+      WATCHTOWER_SCOPE: "${GATEWAY_WATCHTOWER_SCOPE:-azurekiln-gateway-checkin}"
+      WATCHTOWER_POLL_INTERVAL: "${WATCHTOWER_POLL_INTERVAL:-600}"
+      WATCHTOWER_CLEANUP: "${WATCHTOWER_CLEANUP:-true}"
+    volumes:
+      - "${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock"
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      com.centurylinklabs.watchtower.scope: "${GATEWAY_WATCHTOWER_SCOPE:-azurekiln-gateway-checkin}"
 
 volumes:
   gateway-data:

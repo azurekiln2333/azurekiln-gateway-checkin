@@ -1,0 +1,16 @@
+# 源码构建版：与 docker-compose.yml 叠加使用，不单独运行。
+# docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# 继续使用同一 gateway-data:/data；本地镜像不参与远端自动更新。
+services:
+  gateway-checkin:
+    image: ${GATEWAY_BUILD_IMAGE:-gateway-checkin:local}
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+
+  watchtower:
+    # 默认不启用；即使显式启用该 profile，应用的更新标签仍固定为 false。
+    profiles: [auto-update]
