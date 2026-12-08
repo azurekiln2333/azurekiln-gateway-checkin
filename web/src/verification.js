@@ -44,7 +44,6 @@ export function createVerificationController({ window: win, document: doc, now =
   function requestVerification({ site, accountId, action, kind = "login", signal } = {}) {
     if (signal?.aborted) return Promise.reject(new VerificationError("CANCELLED"));
     if (pending) return Promise.reject(new VerificationError("BUSY"));
-    if (kind !== "login") return Promise.reject(new VerificationError("CHECKIN_FAIL_CLOSED"));
     if (!site?.info?.turnstileSiteKey) return Promise.reject(new VerificationError("SITEKEY_MISSING"));
     let request;
     try {
@@ -52,8 +51,8 @@ export function createVerificationController({ window: win, document: doc, now =
         version: PROTOCOL_VERSION, panelOrigin: win.location.origin, pageNonce, requestNonce: randomNonce(),
         accountId, action, kind, siteOrigin: new URL(site.baseUrl).origin, siteKey: site.info.turnstileSiteKey,
       });
-    } catch {
-      return Promise.reject(new VerificationError("UNSUPPORTED_SITE"));
+    } catch (error) {
+      return Promise.reject(new VerificationError(error.code === "CHECKIN_FAIL_CLOSED" ? error.code : "UNSUPPORTED_SITE"));
     }
     if (doc.getElementById("gc-verification-request")) return Promise.reject(new VerificationError("BUSY"));
     return new Promise((resolve, reject) => {

@@ -112,7 +112,8 @@ test("controller timeout, cancel and abort remove the request and permit a fresh
 
 test("controller rejects missing keys, unsupported/check-in gates and concurrent requests without publishing another intent", async () => {
   const f = fixture();
-  await assert.rejects(f.controller.requestVerification({ ...f.options, kind: "checkin" }), { code: "CHECKIN_FAIL_CLOSED" });
+  await assert.rejects(f.controller.requestVerification({ ...f.options, kind: "checkin",
+    site: { ...f.options.site, baseUrl: "https://xingchiapi.com" } }), { code: "CHECKIN_FAIL_CLOSED" });
   await assert.rejects(f.controller.requestVerification({ ...f.options, site: { baseUrl: f.options.site.baseUrl, info: {} } }), { code: "SITEKEY_MISSING" });
   await assert.rejects(f.controller.requestVerification({ ...f.options, site: { ...f.options.site, baseUrl: "https://attacker.invalid" } }), { code: "UNSUPPORTED_SITE" });
   assert.equal(f.controller.snapshot(), null);
@@ -123,6 +124,45 @@ test("controller rejects missing keys, unsupported/check-in gates and concurrent
   f.complete();
   await pending;
 });
+
+for (const action of ["checkin", "checkin-once"]) {
+  test(`Runanytime ${action} obtains fresh B for the original operation and rejects spent login A`, async () => {
+    const f = fixture();
+    const first = f.controller.requestVerification({ ...f.options, action, kind: "login" });
+    const requestA = f.request();
+    f.deliver({ channel: "gc-verification-result", request: requestA, token: "synthetic-login-answer-A" });
+    assert.equal(await first, "synthetic-login-answer-A");
+    const second = f.controller.requestVerification({ ...f.options, action, kind: "checkin" });
+    const requestB = f.request();
+    assert.equal(requestB.pageNonce, requestA.pageNonce);
+    assert.notEqual(requestB.requestNonce, requestA.requestNonce);
+    assert.equal(requestB.action, action);
+    assert.equal(requestB.kind, "checkin");
+    assert.equal(requestB.siteOrigin, "https://runanytime.hxi.me");
+    assert.equal(f.doc.getElementById("gc-verification-request").textContent.includes("synthetic-login-answer-A"), false);
+    let resumed = 0;
+    const result = second.then((token) => { resumed += 1; return token; });
+    f.deliver({ channel: "gc-verification-result", request: requestA, token: "synthetic-login-answer-A" });
+    await Promise.resolve();
+    assert.equal(resumed, 0);
+    assert.deepEqual(f.controller.snapshot().request, requestB);
+    f.deliver({ channel: "gc-verification-result", request: requestB, token: "synthetic-checkin-answer-B" });
+    assert.equal(await result, "synthetic-checkin-answer-B");
+    f.deliver({ channel: "gc-verification-result", request: requestB, token: "synthetic-checkin-answer-B" });
+    assert.equal(resumed, 1);
+    assert.equal(f.controller.snapshot(), null);
+    assert.equal(f.doc.getElementById("gc-verification-request"), null);
+  });
+}
+
+for (const action of ["login", "refresh", "status", "save", "preview"]) {
+  test(`Runanytime check-in widget remains closed for unrelated ${action}`, async () => {
+    const f = fixture();
+    await assert.rejects(f.controller.requestVerification({ ...f.options, action, kind: "checkin" }), { code: "CHECKIN_FAIL_CLOSED" });
+    assert.equal(f.controller.snapshot(), null);
+    assert.equal(f.doc.getElementById("gc-verification-request"), null);
+  });
+}
 
 for (const error of ["SESSION_LOST", "WIDGET_EXPIRED", "untrusted upstream detail"]) {
   test(`controller maps ${error === "SESSION_LOST" || error === "WIDGET_EXPIRED" ? error : "unknown failure"} to a fixed retryable error`, async () => {

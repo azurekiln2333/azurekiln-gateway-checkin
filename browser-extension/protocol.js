@@ -27,8 +27,13 @@ export function normalizeRequest(value) {
   for (const key of ["pageNonce", "requestNonce"]) if (typeof value[key] !== "string" || !NONCE.test(value[key])) throw new TypeError("Invalid nonce");
   if (typeof value.accountId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value.accountId)) throw new TypeError("Invalid account binding");
   if (!ACTIONS.has(value.action)) throw new TypeError("Invalid operation binding");
-  if (value.kind === "checkin") throw Object.assign(new Error("Check-in popup is not enabled: its independent side-effect-free path is not verified"), { code: "CHECKIN_FAIL_CLOSED" });
-  if (value.kind !== "login") throw new TypeError("Unsupported challenge kind");
+  // Only Runanytime has evidence for an independent /login widget using the
+  // check-in key without action/cData; never activate its original callback.
+  if (value.kind === "checkin" && (site.origin !== "https://runanytime.hxi.me"
+      || !["checkin", "checkin-once"].includes(value.action))) {
+    throw Object.assign(new Error("Check-in popup is not enabled: its independent side-effect-free path is not verified"), { code: "CHECKIN_FAIL_CLOSED" });
+  }
+  if (value.kind !== "login" && value.kind !== "checkin") throw new TypeError("Unsupported challenge kind");
   if (typeof value.siteKey !== "string" || !value.siteKey || value.siteKey.length > 256 || /\s|[\u0000-\u001f\u007f]/.test(value.siteKey)) throw new TypeError("Invalid public sitekey");
   return Object.freeze({ ...value });
 }

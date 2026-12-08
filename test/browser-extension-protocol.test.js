@@ -148,6 +148,30 @@ test("expired slot permits a new explicit approval without requiring cancellatio
   assert.equal(broker.snapshot().expiresAt, now + REQUEST_TTL_MS);
 });
 
+test("only evidenced Runanytime check-in operations can arm and consume an owned login-page widget", () => {
+  for (const action of ["checkin", "checkin-once"]) {
+    const requestB = request({ siteOrigin: "https://runanytime.hxi.me", action, kind: "checkin" });
+    assert.deepEqual(normalizeRequest(requestB), requestB);
+    const documentB = { ...upstream, url: "https://runanytime.hxi.me/login" };
+    const broker = new VerificationBroker();
+    broker.begin({ panel, request: requestB, userGesture: true });
+    broker.bindPopup(documentB.tabId);
+    broker.arm({ upstream: documentB, userGesture: true });
+    assert.throws(() => broker.consume({ ...response(), upstream: documentB, action, kind: "login" }), /Operation binding mismatch/);
+    const delivered = broker.consume({ ...response(), upstream: documentB, action, kind: "checkin" });
+    assert.equal(delivered.request.kind, "checkin");
+    assert.equal(delivered.request.action, action);
+    assert.equal(broker.snapshot(), null);
+    assert.throws(() => broker.consume({ ...response(), upstream: documentB, action, kind: "checkin" }), { code: "SESSION_LOST" });
+  }
+  for (const action of ["login", "refresh", "status", "save", "preview"]) {
+    assert.throws(() => normalizeRequest(request({ siteOrigin: "https://runanytime.hxi.me", action, kind: "checkin" })), { code: "CHECKIN_FAIL_CLOSED" });
+  }
+  for (const action of ["checkin", "checkin-once"]) {
+    assert.throws(() => normalizeRequest(request({ action, kind: "checkin" })), { code: "CHECKIN_FAIL_CLOSED" });
+  }
+});
+
 test("broker snapshots are copies, not authority that callers can mutate", () => {
   const broker = arm();
   const snapshot = broker.snapshot(); snapshot.request.accountId = "other"; snapshot.panel.documentId = "other";
