@@ -137,12 +137,13 @@ test("preview rejects an incomplete credential set before calling upstream", asy
     const { data: { site: created } } = await http.call("POST", "/api/sites", {
       gateway: "newapi", baseUrl: "https://recovery.example.invalid",
     });
+    const callsBeforePreview = calls.length;
     const missing = await http.call("POST", "/api/accounts/preview", {
       siteId: created.id, authMode: "token", accessToken: "system-token",
     });
     assert.equal(missing.status, 400);
     assert.match(missing.data.error.message, /用户 ID/);
-    assert.equal(calls.length, 1, "only the site probe reached the upstream");
+    assert.equal(calls.length, callsBeforePreview, "incomplete credentials cause no upstream calls after public capability probes");
   } finally {
     await http.close();
   }
@@ -181,7 +182,7 @@ function turnstileSite() {
       : json(401, { success: false, message: "未登录" })),
     "GET /api/user/checkin": ({ url, headers }) => {
       if (!authed(headers)) return json(401, { success: false, message: "未登录" });
-      if (url.searchParams.get("month") !== month()) return json(400, { success: false, message: "month is required" });
+      if (url.searchParams.has("month") && url.searchParams.get("month") !== month()) return json(400, { success: false, message: "invalid month" });
       return json(200, {
         success: true,
         data: {

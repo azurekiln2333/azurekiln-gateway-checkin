@@ -299,7 +299,7 @@ export function createApp(options = {}) {
         ...(refresh === undefined ? { refreshToken: null } : {}),
         sessionId: null,
       });
-      account.session = { expiresAt: null, issuedAt: null };
+      account.session = { expiresAt: null, issuedAt: null, sessionId: "" };
       account.identity = null;
       account.status = null;
       account.statusAt = null;

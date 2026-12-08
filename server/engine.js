@@ -427,8 +427,8 @@ export class Engine {
     return this.exclusive(accountId, async () => {
       const account = this.require(accountId);
       const ctx = this.context(account);
+      ctx.rememberSecrets(ctx.creds.turnstile, turnstile, String(code).trim());
       ctx.creds.turnstile = turnstile;
-      ctx.rememberSecrets(turnstile, String(code).trim());
       const adapter = this.adapter(ctx.site);
       try {
         if (code || adapter.canLogin(ctx)) {

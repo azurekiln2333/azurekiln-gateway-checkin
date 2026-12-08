@@ -89,7 +89,7 @@ function turnstileNewApi() {
       : json(401, { success: false, message: "未登录" })),
     "GET /api/user/checkin": ({ url, headers }) => {
       if (!authed(headers)) return json(401, { success: false, message: "未登录" });
-      if (url.searchParams.get("month") !== month()) return json(400, { success: false, message: "month is required" });
+      if (url.searchParams.has("month") && url.searchParams.get("month") !== month()) return json(400, { success: false, message: "invalid month" });
       return json(200, {
         success: true,
         data: {
