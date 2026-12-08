@@ -3,8 +3,8 @@ import { computed, ref } from "vue";
 import BaseModal from "./BaseModal.vue";
 import Icon from "./Icon.vue";
 import NotificationsSettings from "./NotificationsSettings.vue";
-import { post, put } from "../api.js";
-import { state, refresh, toast } from "../state.js";
+import { put } from "../api.js";
+import { state, refresh, toast, logout as logoutSession } from "../state.js";
 
 const emit = defineEmits(["close"]);
 
@@ -35,9 +35,9 @@ async function save() {
 }
 
 async function logout() {
-  await post("/api/auth/logout");
-  await refresh();
   emit("close");
+  try { await logoutSession(); }
+  catch (error) { toast(error.message, "error"); }
 }
 </script>
 

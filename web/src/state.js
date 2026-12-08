@@ -1,5 +1,5 @@
 import { reactive } from "vue";
-import { api, onUnauthorized } from "./api.js";
+import { api, post, onUnauthorized, invalidateRequests } from "./api.js";
 
 export const state = reactive({
   ready: false,
@@ -12,12 +12,59 @@ export const state = reactive({
   batch: null,
   busy: {},
   toasts: [],
+  contextVersion: 0,
+  workspaceChanging: false,
 });
 
 let pollTimer = null;
+let pollGeneration = 0;
 let toastSeq = 0;
 let lastBatchRunning = false;
 let batchListener = null;
+let refreshSequence = 0;
+
+/** Clear before a boundary request; no previous workspace survives a slow response. */
+export function clearWorkspace() {
+  invalidateRequests();
+  refreshSequence += 1;
+  state.contextVersion += 1;
+  state.settings = { timezone: "Asia/Shanghai" };
+  state.sites = [];
+  state.accounts = [];
+  state.activity = [];
+  state.batch = null;
+  state.busy = {};
+  state.toasts = [];
+  state.loadError = "";
+  state.ready = false;
+  lastBatchRunning = false;
+}
+
+export async function selectWorkspace(workspaceId) {
+  if (state.workspaceChanging) return;
+  state.workspaceChanging = true;
+  stopPolling();
+  clearWorkspace();
+  try {
+    const { workspace } = await post("/api/auth/workspace", { workspaceId });
+    state.meta = { ...state.meta, workspace };
+    await refresh();
+  } catch (error) {
+    await refresh();
+    throw error;
+  } finally {
+    state.workspaceChanging = false;
+    startPolling();
+  }
+}
+
+export async function logout() {
+  stopPolling();
+  clearWorkspace();
+  if (state.meta) state.meta = { ...state.meta, authed: false, currentUser: null, workspace: null, canSelectWorkspace: false };
+  try { await post("/api/auth/logout"); }
+  finally { await refresh(); startPolling(); }
+}
 
 export function onBatchFinished(listener) {
   batchListener = listener;
@@ -35,9 +82,19 @@ export function dismissToast(id) {
 }
 
 export async function refresh() {
+  const sequence = ++refreshSequence;
   try {
     const data = await api("/api/state");
+    if (sequence !== refreshSequence) return;
+    const oldWorkspace = state.meta?.workspace?.id;
+    if ((oldWorkspace && oldWorkspace !== data.meta?.workspace?.id)
+      || (data.meta?.authRequired && !data.meta?.authed && state.meta?.authed)) clearWorkspace();
     state.meta = data.meta;
+    if (data.meta?.authRequired && !data.meta?.authed) {
+      state.loadError = "";
+      state.ready = true;
+      return;
+    }
     if (data.settings) state.settings = data.settings;
     if (data.sites) state.sites = data.sites;
     if (data.accounts) state.accounts = data.accounts;
@@ -46,19 +103,24 @@ export async function refresh() {
     state.batch = data.batch || null;
     state.loadError = "";
     const running = Boolean(state.batch?.running);
-    if (wasRunning && !running) batchListener?.(state.batch);
+    if (wasRunning && !running && state.batch) batchListener?.(state.batch);
     lastBatchRunning = running;
+    state.ready = true;
   } catch (error) {
+    if (sequence !== refreshSequence || error.code === "CANCELLED") return;
     state.loadError = error.message;
   } finally {
-    state.ready = true;
+    if (sequence === refreshSequence) state.ready = true;
   }
 }
 
 export function startPolling() {
   stopPolling();
+  if (state.workspaceChanging) return;
+  const generation = pollGeneration;
   const loop = async () => {
     await refresh();
+    if (generation !== pollGeneration) return;
     const fast = state.batch?.running || Object.keys(state.busy).length;
     pollTimer = setTimeout(loop, fast ? 2000 : 15000);
   };
@@ -66,14 +128,17 @@ export function startPolling() {
 }
 
 export function stopPolling() {
+  pollGeneration += 1;
   clearTimeout(pollTimer);
   pollTimer = null;
 }
 
 export function pollSoon() {
   stopPolling();
+  const generation = pollGeneration;
   pollTimer = setTimeout(async () => {
     await refresh();
+    if (generation !== pollGeneration) return;
     startPolling();
   }, 1200);
 }
@@ -87,11 +152,12 @@ export function replaceAccount(account) {
 
 export async function act(accountId, action, work) {
   if (state.busy[accountId]) return undefined;
+  const contextVersion = state.contextVersion;
   state.busy[accountId] = action;
   try {
     return await work();
   } finally {
-    delete state.busy[accountId];
+    if (contextVersion === state.contextVersion) delete state.busy[accountId];
   }
 }
 
@@ -120,5 +186,7 @@ export function checkedToday(account) {
 }
 
 onUnauthorized(() => {
-  if (state.meta) state.meta = { ...state.meta, authed: false };
+  clearWorkspace();
+  if (state.meta) state.meta = { ...state.meta, authed: false, currentUser: null, workspace: null, canSelectWorkspace: false };
+  state.ready = true;
 });

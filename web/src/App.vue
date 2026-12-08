@@ -12,6 +12,7 @@ import SiteDialog from "./components/SiteDialog.vue";
 import CodeDialog from "./components/CodeDialog.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import LoginGate from "./components/LoginGate.vue";
+import PanelIdentity from "./components/PanelIdentity.vue";
 import ToastStack from "./components/ToastStack.vue";
 import { del, post, put } from "./api.js";
 import {
@@ -145,6 +146,21 @@ watch(() => JSON.stringify([state.accounts.map((account) => [account.id, operati
 }, { flush: "sync" });
 watch(selected, () => { for (const controller of operations.values()) controller.abort(); });
 watch(needsLogin, (value) => { if (value) { for (const controller of operations.values()) controller.abort(); cancelVerification(); } });
+watch(() => state.contextVersion, () => {
+  for (const controller of operations.values()) controller.abort();
+  operations.clear();
+  pausedActions.clear();
+  cancelVerification();
+  accountDialog.value = null;
+  detailAccountId.value = "";
+  transferOpen.value = false;
+  siteDialog.value = null;
+  codeAccount.value = null;
+  settingsOpen.value = false;
+  selected.value = "all";
+  query.value = "";
+  filter.value = "all";
+}, { flush: "sync" });
 onBeforeUnmount(() => { for (const controller of operations.values()) controller.abort(); cancelVerification(); });
 
 async function doToggle(account) {
@@ -231,16 +247,20 @@ onMounted(async () => {
         </div>
       </div>
       <div class="top-actions">
-        <button class="btn ghost" type="button" title="导入与导出" @click="transferOpen = true"><Icon name="server" /><span class="hide-sm">导入 / 导出</span></button>
-        <button class="btn ghost" type="button" title="设置" @click="settingsOpen = true"><Icon name="settings" /><span class="hide-sm">设置</span></button>
-        <button class="btn" type="button" @click="openSite()"><Icon name="globe" /><span class="hide-sm">添加站点</span></button>
-        <button class="btn primary" type="button" @click="openAccount()"><Icon name="plus" />添加账号</button>
+        <PanelIdentity v-if="state.meta?.currentUser" />
+        <button class="btn ghost" type="button" title="导入与导出" :disabled="state.workspaceChanging" @click="transferOpen = true"><Icon name="server" /><span class="hide-sm">导入 / 导出</span></button>
+        <button class="btn ghost" type="button" title="设置" :disabled="state.workspaceChanging" @click="settingsOpen = true"><Icon name="settings" /><span class="hide-sm">设置</span></button>
+        <button class="btn" type="button" :disabled="state.workspaceChanging" @click="openSite()"><Icon name="globe" /><span class="hide-sm">添加站点</span></button>
+        <button class="btn primary" type="button" :disabled="state.workspaceChanging" @click="openAccount()"><Icon name="plus" />添加账号</button>
       </div>
     </header>
 
     <p v-if="state.loadError" class="alert danger banner"><Icon name="alert" /><span class="grow">{{ state.loadError }}</span></p>
 
-    <div class="layout">
+    <div v-if="state.workspaceChanging" class="empty" role="status">
+      <Icon name="loader" /><p>正在切换工作区…</p>
+    </div>
+    <div v-else class="layout">
       <aside class="sidebar">
         <SiteNav :selected="selected" @select="selected = $event" @add-site="openSite($event)" @edit-site="openSite('', $event)" />
       </aside>

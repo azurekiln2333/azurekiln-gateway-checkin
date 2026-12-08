@@ -7,12 +7,17 @@ export class ApiError extends Error {
 }
 
 let unauthorizedHandler = null;
+let requestEpoch = 0;
+
+// Responses from a previous authenticated workspace must never reach callers.
+export function invalidateRequests() { requestEpoch += 1; }
 
 export function onUnauthorized(handler) {
   unauthorizedHandler = handler;
 }
 
 export async function api(path, { method = "GET", body } = {}) {
+  const epoch = requestEpoch;
   let response;
   try {
     response = await fetch(path, {
@@ -23,6 +28,7 @@ export async function api(path, { method = "GET", body } = {}) {
       cache: "no-store",
     });
   } catch {
+    if (epoch !== requestEpoch) throw new ApiError("工作区已改变", 0, "CANCELLED");
     throw new ApiError("无法连接本地服务，请确认服务正在运行", 0, "NETWORK");
   }
   let data = null;
@@ -31,6 +37,7 @@ export async function api(path, { method = "GET", body } = {}) {
   } catch {
     data = null;
   }
+  if (epoch !== requestEpoch) throw new ApiError("工作区已改变", 0, "CANCELLED");
   if (!response.ok) {
     const error = new ApiError(data?.error?.message || `请求失败（HTTP ${response.status}）`, response.status, data?.error?.code || "");
     if (response.status === 401 && error.code === "AUTH_REQUIRED") unauthorizedHandler?.();

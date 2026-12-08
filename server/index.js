@@ -164,13 +164,24 @@ export function createApp(options = {}) {
     return run(0);
   };
   const sessions = new Set();
+  const trustedContexts = new WeakMap();
+  const trustedWorkspaceId = options.workspaceId || "";
+  const trustedMode = options.requireTrustedAuth === true;
+  const workspaceRegistry = options.workspaceRegistry || null;
   const allowedHosts = new Set([...LOOPBACK, ...(process.env.ALLOWED_HOSTS || "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean)]);
 
-  const authRequired = Boolean(config.adminPassword);
-  const isAuthed = (req) => !authRequired || sessions.has(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+  const authRequired = trustedMode || Boolean(config.adminPassword);
+  const isAuthed = (req) => {
+    if (trustedMode) {
+      const context = trustedContexts.get(req);
+      return Boolean(context && Object.isFrozen(context)
+        && context.selectedWorkspaceId === trustedWorkspaceId);
+    }
+    return !authRequired || sessions.has(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+  };
 
   function meta(req) {
-    return {
+    const result = {
       version: VERSION,
       now: new Date().toISOString(),
       timezone: store.settings.timezone,
@@ -178,6 +189,25 @@ export function createApp(options = {}) {
       authed: isAuthed(req),
       renewAheadMinutes: config.renewAheadMinutes,
     };
+    if (trustedMode) {
+      const context = trustedContexts.get(req) || null;
+      const principal = context?.principal || null;
+      const oidc = config.auth?.oidc || {};
+      const workspace = context ? workspaceRegistry?.get(context.selectedWorkspaceId) || null : null;
+      Object.assign(result, {
+        loginMethods: { password: config.auth?.passwordEnabled === true, oidc: oidc.enabled === true },
+        currentUser: principal ? {
+          name: principal.name || "",
+          email: principal.email || "",
+          picture: principal.picture || "",
+          provider: "oidc",
+        } : context?.authKind === "password" ? { name: "本地管理员", email: "", picture: "", provider: "password" } : null,
+        isAdmin: context?.authKind === "oidc" && context.isSsoAdmin === true,
+        workspace: workspace ? { id: workspace.id, kind: workspace.kind } : null,
+        canSelectWorkspace: context?.canSelectWorkspace === true,
+      });
+    }
+    return result;
   }
 
   function siteView(site) {
@@ -374,7 +404,11 @@ export function createApp(options = {}) {
 
   function ephemeralBinding(req, res, site, account) {
     let actor;
-    if (authRequired) {
+    if (trustedMode) {
+      const context = trustedContexts.get(req);
+      if (context?.sessionId) actor = `session:${context.sessionId}`;
+      else actor = "session:unauthenticated";
+    } else if (authRequired) {
       actor = `session:${parseCookies(req.headers.cookie)[SESSION_COOKIE]}`;
     } else {
       const cookies = parseCookies(req.headers.cookie);
@@ -756,6 +790,7 @@ export function createApp(options = {}) {
   const routes = [
     ["GET", /^\/api\/health$/, () => ({ ok: true, version: VERSION })],
     ["POST", /^\/api\/auth\/login$/, async (req, res, body) => {
+      if (trustedMode) throw new HttpError(404, "NOT_FOUND", "接口不存在");
       if (!authRequired) return { ok: true };
       if (typeof body.password !== "string" || !constantTimeEqual(body.password, config.adminPassword)) {
         await new Promise((resolve) => setTimeout(resolve, 600));
@@ -767,6 +802,7 @@ export function createApp(options = {}) {
       return { ok: true };
     }, { open: true }],
     ["POST", /^\/api\/auth\/logout$/, (req, res) => {
+      if (trustedMode) throw new HttpError(404, "NOT_FOUND", "接口不存在");
       sessions.delete(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
       res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
       return { ok: true };
@@ -1133,7 +1169,24 @@ export function createApp(options = {}) {
     return fs.createReadStream(file).pipe(res);
   }
 
-  async function handle(req, res) {
+  async function handle(req, res, authContext = null) {
+    if (trustedMode && authContext) {
+      const validPasswordContext = authContext.authKind !== "password"
+        || (authContext.workspaceId === "legacy" && authContext.selectedWorkspaceId === "legacy"
+          && authContext.isSsoAdmin === false && authContext.canSelectWorkspace === false);
+      const validOidcContext = authContext.authKind !== "oidc"
+        || (workspaceRegistry?.get(authContext.workspaceId)?.kind === "user"
+          && (authContext.canSelectWorkspace === true
+            ? authContext.isSsoAdmin === true && Boolean(workspaceRegistry?.get(authContext.selectedWorkspaceId))
+            : authContext.isSsoAdmin !== true && authContext.selectedWorkspaceId === authContext.workspaceId));
+      if (!Object.isFrozen(authContext) || authContext.selectedWorkspaceId !== trustedWorkspaceId
+          || !["password", "oidc"].includes(authContext.authKind)
+          || typeof authContext.sessionId !== "string" || !authContext.sessionId
+          || !validPasswordContext || !validOidcContext) {
+        return send(res, 403, { error: { code: "WORKSPACE_FORBIDDEN", message: "工作区访问被拒绝" } });
+      }
+      trustedContexts.set(req, authContext);
+    }
     const host = hostName(req.headers.host);
     if (!authRequired && !allowedHosts.has(host)) {
       return send(res, 403, { error: { code: "HOST_FORBIDDEN", message: "未设置 ADMIN_PASSWORD 时只允许通过 localhost / 127.0.0.1 访问" } });
@@ -1184,28 +1237,53 @@ export function createApp(options = {}) {
     });
   });
 
-  server.on("close", () => ephemeralSessions.close());
-  return { server, store, engine, scheduler, notifications, config };
+  const close = () => ephemeralSessions.close();
+  server.on("close", close);
+  return {
+    server, store, engine, scheduler, notifications, config,
+    workspaceId: trustedWorkspaceId || null,
+    handle: (req, res, authContext = null) => handle(req, res, authContext),
+    close,
+  };
 }
 
 async function main() {
-  const app = createApp();
-  const { server, scheduler, config, store } = app;
-  if (!LOOPBACK.has(config.host) && !config.adminPassword) {
+  const config = loadConfig();
+  let panel = null;
+  let app;
+  if (config.auth?.oidc?.enabled) {
+    const { createPanel } = await import("./panel.js");
+    panel = await createPanel({ config });
+  } else {
+    app = createApp({ config });
+  }
+  const runtime = panel || app;
+  const { server } = runtime;
+  const scheduler = app?.scheduler;
+  const store = app?.store;
+  if (!LOOPBACK.has(config.host) && !config.adminPassword && !config.auth?.oidc?.enabled) {
     console.warn("[warn] HOST 不是本机地址且未设置 ADMIN_PASSWORD：只有 Host 为 localhost/127.0.0.1 的请求会被接受。");
   }
   server.listen(config.port, config.host, () => {
     console.log(`网关签到 v${VERSION}  http://${LOOPBACK.has(config.host) ? config.host : "127.0.0.1"}:${config.port}`);
-    console.log(`数据目录 ${config.dataDir} · ${store.sites.length} 个站点 · ${store.accounts.length} 个账号 · 时区 ${store.settings.timezone}`);
+    if (store) console.log(`数据目录 ${config.dataDir} · ${store.sites.length} 个站点 · ${store.accounts.length} 个账号 · 时区 ${store.settings.timezone}`);
+    else console.log(`数据目录 ${config.dataDir} · 多用户 SSO 工作区已恢复`);
   });
-  scheduler.start();
+  if (panel) await panel.start();
+  else scheduler.start();
+  let shuttingDown = false;
   const shutdown = () => {
-    scheduler.stop();
-    server.close(() => store.save().then(() => process.exit(0), (error) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    scheduler?.stop();
+    panel?.supervisor.stop();
+    const closeGraphs = () => (panel ? panel.close() : store.save());
+    server.close(() => closeGraphs().then(() => process.exit(0), (error) => {
       console.error(`[shutdown] ${error.message}`);
       process.exit(1);
     }));
-    setTimeout(() => process.exit(0), 3000).unref();
+    // Multi-workspace shutdown drains active credential checkpoints and jobs.
+    if (!panel) setTimeout(() => process.exit(0), 3000).unref();
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

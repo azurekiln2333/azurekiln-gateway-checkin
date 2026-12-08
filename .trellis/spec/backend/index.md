@@ -24,6 +24,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Adapter Verification](./adapter-verification.md) | One-shot answers, public widget metadata and diagnostic masking | Documented |
 | [Account Operations](./account-operations.md) | Account locks, validation, credential checkpoints and durable saves | Defined |
 | [Hosted Delivery](./hosted-delivery.md) | Node/Vue hosted checks, packaging and exact-commit integration evidence | Defined |
+| [Panel Authentication](./panel-auth.md) | OIDC sessions, administrator grants and isolated workspace lifecycle | Defined |
 
 ## Quality check
 
