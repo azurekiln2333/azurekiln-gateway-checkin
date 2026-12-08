@@ -17,8 +17,21 @@ services:
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
       APP_SECRET: "${APP_SECRET:-}"
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      AUTH_MODE: "${AUTH_MODE:-admin-only}"
+      OIDC_ENABLED: "${OIDC_ENABLED:-false}"
+      OIDC_ISSUER: "${OIDC_ISSUER:-}"
+      OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-}"
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
+      OIDC_SCOPE: "${OIDC_SCOPE:-openid profile email roles}"
+      OIDC_PROVIDER_NAME: "${OIDC_PROVIDER_NAME:-SSO}"
+      OIDC_ADMIN_SUBJECTS: "${OIDC_ADMIN_SUBJECTS:-}"
+      OIDC_ADMIN_ROLE_CLAIM: "${OIDC_ADMIN_ROLE_CLAIM:-}"
+      OIDC_ADMIN_ROLE_VALUES: "${OIDC_ADMIN_ROLE_VALUES:-}"
+      AUTH_SESSION_TTL_MS: "${AUTH_SESSION_TTL_MS:-43200000}"
+      AUTH_TRANSACTION_TTL_MS: "${AUTH_TRANSACTION_TTL_MS:-600000}"
     ports:
-      # 保持默认只监听宿主机回环；对外开放前设置 ADMIN_PASSWORD 并配置 HTTPS。
+      # 保持默认只监听宿主机回环；对外访问前配置登录方式与 HTTPS。
       - "${GATEWAY_BIND_HOST:-127.0.0.1}:${GATEWAY_PORT:-21831}:${PORT:-8765}"
     volumes:
       - gateway-data:/data
