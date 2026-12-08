@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { requestJson, cleanMessage, originOf, CookieJar } from "../http.js";
+import { POW_LIMITS, PowError, solvePow } from "../pow.js";
 import { GatewayError, fromUpstream, finiteNumber, formatAmount } from "./common.js";
 import { totp } from "../totp.js";
 
@@ -99,11 +101,11 @@ function headers(ctx, { refresh = false } = {}) {
   return out;
 }
 
-async function call(ctx, method, path, { body, refresh = false } = {}) {
+async function call(ctx, method, path, { body, refresh = false, timeoutMs = ctx.timeoutMs } = {}) {
   try {
     return await requestJson(ctx.site.baseUrl + path, {
       method, headers: headers(ctx, { refresh }), body, jar: ctx.session.cookies,
-      timeoutMs: ctx.timeoutMs, fetchImpl: ctx.fetch,
+      timeoutMs, fetchImpl: ctx.fetch,
     });
   } catch (error) {
     throw fromUpstream(error);
@@ -147,6 +149,78 @@ function factorFailure(ctx, error) {
 /** Sites whose daily credit comes from a fresh password login instead of /api/user/checkin. */
 function loginCheckin(ctx) {
   return ctx.site.info?.loginCheckin === true;
+}
+
+/** Only the inspected modes authorize a proof flow; unknown policy fails closed. */
+function needsPow(ctx) {
+  const info = ctx.site.info || {};
+  if (info.powEnabled !== true) return false;
+  if (info.powMode === "replace" || info.powMode === "supplement") return true;
+  if (info.powMode === "fallback" && typeof info.turnstile === "boolean") return !info.turnstile;
+  throw powFailure(new PowError("POW_INVALID"));
+}
+
+function powFailure(error) {
+  const messages = {
+    POW_INVALID: "站点 PoW 挑战参数无效或超出安全上限",
+    POW_BUSY: "PoW 计算繁忙，请稍后重试",
+    POW_ABORTED: "已取消本次 PoW 验证",
+    POW_TIMEOUT: "本次 PoW 验证超时，请重新操作",
+    POW_EXHAUSTED: "PoW 验证达到计算上限，请重新操作",
+    POW_WORKER_FAILED: "PoW 验证计算失败，请重新操作",
+  };
+  return new GatewayError("attention", messages[error.code] || messages.POW_WORKER_FAILED, { code: error.code });
+}
+
+function powRemaining(ctx, timing) {
+  if (ctx.signal?.aborted) throw new PowError("POW_ABORTED");
+  const remaining = Math.floor(Math.min(
+    timing.deadline - Date.now(), timing.budget - (performance.now() - timing.started),
+  ));
+  if (remaining <= 0) throw new PowError("POW_TIMEOUT");
+  return remaining;
+}
+
+/** Real proof on this server's retained upstream session; never reuse/cache it. */
+async function checkinProof(ctx) {
+  const budget = Math.min(
+    Number.isSafeInteger(ctx.timeoutMs) && ctx.timeoutMs > 0 ? ctx.timeoutMs : POW_LIMITS.defaultTimeoutMs,
+    POW_LIMITS.maxTimeoutMs,
+  );
+  const timing = { budget, started: performance.now(), deadline: Date.now() + budget };
+  try {
+    if (ctx.signal !== undefined && !(ctx.signal instanceof AbortSignal)) throw new PowError("POW_INVALID");
+    const response = await call(ctx, "GET", "/api/user/pow/challenge?action=checkin", {
+      timeoutMs: powRemaining(ctx, timing),
+    });
+    const fields = response.data?.data;
+    // Register the complete fields before validation/formatting can shorten them.
+    ctx.rememberSecrets?.(fields?.challenge_id, fields?.prefix);
+    powRemaining(ctx, timing);
+    if (response.status < 200 || response.status >= 300) {
+      const kind = response.status === 401 ? "auth"
+        : response.status === 429 || response.status >= 500 ? "transient" : "upstream";
+      throw new GatewayError(kind, `读取站点 PoW 挑战失败（HTTP ${response.status}）`);
+    }
+    if (response.data?.success !== true || !fields || typeof fields !== "object" || Array.isArray(fields)) {
+      throw new PowError("POW_INVALID");
+    }
+    const { challenge_id: challengeId, prefix, difficulty } = fields;
+    if (typeof challengeId !== "string" || !challengeId || challengeId.length > 256
+        || /\s|[\u0000-\u001f\u007f]/.test(challengeId)) throw new PowError("POW_INVALID");
+    // No upstream expiry field is assumed: this deadline starts before the GET.
+    const proof = await solvePow({ prefix, difficulty }, {
+      deadlineMs: timing.deadline,
+      timeoutMs: Math.min(powRemaining(ctx, timing), POW_LIMITS.defaultTimeoutMs),
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+    });
+    ctx.rememberSecrets?.(proof.nonce);
+    powRemaining(ctx, timing);
+    return { challengeId, nonce: proof.nonce, timing };
+  } catch (error) {
+    if (error instanceof PowError) throw powFailure(error);
+    throw error;
+  }
 }
 
 function dayKey(timezone, now = Date.now()) {
@@ -422,6 +496,7 @@ export const newapi = {
       customCurrencyRate: finiteNumber(d.custom_currency_exchange_rate),
       checkinEnabled: d.checkin_enabled === true,
       powEnabled: d.pow_enabled === true,
+      powMode: ["replace", "supplement", "fallback"].includes(d.pow_mode) ? d.pow_mode : "",
       loginCheckin: false,
     };
     // Public probe of the standard check-in route: an anonymous denial that names missing
@@ -605,10 +680,21 @@ export const newapi = {
 
   async checkin(ctx) {
     if (loginCheckin(ctx)) return loginCheckinSubmit(ctx);
+    const proof = needsPow(ctx) ? await checkinProof(ctx) : null;
+    let path = "/api/user/checkin";
+    const options = { body: {} };
+    if (proof) {
+      try {
+        options.timeoutMs = powRemaining(ctx, proof.timing);
+      } catch (error) {
+        throw powFailure(error);
+      }
+      path += `?${new URLSearchParams({ pow_challenge: proof.challengeId, pow_nonce: proof.nonce })}`;
+    }
     const answer = turnstileOf(ctx);
     ctx.rememberSecrets?.(answer);
     ctx.creds.turnstile = "";
-    const res = await call(ctx, "POST", withTurnstile("/api/user/checkin", answer), { body: {} });
+    const res = await call(ctx, "POST", withTurnstile(path, answer), options);
     let data;
     try {
       data = unwrap(res, "签到失败");
