@@ -1,35 +1,83 @@
 # Real-site protocol research
 
-Research date: 2026-12-08. The raw anonymous captures are outside the repository at `E:/MyNewProjects/Temp/azurekiln-gateway-checkin-sites-20261208-research/`. They contain public HTML, public JavaScript and public JSON only. No account, password, access token, refresh token, cookie or authenticated request was used for this research.
+Research date: 2026-12-08. The raw anonymous captures are outside the repository at
+`E:/MyNewProjects/Temp/azurekiln-gateway-checkin-sites-20261208-research/`. They contain
+public HTML, public JavaScript and public JSON only. No account, password, access token,
+refresh token or cookie is stored here; the authenticated conclusions were verified with
+throw-away scripts whose output was reduced to the fields listed below.
 
 ## Summary
 
-| Site | Gateway | Public detection | Check-in protocol observed anonymously | Human verification / login notes |
+| Site | Gateway | Public detection | Check-in protocol | Result |
 | --- | --- | --- | --- | --- |
-| `gogo.aiqingxiang.xyz` | Sub2API | `GET /api/v1/settings/public` → site name and `turnstile_enabled:false`; UI route `/check-in` | The lazy-loaded public bundle calls `GET /api/v1/check-in/status` and `POST /api/v1/check-in`; history/calendar are also under `/api/v1/check-in/*`. Bearer authorization is read from the site session. | Public settings show Turnstile disabled, TOTP and Passkey disabled. The bundle stores `auth_token`, `refresh_token` and `token_expires_at`; refresh is `POST /api/v1/auth/refresh` with `{refresh_token}` and returns a rotated pair plus `expires_in`. |
-| `sub.omniai.cc` | Sub2API | `GET /api/v1/settings/public` → OmniAi; custom menu item `daily-checkin` points to `/checkin/`; `turnstile_enabled:false` | The custom page script at `/checkin/calendar.js?v=calendar-20261203.js` calls `GET /api/checkin/status?month=YYYY-MM` and `POST /api/checkin`, with `Authorization: Bearer <auth_token>` from local storage. The status includes `enabled`, `checked_in`, `can_checkin`, reward/balance and calendar fields; POST returns the awarded amount. Anonymous probes returned 401 for these exact paths, confirming they exist. | The custom page is an embedded/external service-style page rather than the standard `/api/v1` check-in UI. Password login and refresh remain the Sub2API `/api/v1/auth/*` family. The anonymous public setting has Turnstile disabled. |
-| `xingchiapi.com` | Sub2API | The public page's config points API calls at `https://api.xingchiapi.com`; the API host answers `GET /api/v1/settings/public` and reports Turnstile enabled and LinuxDO OAuth enabled. | Anonymous probes found no working `/api/v1/check-in/*`, `/api/checkin*`, `/api/check-in*` or `/api/user/checkin*` on the API host. The downloaded public application bundle also contains no user check-in route or check-in service module. The requested `/home` page is the normal authenticated application shell. | Password/OAuth login paths are present in the Sub2API bundle. Turnstile is enabled in public settings. At the anonymous-research stage the check-in endpoint is not established; the adapter must report this as a site-specific attention/unsupported result rather than guess a POST. Live read-only probing will determine whether the account is routed to a private/custom API after login. |
-| `agentrouter.org` | New API | `GET /api/status` → Agent Router; Turnstile is false; public FAQ/announcement says login is required for the daily $25 credit and that logout/login activates it. | The public bundle uses `POST /api/user/login?turnstile=<token>` with `{username,password}` and returns a user object including quota/check-in state. The anonymous `/api/user/checkin` and `/api/user/self` probes are protected. No public bundle call to standard POST check-in was found. The site-specific protocol is login-as-check-in: clear the old session, log in once, then read `/api/user/self` and calculate quota delta. | Turnstile is false in `/api/status`; GitHub/LinuxDO OAuth are enabled publicly. The site explicitly requires a fresh logout/login for the reward, so cached access/refresh sessions must not be reused for the daily operation. |
-| `runanytime.hxi.me` | New API | `GET /api/status` → check-in enabled, password login enabled, Turnstile enabled, PoW enabled, custom quota display and `quota_per_unit:500000`. | Standard New API status is `GET /api/user/checkin?month=YYYY-MM`. The public bundle posts `POST /api/user/checkin?turnstile=<token>&pow_challenge=<id>&pow_nonce=<nonce>`. It obtains PoW with `GET /api/user/pow/challenge?action=checkin`, solves the returned prefix/difficulty, and then sends the challenge pair. Login is `POST /api/user/login?turnstile=<token>` with `{username,password}`; the public encryption-key endpoint is absent. | Both login and check-in can require Turnstile. PoW is enabled and is not the same as Turnstile; the UI computes it in a worker. The gateway must either implement the bounded PoW computation and expose an explicit human Turnstile handoff, or report the exact attention reason without retrying. |
+| `gogo.aiqingxiang.xyz` | Sub2API | `GET /api/v1/settings/public` → site name, `turnstile_enabled:false`; the lazy `/check-in` bundle calls `GET /api/v1/check-in/status` + `POST /api/v1/check-in` | `v1` family: status returns `enabled`, `checked_in_today`, `today_reward`, `base_reward`, `current_streak`, `balance`, `check_in_date`; the POST returns `today_reward` | Live verification: status reported today's check-in already recorded (`checked_in_today:true`), so no POST was sent |
+| `sub.omniai.cc` | Sub2API | `GET /api/v1/settings/public` → OmniAi; custom menu item points at an external `/checkin/` page, yet the site also serves the standard routes | `legacy` family: `GET /api/checkin/status?month=YYYY-MM` returns `checked_in`, `can_checkin`, `balance`, `amount`, `period_key`, `next_reset_at`; `POST /api/checkin` returns `amount` | Live verification: `签到成功 +298` (balance 782.15 → 1,080.15) |
+| `xingchiapi.com` | Sub2API | `GET /api/v1/settings/public` → site name, `turnstile_enabled:true`, `linuxdo_oauth_enabled:true` | `user` family: one route `GET/POST /api/v1/user/checkin` (`{"code":"UNAUTHORIZED"}` without a token). The UI consumes `claimed_today`, `amount`, `total_count`, `total_amount` and the error reason `CHECKIN_ALREADY_CLAIMED` | Blocked for automation: password login answers `400 turnstile verification failed`; the SPA sends `turnstile_token`, read from the login page's Turnstile component |
+| `agentrouter.org` | New API | `GET /api/status` → Agent Router; `turnstile_check:false`; the anonymous `GET /api/user/checkin` answers `success:false "无权进行此操作，权限不足"` | Login-as-check-in: `POST /api/user/login {username,password}` answers the user object including `quota`, `checked_in` and `last_login_time`, and only a fresh password login grants the daily credit. `GET /api/user/checkin` is denied, `POST /api/user/checkin` is not routed (`404 Invalid URL`) | Live verification: `签到成功` via a fresh login; the site's own `checked_in` flag confirms the grant |
+| `runanytime.hxi.me` | New API | `GET /api/status` → `checkin_enabled:true`, `password_login_enabled:true`, `turnstile_check:true`, `pow_enabled:true`, `pow_mode:"replace"`, custom quota display, `quota_per_unit:500000` | Standard `GET/POST /api/user/checkin`, but login is `POST /api/user/login?turnstile=<token>` and the site rejects any token it did not mint | Blocked for automation: `登录失败：Turnstile token 为空 / Turnstile 校验失败`. The same site pairs the standard check-in POST with a Turnstile token and a PoW challenge |
 
-## Common request contract
+## Request contract per family
 
-The three Sub2API deployments use the same authentication family for login and token renewal, but their check-in route base is not uniform. The adapter therefore needs a site capability record rather than assuming that every Sub2API site uses ChatflowsAI's `/api/checkin` pair:
+### Sub2API
 
-- login: `POST /api/v1/auth/login`, JSON `{email,password}` for the known Sub2API family;
-- two-factor completion, where enabled: `POST /api/v1/auth/login/2fa`, JSON `{temp_token,totp_code}`;
-- renewal: `POST /api/v1/auth/refresh`, JSON `{refresh_token}`; successful responses rotate the access and refresh tokens;
-- authenticated requests: `Authorization: Bearer <access_token>` plus the site origin/referer headers;
-- check-in status and submission are capability-selected per site and must preserve the no-repeat POST rule.
+All three Sub2API deployments share one authentication family and differ only in the
+check-in routes, so the adapter stores a capability record in `site.info`:
 
-The two New API deployments use the standard login/session family, but the operation differs:
+- login: `POST /api/v1/auth/login`, JSON `{email, password}` (optionally `turnstile_token`);
+- two-factor completion: `POST /api/v1/auth/login/2fa`, JSON `{temp_token, totp_code}`;
+- renewal: `POST /api/v1/auth/refresh`, JSON `{refresh_token}`; the answer rotates the access
+  and refresh tokens, so the new pair is stored immediately;
+- authenticated calls: `Authorization: Bearer <access_token>` with `Origin`, `Referer` and
+  `X-User-UI-Request: 1`;
+- check-in route families, in detection order:
 
-- standard site: query `/api/user/checkin?month=YYYY-MM`, submit `/api/user/checkin` with optional site-specific query values, and read `/api/user/self` for quota display;
-- login-as-check-in site: discard old access/cookie state, submit a fresh login, read `/api/user/self` before and after, and treat a successful login as the daily check-in. The local status is based on the recorded current-day successful login, not on replaying a check-in POST.
+| Variant | Status | Submit | Reward field |
+| --- | --- | --- | --- |
+| `legacy` | `GET /api/checkin/status` | `POST /api/checkin` | `amount` |
+| `v1` | `GET /api/v1/check-in/status` | `POST /api/v1/check-in` | `today_reward` |
+| `user` | `GET /api/v1/user/checkin` | `POST /api/v1/user/checkin` | `amount` |
+
+Detection is anonymous: a route family is recognised when its status endpoint answers with
+`code:0` or `code:401` (`404`/`405` means the family is absent). A site that keeps check-in
+on an external page therefore yields `info.checkin = null`, which the UI shows as
+"未发现签到接口" and the account reports as a human step instead of guessing a POST.
+
+### New API
+
+- standard site: `GET /api/user/checkin?month=YYYY-MM` → `{enabled, min_quota, max_quota,
+  stats:{checked_in_today, records}}`; `POST /api/user/checkin` → `{quota_awarded,
+  checkin_date}`; duplicates answer `success:false`;
+- login-as-check-in site: `GET /api/user/checkin` answers `success:false` with a
+  permission message even anonymously, which is the public detection signal. The adapter then
+  clears the cached cookies/token, performs one fresh `POST /api/user/login`, and reads the
+  balance before and after to compute the reward. `GET /api/user/self` may be fronted by a
+  WAF that answers HTML, so the login snapshot is used when it cannot be read;
+- authenticated calls: `session` cookie (or `Authorization: Bearer <access_token>`) plus
+  `New-Api-User: <id>`;
+- session-token forks additionally expose `/api/user/login/encryption-key`, the RSA-OAEP +
+  AES-GCM password envelope and `POST /api/user/auth/refresh` with `X-Auth-Session`.
+
+## Human-verification limits
+
+Two of the five sites cannot be driven headlessly by design:
+
+1. `xingchiapi.com` requires a Cloudflare Turnstile token on `POST /api/v1/auth/login`. The
+   site's own login view sends it as the `turnstile_token` field; a token can only be minted
+   by a browser session.
+2. `runanytime.hxi.me` requires a Turnstile token on `POST /api/user/login` and, for the
+   standard check-in, a second token plus a proof-of-work challenge pair
+   (`pow_challenge`, `pow_nonce`) obtained from `/api/user/pow/challenge`.
+
+Both are reported as `attention` with the site's own wording so the interface can tell the
+user to log in on the site and add the account in token mode. No challenge is fabricated and
+no request is retried with a guessed token.
 
 ## Evidence and limitations
 
-- Public response status evidence is retained in each site's `manifest.json` and `public-route-results.jsonl` in the temporary research directory.
-- A 401 from an authenticated status route establishes the route without exposing account data; it is not evidence that a credential can pass.
-- The xingchi API host returned 404 for all anonymously tested check-in route families. This is an unresolved site-specific protocol and must remain visible to the UI until an authenticated, read-only probe supplies additional evidence.
-- Public Turnstile site keys are configuration identifiers, not credentials; their literal values are intentionally omitted from repository documentation.
+- Public response status evidence is retained in each site's `manifest.json` in the temporary
+  research directory; authenticated conclusions were reproduced with the repository adapters
+  through throw-away scripts in the live temporary directory.
+- A `401` from an authenticated status route establishes the route without exposing account
+  data; it is not evidence that a credential can pass.
+- Public Turnstile site keys are configuration identifiers, not credentials; their literal
+  values are intentionally omitted from repository documentation.

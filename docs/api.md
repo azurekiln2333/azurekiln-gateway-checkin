@@ -31,12 +31,21 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
     usdExchangeRate?: number | null,
     customCurrencySymbol?: string,
     customCurrencyRate?: number | null,
-    checkin?: boolean | null
+    // Sub2API：匿名探测得到的签到路由族；null 表示站点把签到放在外部页面
+    checkin?: { variant: "legacy" | "v1" | "user" } | null,
+    // New API
+    checkinEnabled?: boolean,
+    powEnabled?: boolean,
+    loginCheckin?: boolean
   }
 }
 ```
 
 `info` 由对应网关的站点探测结果产生；不同站点支持的字段不同。站点创建时服务也会保存 `baseUrl`、`name`、`createdAt`。
+
+`checkin.variant` 通过匿名探测站点状态接口判定：`legacy` 为 `/api/checkin/*`，`v1` 为 `/api/v1/check-in/*`，`user` 为同时承担状态和领取的单一 `/api/v1/user/checkin`。若运行中发现路由族已迁移，适配器会重新探测并就地更新该字段。
+
+`info.loginCheckin` 表示该 New API 站点的每日奖励来自“重新登录”而不是签到接口：标准签到接口对谁都返回权限错误，因此无需凭据即可公开识别。站点编辑对话框可以手动覆盖该开关。
 
 ### Account（`Engine.view()` 公共视图）
 
@@ -84,6 +93,13 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
   attention: string | null,
   needCode: boolean,
   busy: boolean,
+  mark: {
+    day?: string,
+    at?: string,
+    rewardText?: string | null,
+    quota?: number,
+    quotaAt?: string
+  } | null,
   history: [
     {
       at: string,
@@ -94,6 +110,8 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
   ]
 }
 ```
+
+`mark.day` 是最近一次成功“登录即签到”的本地日期（按 `settings.timezone`），所以读取状态不会触发登录、不会消耗奖励。`mark.quota` 是适配器最近一次读到的余额，用于计算下次奖励，并在站点拒绝读取个人信息时仍能展示余额。
 
 `session.state` 的判断使用是否有 Access Token/Cookie 以及 `expiresAt`；`issuedAt` 是会话签发或最近一次登录/续期时记录的时间。`autoRenew` 表示当前凭证可用的自动续期路径：Sub2API 使用 Refresh Token，New API 使用刷新 Cookie，密码可作为登录兜底；没有可用路径时为 `null`。`needCode` 只有在服务端保存了尚未过期的两步验证待完成流程时才为 `true`。`busy` 表示该账号当前有串行操作。
 
@@ -190,13 +208,13 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 | 方法 | 路径 | 请求体 | 成功响应 |
 | --- | --- | --- | --- |
 | `POST` | `/api/sites/probe` | `{ gateway: "auto" | "sub2api" | "newapi", baseUrl: string }` | `{ gateway, baseUrl, name, info }` |
-| `POST` | `/api/sites` | `{ gateway: "sub2api" | "newapi", baseUrl: string, name?: string, force?: boolean }` | `{ site }` |
-| `PUT` | `/api/sites/:id` | `{ name?: string, baseUrl?: string, reprobe?: boolean }` | `{ site }` |
+| `POST` | `/api/sites` | `{ gateway: "sub2api" | "newapi", baseUrl: string, name?: string, force?: boolean, loginCheckin?: boolean }` | `{ site }` |
+| `PUT` | `/api/sites/:id` | `{ name?: string, baseUrl?: string, reprobe?: boolean, loginCheckin?: boolean }` | `{ site }` |
 | `DELETE` | `/api/sites/:id` | 无 | `{ ok: true }`，同时删除该站点下的全部账号 |
 
 `baseUrl` 会规范化为 HTTPS 站点地址并去掉末尾 `/api` 或 `/api/v1`；仅允许回环地址使用 HTTP。`POST /api/sites/probe` 的 `gateway: "auto"` 依次尝试两个已配置网关并返回识别出的网关，不能产生第三种网关。创建站点时会自动探测；只有显式传入 `force: true` 才会在探测失败时仍保存站点。相同网关和地址不能重复添加。
 
-更新站点时只有非空 `name` 才会替换显示名称；`reprobe: true` 会重新探测并在成功时更新 `info`。
+更新站点时只有非空 `name` 才会替换显示名称；`reprobe: true` 会重新探测并在成功时更新 `info`。`loginCheckin` 只对 `newapi` 站点有效，保存在 `site.info.loginCheckin`；重新探测会保留手动设置的 `loginCheckin`。
 
 ### 账号
 
