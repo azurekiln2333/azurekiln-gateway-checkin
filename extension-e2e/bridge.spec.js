@@ -83,11 +83,17 @@ async function browserFixture() {
   expect(manifest.host_permissions).toBeUndefined();
   const toolbar = async (page) => {
     await page.bringToFront();
-    const pageCdp = await context.newCDPSession(page);
-    const { targetInfo } = await pageCdp.send("Target.getTargetInfo");
+    const { targetInfos } = await cdp.send("Target.getTargets", {
+      filter: [{ type: "tab", exclude: false }, { exclude: true }],
+    });
+    // triggerAction requires the browser's tab target, not its renderer page.
+    const tabs = targetInfos.filter((target) => target.type === "tab" && target.url === page.url());
+    expect(tabs, "exactly one tab target for the approved page").toHaveLength(1);
     const popupPromise = context.waitForEvent("page", { timeout: 10000 });
+    // Observe failure immediately; awaiting the original promise still rejects.
+    void popupPromise.catch(() => {});
     console.log("Hosted extension fixture: invoking the real toolbar action");
-    await cdp.send("Extensions.triggerAction", { id, targetId: targetInfo.targetId });
+    await cdp.send("Extensions.triggerAction", { id, targetId: tabs[0].targetId });
     const popup = await popupPromise;
     await popup.waitForURL(`chrome-extension://${id}/popup.html`, { timeout: 10000 });
     await popup.waitForLoadState("domcontentloaded");
