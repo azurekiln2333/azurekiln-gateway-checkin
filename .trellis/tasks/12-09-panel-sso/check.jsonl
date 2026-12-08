@@ -1,0 +1,3 @@
+{"file":".trellis/spec/guides/cloud-delivery.md","reason":"Exact-head hosted gate"}
+{"file":".trellis/tasks/12-09-panel-sso/design.md","reason":"Auth and isolation boundaries"}
+{"file":".trellis/tasks/12-09-panel-sso/research/interface.md","reason":"Exact public contract and permission matrix"}

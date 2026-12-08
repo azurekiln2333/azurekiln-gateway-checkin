@@ -1,0 +1,4 @@
+{"file":".trellis/spec/guides/cloud-delivery.md","reason":"Hosted-only validation"}
+{"file":".trellis/spec/backend/account-operations.md","reason":"Preserve persistence/locks"}
+{"file":".trellis/spec/backend/notifications.md","reason":"Isolated notifications"}
+{"file":".trellis/tasks/12-09-panel-sso/research/interface.md","reason":"Authoritative auth factory, tenancy seam and public metadata contract"}
