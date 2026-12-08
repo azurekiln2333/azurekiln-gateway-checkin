@@ -75,7 +75,7 @@ export class Engine {
     if (!site) throw new GatewayError("attention", "账号所属站点已被删除");
     const secrets = this.store.secrets(account);
     const notes = [];
-    return {
+    const ctx = {
       site,
       timezone: this.store.settings.timezone,
       timeoutMs: this.config.requestTimeoutMs,
@@ -107,6 +107,13 @@ export class Engine {
         return value && value.expiresAt > Date.now() ? value : null;
       },
     };
+    ctx.checkpoint = async () => {
+      // Preview/one-shot contexts must never write durable state or activity.
+      if (this.store.account(account.id) !== account) return;
+      this.persist(account, ctx);
+      await this.store.save();
+    };
+    return ctx;
   }
 
   persist(account, ctx) {
@@ -150,8 +157,10 @@ export class Engine {
     if (adapter.canRefresh(ctx)) {
       try {
         await adapter.refresh(ctx);
+        await ctx.checkpoint();
         return;
       } catch (error) {
+        if (error.code === "STORE_WRITE_FAILED") throw error;
         lastError = error;
         if (error.kind !== "auth") {
           if (has && !expired && !force) return;
@@ -161,6 +170,7 @@ export class Engine {
     }
     if (adapter.canLogin(ctx)) {
       await adapter.login(ctx);
+      await ctx.checkpoint();
       return;
     }
     if (has && !expired && !force) return;
@@ -298,11 +308,12 @@ export class Engine {
       try {
         if (code || adapter.canLogin(ctx)) {
           await adapter.login(ctx, { code: String(code).trim() });
+          await ctx.checkpoint();
         } else {
           await this.ensure(ctx, adapter, { force: true });
         }
         await this.readStatus(account, ctx, adapter).catch((error) => {
-          if (error.kind === "attention" || error.kind === "auth") throw error;
+          if (error.code === "STORE_WRITE_FAILED" || error.kind === "attention" || error.kind === "auth") throw error;
         });
         this.clearAttention(account);
       } catch (error) {
@@ -346,10 +357,13 @@ export class Engine {
       try {
         ctx = this.context(account);
         const adapter = this.adapter(ctx.site);
-        if (adapter.canLogin(ctx) && !adapter.hasSession(ctx)) await adapter.login(ctx);
+        if (adapter.canLogin(ctx) && !adapter.hasSession(ctx)) {
+          await adapter.login(ctx);
+          await ctx.checkpoint();
+        }
         await this.authed(ctx, adapter, () => adapter.identify(ctx));
         await this.readStatus(account, ctx, adapter).catch((error) => {
-          if (error.kind === "auth" || error.kind === "attention") throw error;
+          if (error.code === "STORE_WRITE_FAILED" || error.kind === "auth" || error.kind === "attention") throw error;
           account.status = null;
         });
         this.clearAttention(account);
