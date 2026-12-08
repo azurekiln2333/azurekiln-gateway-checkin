@@ -458,16 +458,17 @@ export const newapi = {
         const twoFa = methods.some((item) => item?.method === "2fa" && item.available !== false);
         if (!flow) throw new GatewayError("upstream", "登录验证响应缺少 flow_token");
         if (!twoFa) throw new GatewayError("attention", "站点只允许 Passkey 验证，无法自动登录；请改用「令牌」方式添加");
+        // Save before the inline POST too: its own challenge answer may be needed.
+        ctx.setPending({ type: "flow", token: flow, expiresAt: Date.now() + FLOW_WINDOW_MS });
         const value = otp();
         if (!value) {
-          ctx.setPending({ type: "flow", token: flow, expiresAt: Date.now() + FLOW_WINDOW_MS });
           throw new GatewayError("attention", "该账号开启了两步验证：填写 2FA 密钥可全自动登录，或输入一次验证码", { needCode: true });
         }
         data = await completeFlow(ctx, flow, value);
       } else if (data.require_2fa === true) {
+        ctx.setPending({ type: "legacy", token: "cookie", expiresAt: Date.now() + FLOW_WINDOW_MS });
         const value = otp();
         if (!value) {
-          ctx.setPending({ type: "legacy", token: "cookie", expiresAt: Date.now() + FLOW_WINDOW_MS });
           throw new GatewayError("attention", "该账号开启了两步验证：填写 2FA 密钥可全自动登录，或输入一次验证码", { needCode: true });
         }
         data = await completeLegacy2fa(ctx, value);
