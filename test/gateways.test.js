@@ -310,6 +310,96 @@ test("New API: login-as-check-in is detected and can be toggled per site", async
   }
 });
 
+test("New API login-as-check-in: a granted login marks the day and later ignores extra logins", async () => {
+  const state = { logins: 0, quota: 500000, grantedToday: false };
+  const routes = {
+    "GET /api/status": () => json(200, { success: true, data: { system_name: "Agent Router", turnstile_check: false } }),
+    // Anonymous probe: no permission -> login-as-check-in deployment.
+    "GET /api/user/checkin": () => json(200, { success: false, message: "无权进行此操作，权限不足" }),
+    "POST /api/user/login": () => {
+      state.logins += 1;
+      // The first login of the day grants the credit; every later login grants nothing.
+      const granted = !state.grantedToday;
+      if (granted) {
+        state.grantedToday = true;
+        state.quota += 250000;
+      }
+      return json(200, { success: true, data: { id: 9, username: "bob", quota: state.quota, checked_in: granted } }, ["session=s-1"]);
+    },
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 9, username: "bob", quota: state.quota } }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const { app } = tempApp(fetchImpl);
+  const http = await listen(app);
+  try {
+    const { data: { site } } = await http.call("POST", "/api/sites", { gateway: "newapi", baseUrl: "https://agentrouter.org" });
+    assert.equal(site.info.loginCheckin, true);
+    // Saving the account already performs the first (rewarding) login.
+    let res = await http.call("POST", "/api/accounts", { siteId: site.id, username: "bob", password: "pw" });
+    assert.equal(res.data.verify.ok, true, res.data.verify.message);
+    const id = res.data.account.id;
+    assert.equal(res.data.account.status.checkedIn, true, "the signup login already earned today's reward");
+    // A check-in right after must report today as done, not spend an unrewarded login.
+    const before = state.logins;
+    res = await http.call("POST", `/api/accounts/${id}/checkin`);
+    assert.equal(res.status, 200);
+    assert.equal(res.data.account.lastRun.result, "already");
+    assert.equal(res.data.account.status.checkedIn, true);
+    assert.equal(state.logins, before, "an already-claimed day must not trigger another login");
+  } finally {
+    await http.close();
+  }
+});
+
+test("New API login-as-check-in: a plain login without a grant is not a check-in", async () => {
+  const state = { quota: 500000 };
+  const routes = {
+    "GET /api/status": () => json(200, { success: true, data: { system_name: "Agent Router", turnstile_check: false } }),
+    "GET /api/user/checkin": () => json(200, { success: false, message: "无权进行此操作，权限不足" }),
+    // Standard user shape: no `checked_in` flag and the balance does not move.
+    "POST /api/user/login": () => json(200, { success: true, data: { id: 9, username: "bob", quota: state.quota } }, ["session=s-1"]),
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 9, username: "bob", quota: state.quota } }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const { app } = tempApp(fetchImpl);
+  const http = await listen(app);
+  try {
+    const { data: { site } } = await http.call("POST", "/api/sites", { gateway: "newapi", baseUrl: "https://agentrouter.org" });
+    let res = await http.call("POST", "/api/accounts", { siteId: site.id, username: "bob", password: "pw" });
+    const id = res.data.account.id;
+    res = await http.call("POST", `/api/accounts/${id}/checkin`);
+    assert.equal(res.status, 200);
+    assert.equal(res.data.account.lastRun.result, "attention", "a login that granted nothing must not look like a check-in");
+    assert.equal(res.data.account.status?.checkedIn ?? false, false);
+  } finally {
+    await http.close();
+  }
+});
+
+test("New API login-as-check-in: an unreadable balance cannot prove a reward", async () => {
+  const routes = {
+    "GET /api/status": () => json(200, { success: true, data: { system_name: "Agent Router", turnstile_check: false } }),
+    "GET /api/user/checkin": () => json(200, { success: false, message: "无权进行此操作，权限不足" }),
+    "POST /api/user/login": () => json(200, { success: true, data: { id: 9, username: "bob" } }, ["session=s-1"]),
+    // The profile endpoint is behind a WAF and answers HTML, so the delta stays unknown.
+    "GET /api/user/self": () => new Response("<html>blocked</html>", { status: 200, headers: new Headers({ "Content-Type": "text/html" }) }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const { app } = tempApp(fetchImpl);
+  const http = await listen(app);
+  try {
+    const { data: { site } } = await http.call("POST", "/api/sites", { gateway: "newapi", baseUrl: "https://agentrouter.org" });
+    let res = await http.call("POST", "/api/accounts", { siteId: site.id, username: "bob", password: "pw" });
+    const id = res.data.account.id;
+    res = await http.call("POST", `/api/accounts/${id}/checkin`);
+    assert.equal(res.status, 200);
+    assert.equal(res.data.account.lastRun.result, "attention");
+    assert.equal(res.data.account.status?.checkedIn ?? false, false);
+  } finally {
+    await http.close();
+  }
+});
+
 function rawRequest(port, { method = "GET", path: pathname = "/", headers = {} }) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port, method, path: pathname, headers }, (res) => {

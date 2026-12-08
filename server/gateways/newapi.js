@@ -216,7 +216,15 @@ function adopt(ctx, data) {
       ctx.mark.quota = quota;
       ctx.mark.quotaAt = new Date().toISOString();
     }
-    if (typeof user.checked_in === "boolean") ctx.mark.granted = user.checked_in;
+    if (typeof user.checked_in === "boolean") {
+      ctx.mark.granted = user.checked_in;
+      // The grant is today-only: stamp the day so a later status read reports the account
+      // as already checked in instead of offering another reward login.
+      if (user.checked_in === true) {
+        ctx.mark.day = dayKey(ctx.timezone, nowMs(ctx));
+        ctx.mark.at = new Date().toISOString();
+      }
+    }
   }
   if (!s.accessToken && !s.cookies.size) throw new GatewayError("upstream", "登录成功，但站点没有返回会话");
 }
@@ -235,34 +243,15 @@ function quotaText(quota, info = {}) {
   return `$${formatAmount(usd)}`;
 }
 
-function currentMonth(timezone, now = Date.now()) {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit" })
-    .formatToParts(new Date(now));
-  const get = (type) => parts.find((item) => item.type === type)?.value;
-  return `${get("year")}-${get("month")}`;
-}
-
 /**
- * The upstream day may differ from the panel day by one, so a check-in record for
- * "today" can live in the panel's previous or next month. Return the panel month
- * first so the common case needs a single request.
+ * The upstream computes `month` itself (`time.Now().Format("2006-01")`) and
+ * derives `checked_in_today` from an exact date match on its own clock. Asking
+ * without `month` therefore returns the very month that holds upstream-today,
+ * so no panel-side month guessing is needed.
  */
-function candidateMonths(ctx) {
-  const now = nowMs(ctx);
-  const months = [];
-  for (const offset of [0, -1, 1]) {
-    const month = currentMonth(ctx.timezone, now + offset * 86400000);
-    if (!months.includes(month)) months.push(month);
-  }
-  return months;
-}
-
-/** Date keys the upstream could call "today" when it runs on another clock. */
-function todayWindow(ctx) {
-  const now = nowMs(ctx);
-  const days = new Set();
-  for (const offset of [-1, 0, 1]) days.add(dayKey(ctx.timezone, now + offset * 86400000));
-  return days;
+async function readCheckin(ctx) {
+  const res = await call(ctx, "GET", "/api/user/checkin");
+  return unwrap(res, "查询签到状态失败");
 }
 
 async function completeFlow(ctx, flowToken, code) {
@@ -346,16 +335,18 @@ async function loginCheckinSubmit(ctx) {
   // profile/status read, so a rotated cookie cannot be lost mid-operation.
   await ctx.checkpoint?.();
   // A login answer may carry a real quota or a zero placeholder; only a positive value is a
-  // trustworthy post-login balance, otherwise re-read the profile.
+  // trustworthy post-login balance, otherwise re-read the profile. A failed re-read leaves
+  // `after` unknown, which cannot prove a reward.
   const reported = finiteNumber(loginData?.quota);
   const after = reported !== null && reported > 0 ? reported : await quotaOf(ctx).catch(() => null);
   const delta = before !== null && after !== null ? after - before : null;
-  const rewardText = delta !== null && delta > 0 ? `+${quotaText(delta, ctx.site.info)}` : null;
+  const grew = delta !== null && delta > 0;
+  const rewardText = grew ? `+${quotaText(delta, ctx.site.info)}` : null;
   const at = new Date().toISOString();
-  const granted = loginData?.checked_in;
-  // Report a login that earned nothing before recording the mark, so a failure can never
-  // look like today's check-in on the next status read.
-  if (granted === false && rewardText === null) {
+  // A successful login is not itself a reward. Require the site's explicit grant flag or a
+  // real quota increase; otherwise report a human step so the day mark is never stamped.
+  const granted = loginData?.checked_in === true;
+  if (!granted && !grew) {
     throw new GatewayError("attention", "重新登录没有带来今日奖励：站点可能要求网页端登录或人机验证，请手动签到");
   }
   if (ctx.mark) {
@@ -529,39 +520,15 @@ export const newapi = {
 
   async status(ctx) {
     if (loginCheckin(ctx)) return loginCheckinStatus(ctx);
-    const months = candidateMonths(ctx);
-    const today = todayWindow(ctx);
-    const records = [];
     let data = null;
     let disabledMessage = "";
-    // The upstream computes `checked_in_today` from an exact date match, and a
-    // record only ever carries the upstream's own day. So the newest record is
-    // today's reward *only if every month that could hold that day was read*.
-    let complete = true;
-    for (let index = 0; index < months.length; index += 1) {
-      const res = await call(ctx, "GET", `/api/user/checkin?month=${months[index]}`);
-      let page;
-      try {
-        page = unwrap(res, "查询签到状态失败");
-      } catch (error) {
-        const unavailable = error.kind === "missing" || (error.kind === "upstream" && DISABLED.test(error.raw || ""));
-        if (unavailable) {
-          if (index === 0) {
-            disabledMessage = error.kind === "missing" ? "该站点版本没有签到功能" : "站点未开启签到功能";
-            data = null;
-          }
-          break;
-        }
-        // Only the panel month is authoritative for existence; any other failure
-        // makes today's record unverified, so we must not attribute an old one.
-        if (index === 0) throw error;
-        complete = false;
-        break;
-      }
-      if (index === 0) data = page;
-      const stats = page.stats && typeof page.stats === "object" ? page.stats : {};
-      if (Array.isArray(stats.records)) {
-        for (const item of stats.records) if (item && typeof item === "object") records.push(item);
+    try {
+      data = await readCheckin(ctx);
+    } catch (error) {
+      if (error.kind === "missing" || (error.kind === "upstream" && DISABLED.test(error.raw || ""))) {
+        disabledMessage = error.kind === "missing" ? "该站点版本没有签到功能" : "站点未开启签到功能";
+      } else {
+        throw error;
       }
     }
     let balanceText = null;
@@ -580,11 +547,11 @@ export const newapi = {
     const stats = data.stats && typeof data.stats === "object" ? data.stats : {};
     const enabled = data.enabled !== false;
     const checkedIn = stats.checked_in_today === true;
+    const records = Array.isArray(stats.records) ? stats.records.filter((item) => item && typeof item === "object") : [];
+    // The list is the upstream's own current month and `checked_in_today` is an exact
+    // date match, so when it is true the newest record *is* today's reward.
     const latest = records.reduce((best, item) => (String(item.checkin_date || "") > String(best?.checkin_date || "") ? item : best), null);
-    const latestDate = latest ? String(latest.checkin_date || "") : "";
-    // Trust the newest record only when every candidate month was read and its
-    // date can be the upstream "today"; otherwise it may be an older day's reward.
-    const todayRecord = checkedIn && complete && latest && today.has(latestDate) ? latest : null;
+    const todayRecord = checkedIn ? latest : null;
     const min = finiteNumber(data.min_quota);
     const max = finiteNumber(data.max_quota);
     return {
@@ -592,11 +559,11 @@ export const newapi = {
       checkedIn,
       canCheckin: enabled && !checkedIn,
       balanceText,
-      todayRewardText: checkedIn && todayRecord ? `+${quotaText(todayRecord.quota_awarded, ctx.site.info)}` : null,
+      todayRewardText: todayRecord ? `+${quotaText(todayRecord.quota_awarded, ctx.site.info)}` : null,
       rewardRangeText: min !== null && max !== null
         ? (min === max ? quotaText(min, ctx.site.info) : `${quotaText(min, ctx.site.info)} – ${quotaText(max, ctx.site.info)}`)
         : null,
-      periodKey: checkedIn && todayRecord?.checkin_date ? String(todayRecord.checkin_date).slice(0, 32) : null,
+      periodKey: todayRecord?.checkin_date ? String(todayRecord.checkin_date).slice(0, 32) : null,
       checkedInAt: null,
       nextResetAt: null,
       message: enabled ? null : "站点未开启签到功能",

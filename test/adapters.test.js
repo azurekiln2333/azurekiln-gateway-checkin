@@ -377,20 +377,12 @@ test("New API stops login instead of downgrading when the capability fails", asy
   }
 });
 
-test("New API maps today's reward to the upstream month, not the panel month", async () => {
+test("New API asks the upstream for its own month and maps today's reward", async () => {
   const routes = {
-    "GET /api/user/checkin": ({ search }) => {
-      const month = search.get("month");
-      if (month === "2027-02") {
-        return json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
-          stats: { checked_in_today: true, records: [{ checkin_date: "2027-02-28", quota_awarded: 500000 }] } } });
-      }
-      if (month === "2027-03") {
-        return json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
-          stats: { checked_in_today: true, records: [{ checkin_date: "2027-03-01", quota_awarded: 1000000 }] } } });
-      }
-      return json(404, null);
-    },
+    // No `month` argument: the upstream defaults to its own current month, which
+    // by construction contains upstream-today. The record list is upstream-dated.
+    "GET /api/user/checkin": () => json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
+      stats: { checked_in_today: true, records: [{ checkin_date: "2027-02-27", quota_awarded: 500000 }, { checkin_date: "2027-03-01", quota_awarded: 1000000 }] } } }),
     "GET /api/user/self": () => json(200, { success: true, data: { id: 5, quota: 2000000 } }),
   };
   const { fetchImpl, calls } = fakeFetch(routes);
@@ -404,75 +396,52 @@ test("New API maps today's reward to the upstream month, not the panel month", a
   assert.equal(status.checkedIn, true);
   assert.equal(status.todayRewardText, "+$2");
   assert.equal(status.periodKey, "2027-03-01");
-  assert.ok(calls.some((call) => call.search.get("month") === "2027-03"), "must query the upstream month too");
+  const call = calls.find((entry) => entry.key === "GET /api/user/checkin");
+  assert.equal(call.search.get("month"), null, "must let the upstream choose its own month");
 });
 
-test("New API never exposes an older reward when a neighbouring month is unreadable", async () => {
+test("New API ignores the record list when the upstream reports no check-in today", async () => {
   const routes = {
-    "GET /api/user/checkin": ({ search }) => {
-      if (search.get("month") === "2027-02") {
-        return json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
-          stats: { checked_in_today: true, records: [{ checkin_date: "2027-02-27", quota_awarded: 500000 }] } } });
-      }
-      return json(500, { success: false, message: "boom" });
-    },
+    "GET /api/user/checkin": () => json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
+      stats: { checked_in_today: false, records: [{ checkin_date: "2027-02-27", quota_awarded: 500000 }] } } }),
     "GET /api/user/self": () => json(200, { success: true, data: { id: 5, quota: 2000000 } }),
   };
   const { fetchImpl } = fakeFetch(routes);
   const site = { baseUrl: "https://utc.example.com", info: { quotaPerUnit: 500000, quotaDisplayType: "USD" } };
-  const context = adapterContext(site, {
-    fetch: fetchImpl, timezone: "America/Los_Angeles",
-    session: { accessToken: "at", userId: "5" },
-    now: () => Date.parse("2027-03-01T00:05:00Z"),
-  });
+  const context = adapterContext(site, { fetch: fetchImpl, session: { accessToken: "at", userId: "5" } });
   const status = await newapi.status(context);
-  assert.equal(status.checkedIn, true);
-  assert.equal(status.canCheckin, false);
-  assert.equal(status.todayRewardText, null, "an unread neighbour month must not expose an older reward");
+  assert.equal(status.checkedIn, false);
+  assert.equal(status.canCheckin, true);
+  assert.equal(status.todayRewardText, null, "yesterday's record must not become today's reward");
   assert.equal(status.periodKey, null);
 });
 
-test("New API shows today's reward when every candidate month was read", async () => {
-  const routes = {
-    "GET /api/user/checkin": ({ search }) => {
-      if (search.get("month") === "2027-02") {
-        return json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
-          stats: { checked_in_today: true, records: [{ checkin_date: "2027-02-27", quota_awarded: 500000 }] } } });
-      }
-      return json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
-        stats: { checked_in_today: true, records: [] } } });
-    },
-    "GET /api/user/self": () => json(200, { success: true, data: { id: 5, quota: 2000000 } }),
-  };
-  const { fetchImpl } = fakeFetch(routes);
-  const site = { baseUrl: "https://utc.example.com", info: { quotaPerUnit: 500000, quotaDisplayType: "USD" } };
-  const context = adapterContext(site, {
-    fetch: fetchImpl, timezone: "America/Los_Angeles",
-    session: { accessToken: "at", userId: "5" },
-    now: () => Date.parse("2027-03-01T00:05:00Z"),
-  });
-  const status = await newapi.status(context);
-  assert.equal(status.checkedIn, true);
-  assert.equal(status.todayRewardText, "+$1");
-  assert.equal(status.periodKey, "2027-02-27");
-});
-
-test("New API forwards a one-time Turnstile result from ctx.creds to login and check-in", async () => {
+test("New API forwards a one-time Turnstile result from ctx.creds", async () => {
   const routes = {
     "GET /api/user/login/encryption-key": () => json(404, null),
     "POST /api/user/login": () => json(200, { success: true, data: { access_token: "at", session: { sid: "s" }, user: { id: 1 } } }, ["session=x"]),
-    "GET /api/user/checkin": () => json(200, { success: true, data: { enabled: true, stats: { checked_in_today: false, records: [] } } }),
-    "POST /api/user/checkin": () => json(200, { success: true, data: { quota_awarded: 1000, checkin_date: "2027-03-01" } }),
   };
   const { fetchImpl, calls } = fakeFetch(routes);
   const site = { baseUrl: "https://ts.example.com", info: { turnstile: true } };
   const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw", turnstile: "TS-TOKEN" }, session: { accessToken: "at" } });
   await newapi.login(context);
-  await newapi.checkin(context);
-  const login = calls.find((call) => call.key === "POST /api/user/login");
-  const checkin = calls.find((call) => call.key === "POST /api/user/checkin");
-  assert.equal(login.search.get("turnstile"), "TS-TOKEN");
-  assert.equal(checkin.search.get("turnstile"), "TS-TOKEN");
+  assert.equal(calls.find((call) => call.key === "POST /api/user/login").search.get("turnstile"), "TS-TOKEN");
+});
+
+test("New API turns a consumed Turnstile answer into a fresh attention request", async () => {
+  // A Turnstile answer is spent by the first POST. A second call with the same value
+  // must surface as an attention request, never as a silent success.
+  const routes = {
+    "GET /api/user/checkin": () => json(200, { success: true, data: { enabled: true, stats: { checked_in_today: false, records: [] } } }),
+    "POST /api/user/checkin": () => json(200, { success: false, message: "Turnstile verification failed, please refresh and try again!" }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const site = { baseUrl: "https://ts.example.com", info: { turnstile: true } };
+  const context = adapterContext(site, { fetch: fetchImpl, creds: { turnstile: "SPENT-TOKEN" }, session: { accessToken: "at" } });
+  await assert.rejects(
+    () => newapi.checkin(context),
+    (error) => error.kind === "attention" && error.needTurnstile === true && error.turnstileKind === "checkin",
+  );
 });
 
 test("New API forwards Turnstile for a token-mode account instead of refusing", async () => {

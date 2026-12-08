@@ -208,7 +208,10 @@ export function createMockUpstream(gateway) {
         checked_in_at: account.checkedIn ? new Date().toISOString() : null,
         next_reset_at: new Date(Date.now() + 86400000).toISOString(),
       });
-      if (!/^\d{4}-\d{2}$/.test(url.searchParams.get("month") || "")) return fail(res, 400, "month is required");
+      // Real New API defaults `month` to its own current month; honour that instead of
+      // demanding the parameter, so the adapter need not guess a month at all.
+      const month = url.searchParams.get("month") || day().slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(month)) return fail(res, 400, "month is malformed");
       return ok(res, { enabled: account.enabled, min_quota: 100000, max_quota: 500000,
         stats: { checked_in_today: account.checkedIn,
           records: account.checkedIn ? [{ checkin_date: day(), quota_awarded: 250000 }] : [] } });
