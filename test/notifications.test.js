@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.js";
+import { Scheduler, nextRunAt, zonedToUtc } from "../server/scheduler.js";
 
 // Synthetic credentials accepted only by the injected transport.
 const WEBHOOK = "https://notify.example.test/receive?key=synthetic-webhook-key";
@@ -379,6 +380,177 @@ test("daily summary keeps latest scheduled counts/reasons, waits for work and se
   await restarted.app.notifications.tick(Date.now());
   await restarted.app.notifications.flush();
   assert.equal(restarted.deliveries.length, 0, "no duplicate daily summary after restart");
+});
+
+test("nominal scheduled dates survive cross-midnight retries and restart", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T15:49:00Z") }); // 23:49 Shanghai
+  t.mock.method(Math, "random", () => 0);
+  const h = harness();
+  await h.app.notifications.update({ ...webhookOnly(), events: {
+    failure: false, attention: false, dailySummary: true, summaryTime: "23:59",
+  } });
+  const entry = account(h.app);
+  entry.schedule.time = "23:55";
+  await h.app.scheduler.reschedule(entry);
+  assert.equal(entry.scheduleRunDate, "2026-12-08");
+  t.mock.timers.setTime(Date.parse("2026-12-08T15:55:00Z"));
+  h.app.scheduler.lastSweep = Date.now();
+  await h.app.scheduler.tick();
+  assert.equal(entry.retry, 1);
+  assert.equal(entry.nextRunAt, "2026-12-08T16:00:00.000Z");
+  assert.equal(entry.scheduleRunDate, "2026-12-08", "retry keeps the original plan date");
+  t.mock.timers.setTime(Date.parse("2026-12-08T15:59:00Z"));
+  await h.app.scheduler.tick();
+  assert.equal(h.deliveries.length, 0, "summary waits for the prior-day retry");
+
+  t.mock.timers.setTime(Date.parse("2026-12-08T16:01:00Z")); // December 9
+  const restarted = harness({ dataDir: h.dataDir });
+  const restored = restarted.app.store.account(entry.id);
+  assert.equal(restored.scheduleRunDate, "2026-12-08");
+  assert.equal(restored.retry, 1);
+  // Retry once more after midnight, then restart again before its final success.
+  restarted.app.scheduler.lastSweep = Date.now();
+  await restarted.app.scheduler.tick();
+  assert.equal(restored.retry, 2);
+  assert.equal(restored.scheduleRunDate, "2026-12-08");
+  assert.equal(restarted.deliveries.length, 0);
+  t.mock.timers.setTime(Date.parse(restored.nextRunAt));
+  const finished = harness({ dataDir: h.dataDir });
+  finished.mode.result = "success";
+  finished.app.scheduler.lastSweep = Date.now();
+  await finished.app.scheduler.tick();
+  const finalAccount = finished.app.store.account(entry.id);
+  assert.equal(finalAccount.retry, 0);
+  assert.equal(finalAccount.scheduleRunDate, "2026-12-09");
+  assert.equal(finished.app.notifications.state.daily["2026-12-08"][entry.id].result, "success");
+  assert.equal(finished.app.notifications.state.daily["2026-12-09"], undefined);
+  assert.equal(finished.deliveries.length, 1);
+  assert.deepEqual(finished.deliveries[0].body.summary, {
+    date: "2026-12-08", success: 1, already: 0, failed: 0, failures: [],
+  });
+  await finished.app.notifications.tick();
+  assert.equal(finished.deliveries.length, 1);
+  const again = harness({ dataDir: h.dataDir });
+  await again.app.notifications.tick();
+  assert.equal(again.deliveries.length, 0, "prior-day summary receipt survives restart");
+});
+
+test("jitter beyond midnight retains its nominal date and the next evening", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T15:40:00Z") });
+  t.mock.method(Math, "random", () => 0.5); // 30 of 0..60 minutes
+  const h = harness();
+  await h.app.notifications.update({ ...webhookOnly(), events: {
+    failure: false, attention: false, dailySummary: true, summaryTime: "23:59",
+  } });
+  const entry = account(h.app);
+  entry.schedule = { enabled: true, time: "23:50", jitter: 60 };
+  await h.app.scheduler.reschedule(entry);
+  assert.equal(entry.nextRunAt, "2026-12-08T16:20:00.000Z");
+  assert.equal(entry.scheduleRunDate, "2026-12-08", "do not derive nominal date from jittered nextRunAt");
+  assert.equal(typeof nextRunAt("23:50", "Asia/Shanghai", Date.now(), 60, () => 0.5), "number");
+  t.mock.timers.setTime(Date.parse("2026-12-08T15:59:00Z"));
+  await h.app.notifications.tick();
+  assert.equal(h.deliveries.length, 0, "nominal-day jittered work still blocks its summary");
+  const restarted = harness({ dataDir: h.dataDir });
+  assert.equal(restarted.app.store.account(entry.id).scheduleRunDate, "2026-12-08");
+  t.mock.timers.setTime(Date.parse("2026-12-08T16:20:01Z"));
+  t.mock.method(Math, "random", () => 0);
+  restarted.mode.result = "success";
+  restarted.app.scheduler.lastSweep = Date.now();
+  await restarted.app.scheduler.tick();
+  const restored = restarted.app.store.account(entry.id);
+  assert.equal(restored.nextRunAt, "2026-12-09T15:50:00.000Z", "base R14 keeps the next local evening eligible");
+  assert.equal(restored.scheduleRunDate, "2026-12-09");
+  assert.equal(restarted.deliveries.length, 1);
+  assert.equal(restarted.deliveries[0].body.summary.date, "2026-12-08");
+  assert.equal(restarted.deliveries[0].body.summary.success, 1);
+  const again = harness({ dataDir: h.dataDir });
+  await again.app.notifications.tick();
+  assert.equal(again.deliveries.length, 0);
+  restored.schedule.enabled = false;
+  await restarted.app.scheduler.reschedule(restored);
+  assert.equal(restored.nextRunAt, null);
+  assert.equal(restored.scheduleRunDate, null);
+});
+
+test("scheduled engine entry snapshots the date before an async reschedule", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T16:10:00Z") });
+  const h = harness();
+  const entry = account(h.app);
+  entry.scheduleRunDate = "2026-12-08";
+  h.mode.result = "success";
+  const readStatus = h.app.engine.readStatus.bind(h.app.engine);
+  t.mock.method(h.app.engine, "readStatus", async (...args) => {
+    entry.scheduleRunDate = "2026-12-09";
+    return readStatus(...args);
+  });
+  // Change the live plan before the exclusive callback starts, then again
+  // inside upstream work; neither mutation may relabel this occurrence.
+  const scheduled = h.app.engine.checkin(entry.id, "schedule");
+  entry.scheduleRunDate = "2026-12-10";
+  await scheduled;
+  assert.equal(h.app.notifications.state.daily["2026-12-08"][entry.id].result, "success");
+  assert.equal(h.app.notifications.state.daily["2026-12-09"], undefined);
+  await h.app.notifications.flush();
+});
+
+test("prior-day summaries ignore unrelated next-day work but wait on their occurrence", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T16:10:00Z") });
+  const h = harness();
+  await h.app.notifications.update({ ...webhookOnly(), events: { dailySummary: true, summaryTime: "23:59" } });
+  const entry = account(h.app);
+  entry.scheduleRunDate = "2026-12-08";
+  h.app.notifications.enqueueResult(entry, "success", "schedule");
+  await h.app.notifications.flush();
+  entry.nextRunAt = new Date(Date.now() + 60000).toISOString();
+  await h.app.notifications.tick();
+  assert.equal(h.deliveries.length, 0);
+  entry.scheduleRunDate = "2026-12-09";
+  entry.retry = 1;
+  h.app.scheduler.running.add(entry.id);
+  try {
+    await h.app.notifications.tick();
+    assert.equal(h.deliveries.length, 1, "next-day busy/retry work does not hold yesterday");
+    assert.equal(h.deliveries[0].body.summary.date, "2026-12-08");
+  } finally { h.app.scheduler.running.clear(); }
+});
+
+test("notification metadata preserves the base DST and overlapping-tick rules", async (t) => {
+  assert.equal(zonedToUtc({ year: 2027, month: 3, day: 14, hour: 2, minute: 30 }, "America/New_York"),
+    Date.parse("2027-03-14T07:30:00Z"));
+  assert.equal(zonedToUtc({ year: 2027, month: 3, day: 14, hour: 3, minute: 30 }, "America/New_York"),
+    Date.parse("2027-03-14T07:30:00Z"));
+  assert.equal(zonedToUtc({ year: 2024, month: 10, day: 6, hour: 2, minute: 15 }, "Australia/Lord_Howe"),
+    Date.parse("2024-10-05T15:45:00Z"));
+  const first = nextRunAt("01:30", "America/New_York", Date.parse("2027-11-07T04:00:00Z"));
+  assert.equal(first, Date.parse("2027-11-07T05:30:00Z"));
+  assert.equal(nextRunAt("01:30", "America/New_York", first), Date.parse("2027-11-08T06:30:00Z"));
+  assert.equal(nextRunAt("invalid", "UTC"), null);
+
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T00:00:01Z") });
+  const accounts = ["first", "second"].map((id) => ({ id, nextRunAt: "2026-12-08T00:00:00Z",
+    scheduleRunDate: "2026-12-08", schedule: { enabled: true, time: "08:00", jitter: 0 } }));
+  const runs = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const scheduler = new Scheduler({
+    engine: { checkin: async (id) => {
+      runs.push(id);
+      if (id === "first") await gate;
+      return { lastRun: { result: "success" } };
+    }, sweep: async () => {} },
+    store: { accounts, settings: { timezone: "Asia/Shanghai" }, save: async () => {} },
+    config: { renewIntervalMinutes: 10 }, log: quiet,
+  });
+  scheduler.lastSweep = Date.now();
+  const pending = scheduler.tick();
+  try { await scheduler.tick(); }
+  finally { release(); await pending; }
+  assert.deepEqual(runs, ["first", "second"]);
+  for (const item of accounts) {
+    assert.equal(item.nextRunAt, "2026-12-09T00:00:00.000Z");
+    assert.equal(item.scheduleRunDate, "2026-12-09");
+  }
 });
 
 test("failed config commits never activate and concurrent updates preserve receipts", async (t) => {

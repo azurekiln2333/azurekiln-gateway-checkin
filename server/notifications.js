@@ -198,13 +198,14 @@ export class NotificationService {
     return { ok: result.ok, channel, message: result.ok ? "测试通知已发送" : result.message };
   }
 
-  captureResult(account, result, source = "manual", { message, safeMessage } = {}) {
+  captureResult(account, result, source = "manual", { message, safeMessage, scheduleRunDate = account.scheduleRunDate } = {}) {
     const at = this.now();
     const safe = (value) => this.safeText(value, safeMessage);
     const reason = safe(message || (result === "attention" ? account.attention : account.lastRun?.message) || "签到失败");
     const site = this.store.site(account.siteId);
     const accountInfo = { id: account.id, label: safe(account.label), siteId: account.siteId, siteName: safe(site?.name), gateway: site?.gateway || "" };
-    const date = dayKey(at, this.store.settings.timezone);
+    const date = source === "schedule" && /^\d{4}-\d{2}-\d{2}$/.test(scheduleRunDate || "")
+      ? scheduleRunDate : dayKey(at, this.store.settings.timezone);
     const event = result === "attention" ? "attention" : result === "failed" ? "failure" : null;
     const payload = { event, title: event === "attention" ? "网关签到 · 需要处理" : "网关签到 · 签到失败", message: reason,
       at: new Date(at).toISOString(), account: accountInfo };
@@ -276,23 +277,26 @@ export class NotificationService {
     return this.enqueue(async () => {
       const time = parseClock(this.state.events.summaryTime);
       if (!this.state.events.dailySummary || !time) return;
-      const date = dayKey(now, this.store.settings.timezone);
+      const today = dayKey(now, this.store.settings.timezone);
       const parts = zonedParts(now, this.store.settings.timezone);
-      if (parts.hour * 60 + parts.minute < time.hour * 60 + time.minute || !this.ready(date, now)) return;
-      const records = Object.entries(this.state.daily[date] || {});
-      const summary = { date, success: 0, already: 0, failed: 0, failures: [] };
-      for (const [accountId, item] of records) {
-        summary[item.result] += 1;
-        if (item.result === "failed") summary.failures.push({ accountId, label: item.label, reason: item.reason });
-      }
-      const message = `每日签到汇总（${date}）：成功 ${summary.success}，已签 ${summary.already}，失败 ${summary.failed}`
-        + (summary.failures.length ? `。失败原因：${summary.failures.map((item) => `${item.label || item.accountId}：${item.reason}`).join("；")}` : "。");
-      const payload = { event: "dailySummary", title: "网关签到 · 每日汇总", message, at: new Date(now).toISOString(), summary };
-      for (const channel of CHANNELS) {
-        const prepared = this.prepareChannel(channel);
-        if (!prepared || this.state.sent[`${channel}:${date}`] !== undefined) continue;
-        await this.store.save({ notificationReceipt: { kind: "sent", key: `${channel}:${date}`, at: now } });
-        await this.sendChannel(channel, payload, { prepared });
+      const dates = [...new Set([...Object.keys(this.state.daily), today])].filter((date) => date <= today).sort();
+      for (const date of dates) {
+        if ((date === today && parts.hour * 60 + parts.minute < time.hour * 60 + time.minute) || !this.ready(date, now)) continue;
+        const records = Object.entries(this.state.daily[date] || {});
+        const summary = { date, success: 0, already: 0, failed: 0, failures: [] };
+        for (const [accountId, item] of records) {
+          summary[item.result] += 1;
+          if (item.result === "failed") summary.failures.push({ accountId, label: item.label, reason: item.reason });
+        }
+        const message = `每日签到汇总（${date}）：成功 ${summary.success}，已签 ${summary.already}，失败 ${summary.failed}`
+          + (summary.failures.length ? `。失败原因：${summary.failures.map((item) => `${item.label || item.accountId}：${item.reason}`).join("；")}` : "。");
+        const payload = { event: "dailySummary", title: "网关签到 · 每日汇总", message, at: new Date(now).toISOString(), summary };
+        for (const channel of CHANNELS) {
+          const prepared = this.prepareChannel(channel);
+          if (!prepared || this.state.sent[`${channel}:${date}`] !== undefined) continue;
+          await this.store.save({ notificationReceipt: { kind: "sent", key: `${channel}:${date}`, at: now } });
+          await this.sendChannel(channel, payload, { prepared });
+        }
       }
       this.prune(now);
       await this.store.save();
@@ -300,12 +304,15 @@ export class NotificationService {
   }
 
   ready(date, now) {
-    if (this.scheduler?.running.size) return false;
     for (const account of this.store.accounts) {
       if (account.enabled === false || !account.schedule?.enabled) continue;
-      if (this.scheduler?.engine.isBusy(account.id) || account.busy || (account.retry || 0) > 0) return false;
       const next = account.nextRunAt ? Date.parse(account.nextRunAt) : 0;
-      if (next && (next <= now || dayKey(next, this.store.settings.timezone) === date)) return false;
+      const runDate = account.scheduleRunDate || (next ? dayKey(next, this.store.settings.timezone) : null);
+      // Today's unrelated work must not hold a completed prior-day summary.
+      if (runDate && runDate > date) continue;
+      if (this.scheduler?.running.has(account.id) || this.scheduler?.engine.isBusy(account.id)
+          || account.busy || (account.retry || 0) > 0) return false;
+      if (next && (next <= now || runDate === date)) return false;
     }
     return true;
   }

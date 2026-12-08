@@ -40,10 +40,14 @@ function offsetAt(ms, timeZone) {
 /** Convert a wall-clock time in `timeZone` to a UTC epoch (ms). */
 export function zonedToUtc({ year, month, day, hour = 0, minute = 0 }, timeZone) {
   const guess = Date.UTC(year, month - 1, day, hour, minute);
-  let result = guess - offsetAt(guess, timeZone);
-  const second = guess - offsetAt(result, timeZone);
-  if (second !== result) result = second;
-  return result;
+  const initialOffset = offsetAt(guess, timeZone);
+  const first = guess - initialOffset;
+  const second = guess - offsetAt(first, timeZone);
+  // Preserve the base R15 gap rule without moving valid or repeated times.
+  if (first !== second && offsetAt(second, timeZone) === initialOffset) {
+    return Math.max(first, second);
+  }
+  return second;
 }
 
 export function dayKey(ms, timeZone) {
@@ -58,19 +62,27 @@ export function parseClock(value) {
 
 /**
  * Next run strictly after `now`: today's HH:MM (plus a random delay of
- * 0..jitter minutes) if still ahead, otherwise tomorrow's.
+ * 0..jitter minutes) if still ahead, otherwise tomorrow's. Keep the public
+ * number/null return value; the scheduler also retains the nominal local date.
  */
-export function nextRunAt(clock, timeZone, now = Date.now(), jitterMinutes = 0, random = Math.random) {
+export function nextRunAt(clock, timeZone, now = Date.now(), jitterMinutes = 0, random = Math.random, options = {}) {
+  return nextRunPlan(clock, timeZone, now, jitterMinutes, random, options)?.at ?? null;
+}
+
+function nextRunPlan(clock, timeZone, now, jitterMinutes, random, { previousRunAt = -Infinity } = {}) {
   const time = parseClock(clock);
   if (!time) return null;
   const jitterMs = Math.floor(random() * (Math.max(0, jitterMinutes) + 1)) * 60000;
   const today = zonedParts(now, timeZone);
   for (let add = 0; add < 3; add += 1) {
     const date = new Date(Date.UTC(today.year, today.month - 1, today.day + add));
-    const at = zonedToUtc({
+    const scheduledAt = zonedToUtc({
       year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), ...time,
-    }, timeZone) + jitterMs;
-    if (at > now) return at;
+    }, timeZone);
+    // R14 skips already-consumed nominal times, not the next local day's plan.
+    if (scheduledAt <= previousRunAt) continue;
+    const at = scheduledAt + jitterMs;
+    if (at > now) return { at, date: date.toISOString().slice(0, 10) };
   }
   return null;
 }
@@ -92,10 +104,11 @@ export class Scheduler {
     for (const account of this.store.accounts) {
       if (account.schedule?.enabled && !account.nextRunAt) this.reschedule(account, { save: false });
     }
-    this.store.save();
-    this.timers.push(setInterval(() => void this.tick(), 20000));
+    this.store.save().catch((error) => this.log.error(`[scheduler] ${error.message}`));
+    const tick = () => void this.tick().catch((error) => this.log.error(`[scheduler] ${error.message}`));
+    this.timers.push(setInterval(tick, 20000));
     // First tick shortly after start: catches up on runs missed while stopped.
-    this.timers.push(setTimeout(() => void this.tick(), 3000));
+    this.timers.push(setTimeout(tick, 3000));
     for (const timer of this.timers) timer.unref?.();
   }
 
@@ -107,28 +120,28 @@ export class Scheduler {
     this.timers = [];
   }
 
-  reschedule(account, { save = true, after = Date.now() } = {}) {
-    if (!account.schedule?.enabled || account.enabled === false) {
-      account.nextRunAt = null;
-    } else {
-      const at = nextRunAt(account.schedule.time, this.store.settings.timezone, after, account.schedule.jitter || 0);
-      account.nextRunAt = at ? new Date(at).toISOString() : null;
-    }
+  reschedule(account, { save = true, after = Date.now(), previousRunAt } = {}) {
+    const plan = account.schedule?.enabled && account.enabled !== false
+      ? nextRunPlan(account.schedule.time, this.store.settings.timezone, after,
+        account.schedule.jitter || 0, Math.random, { previousRunAt }) : null;
+    account.nextRunAt = plan ? new Date(plan.at).toISOString() : null;
+    account.scheduleRunDate = plan?.date ?? null;
     account.retry = 0;
-    if (save) this.store.save();
+    if (save) return this.store.save();
   }
 
-  rescheduleAll() {
+  rescheduleAll({ save = true } = {}) {
     for (const account of this.store.accounts) this.reschedule(account, { save: false });
-    this.store.save();
+    if (save) return this.store.save();
   }
 
   async tick() {
     const now = Date.now();
-    const due = this.store.accounts.filter((account) => account.enabled !== false
-      && account.schedule?.enabled && account.nextRunAt && Date.parse(account.nextRunAt) <= now
-      && !this.running.has(account.id));
-    for (const account of due) {
+    for (const account of [...this.store.accounts]) {
+      // R14 rechecks due time after awaiting an earlier account in this tick.
+      const previousRunAt = Date.parse(account.nextRunAt);
+      if (account.enabled === false || !account.schedule?.enabled
+          || !(previousRunAt <= now) || this.running.has(account.id)) continue;
       this.running.add(account.id);
       try {
         const updated = await this.engine.checkin(account.id, "schedule");
@@ -137,13 +150,14 @@ export class Scheduler {
         if (result === "failed" && retry < RETRY_DELAYS_MIN.length) {
           account.nextRunAt = new Date(Date.now() + RETRY_DELAYS_MIN[retry] * 60000).toISOString();
           account.retry = retry + 1;
-          this.store.save();
+          await this.store.save();
         } else {
-          this.reschedule(account);
+          await this.reschedule(account, { previousRunAt });
         }
       } catch (error) {
         this.log.error(`[scheduler] ${account.id}: ${error.message}`);
-        this.reschedule(account);
+        if (error.code === "STORE_WRITE_FAILED") throw error;
+        await this.reschedule(account, { previousRunAt });
       } finally {
         this.running.delete(account.id);
       }
