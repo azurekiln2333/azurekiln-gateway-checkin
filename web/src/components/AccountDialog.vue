@@ -32,6 +32,9 @@ const form = reactive({
 const showPassword = ref(false);
 const saving = ref(false);
 const result = ref(null);
+const verification = reactive({ code: "" });
+const pendingAction = ref("");
+const codeValid = computed(() => /^[A-Za-z0-9][A-Za-z0-9-]{3,62}$/.test(verification.code.trim()));
 
 const site = computed(() => state.sites.find((item) => item.id === form.siteId) || null);
 const gateway = computed(() => site.value?.gateway || "sub2api");
@@ -40,8 +43,10 @@ const groups = computed(() => ["sub2api", "newapi"].map((id) => ({
   id, label: GATEWAY_LABEL[id], sites: state.sites.filter((item) => item.gateway === id),
 })).filter((group) => group.sites.length));
 
-watch(() => form.siteId, () => {
+watch(() => [form.siteId, form.authMode, form.username, form.password, form.totp, form.userId, form.accessToken, form.refreshToken], () => {
   result.value = null;
+  pendingAction.value = "";
+  verification.code = "";
 });
 
 const keep = (field) => (editing.value && has.value[field] ? "已保存，留空则保持不变" : "");
@@ -66,6 +71,7 @@ function payload() {
     if (form.accessToken.trim()) body.accessToken = form.accessToken.trim();
     if (form.refreshToken.trim()) body.refreshToken = form.refreshToken.trim();
   }
+  if (verification.code.trim()) body.code = verification.code.trim();
   return body;
 }
 
@@ -76,11 +82,15 @@ async function save() {
     return;
   }
   saving.value = true;
+  const continuing = pendingAction.value === "save";
+  pendingAction.value = "save";
   result.value = null;
   try {
+    const body = payload();
+    if (continuing) body.verify = true;
     const response = editing.value
-      ? await put(`/api/accounts/${current.value.id}`, payload())
-      : await post("/api/accounts", payload());
+      ? await put(`/api/accounts/${current.value.id}`, body)
+      : await post("/api/accounts", body);
     replaceAccount(response.account);
     current.value = response.account;
     const verify = response.verify;
@@ -97,6 +107,7 @@ async function save() {
   } catch (error) {
     result.value = { ok: false, message: error.message, unsaved: true };
   } finally {
+    verification.code = "";
     saving.value = false;
   }
 }
@@ -107,14 +118,16 @@ async function queryOnce() {
     toast("请先选择站点", "warning");
     return;
   }
+  pendingAction.value = "preview";
   saving.value = true;
   result.value = null;
   try {
     const preview = await post("/api/accounts/preview", payload());
     result.value = previewResult(preview, "临时查询");
   } catch (error) {
-    result.value = { ok: false, message: `临时查询失败：${error.message}` };
+    result.value = { ok: false, ephemeral: true, message: `临时查询失败：${error.message}` };
   } finally {
+    verification.code = "";
     saving.value = false;
   }
 }
@@ -126,14 +139,16 @@ async function checkinOnce() {
     toast("请先选择站点", "warning");
     return;
   }
+  pendingAction.value = "checkin-once";
   saving.value = true;
   result.value = null;
   try {
     const done = await post("/api/accounts/checkin-once", payload());
     result.value = { ...previewResult(done, "临时签到"), checkedInAt: done.checkedInAt };
   } catch (error) {
-    result.value = { ok: false, message: `临时签到失败：${error.message}` };
+    result.value = { ok: false, ephemeral: true, message: `临时签到失败：${error.message}` };
   } finally {
+    verification.code = "";
     saving.value = false;
   }
 }
@@ -142,6 +157,7 @@ function previewResult(preview, label) {
   if (!preview.ok) {
     return {
       ok: false,
+      ephemeral: true,
       message: `${label}未完成（未保存任何内容）：${preview.message}`,
       account: { needTurnstile: preview.needTurnstile, turnstileKind: preview.turnstileKind, needCode: preview.needCode },
     };
@@ -152,7 +168,14 @@ function previewResult(preview, label) {
     status.balanceText ? `余额 ${status.balanceText}` : "",
     status.todayRewardText || status.rewardRangeText || "",
   ].filter(Boolean).join(" · ");
-  return { ok: true, message: `${label}成功（未保存任何内容）：${lines || "无更多信息"}` };
+  return { ok: true, ephemeral: true, message: `${label}成功（未保存任何内容）：${lines || "无更多信息"}` };
+}
+
+async function continueVerification() {
+  if (result.value?.account?.needCode && !codeValid.value) return;
+  if (pendingAction.value === "preview") await queryOnce();
+  else if (pendingAction.value === "checkin-once") await checkinOnce();
+  else if (pendingAction.value === "save") await save();
 }
 
 async function removeTotp() {
@@ -297,7 +320,7 @@ async function removeTotp() {
 
       <div class="field">
         <label for="acc-label">备注 <span class="muted small">（可选）</span></label>
-        <input id="acc-label" v-model="form.label" class="input" maxlength="40" placeholder="例如：主号、小号" />
+        <input id="acc-label" v-model="form.label" class="input" maxlength="60" placeholder="例如：主号、小号" />
       </div>
 
       <div v-if="result" class="alert" :class="result.unsaved ? 'danger' : result.ok ? 'success' : ''">
@@ -305,10 +328,22 @@ async function removeTotp() {
         <span class="grow">
           <template v-if="result.unsaved">未保存：{{ result.message }}</template>
           <template v-else-if="result.ok">{{ result.message }}</template>
+          <template v-else-if="result.ephemeral">{{ result.message }}</template>
           <template v-else>账号已保存，但验证没有通过：{{ result.message }}</template>
-          <template v-if="result.account?.needTurnstile">在账号详情里粘贴站点返回的人机验证结果即可继续。</template>
+          <template v-if="result.account?.needTurnstile">人机验证续接等待站点授权的验证窗口接入；当前没有可用的内嵌验证。</template>
         </span>
       </div>
+      <section v-if="result?.ephemeral && result.account?.needCode" class="form-section">
+        <div class="section-title"><Icon name="shield" />两步验证</div>
+        <div class="field">
+          <label for="acc-code">验证码或恢复码</label>
+          <input id="acc-code" v-model="verification.code" class="input mono" autocomplete="one-time-code" spellcheck="false" maxlength="63" @keydown.enter.prevent="continueVerification" />
+          <span class="hint">临时登录最多保留 5 分钟；验证后继续刚才的操作，不保存账号。</span>
+        </div>
+        <button class="btn primary" type="button" :disabled="saving || !codeValid" @click="continueVerification">
+          <Icon :name="saving ? 'loader' : 'check'" />验证并继续
+        </button>
+      </section>
     </template>
 
     <template v-if="state.sites.length" #footer>

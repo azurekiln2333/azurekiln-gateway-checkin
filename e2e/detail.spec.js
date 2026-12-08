@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { test, expect } from "./fixtures.js";
+import { test, expect, control } from "./fixtures.js";
 import { PASSWORD, UPSTREAMS } from "./test-data.js";
-import { accountCard, addSub2Account } from "./helpers.js";
+import { accountCard, addSub2Account, addSite, addAccount } from "./helpers.js";
 
 // The drawer is the account detail surface restored from the legacy page.
 test("账号详情抽屉显示签到日历、时间线和凭证详情", async ({ page }) => {
@@ -27,6 +27,30 @@ test("账号详情抽屉显示签到日历、时间线和凭证详情", async ({
   await expect(drawer).toContainText("下次重置");
   await drawer.getByLabel("关闭", { exact: true }).click();
   await expect(drawer).toBeHidden();
+});
+
+test("首次打开详情时上游历史已签到日也计入日历与次数", async ({ page, request }) => {
+  await addSite(page, "newapi");
+  await control(request, "newapi", { username: "alice", checkedIn: true });
+  const card = await addAccount(page, "newapi", { label: "上游日历账号", totp: "" });
+  await card.locator("h3").click();
+  const drawer = page.getByRole("dialog", { name: "上游日历账号", exact: true });
+  await expect(drawer.locator(".calendar-cell.checked")).toHaveCount(1);
+  await expect(drawer).toContainText("最近 30 天已签到 1 次");
+});
+
+test("未知站点时钟的缓存过期后卡片和详情均恢复手动签到入口", async ({ page, request }) => {
+  await addSite(page, "newapi");
+  await control(request, "newapi", { username: "alice", checkedIn: true });
+  const card = await addAccount(page, "newapi", { label: "过期缓存账号", totp: "" });
+  await expect(card.getByRole("button", { name: "今日已签", exact: true })).toBeDisabled();
+  await page.clock.install({ time: Date.now() });
+  await page.clock.setFixedTime(Date.now() + 120000);
+  await card.locator("h3").click();
+  const drawer = page.getByRole("dialog", { name: "过期缓存账号", exact: true });
+  await expect(drawer.getByRole("button", { name: "立即签到", exact: true })).toBeEnabled();
+  await drawer.getByRole("button", { name: "刷新状态", exact: true }).click();
+  await expect(card.getByRole("button", { name: "立即签到", exact: true })).toBeEnabled();
 });
 
 // Export is the only path that hands out credentials, and it must be a download.

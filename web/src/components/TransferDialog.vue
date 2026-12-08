@@ -34,8 +34,26 @@ function readLegacy() {
     } catch {
       return { key, error: "旧版账号数据不是有效的 JSON，已跳过。" };
     }
+    if (!Array.isArray(parsed) && parsed?.version !== (key === LEGACY_KEYS[1] ? 1 : 2)) {
+      return { key, error: "旧版账号数据版本不受支持，数据未改动。" };
+    }
     const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.accounts) ? parsed.accounts : null;
     if (!list || !list.length) continue;
+    if (key === LEGACY_KEYS[1]) {
+      const fixedSite = "https://ai.chatflowsai.com";
+      const invalid = list.some((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)
+          || (Object.hasOwn(item, "provider") && item.provider !== "chatflows")) return true;
+        if (!Object.hasOwn(item, "site")) return false;
+        try {
+          const url = new URL(item.site);
+          const pathname = url.pathname.replace(/\/+$/, "").replace(/\/api$/i, "").replace(/\/+$/, "");
+          return url.origin !== fixedSite || Boolean(pathname || url.username || url.password || url.search || url.hash);
+        } catch { return true; }
+      });
+      if (invalid) return { key, error: "旧版 v1 账号包含无效的提供方或站点，数据未改动。" };
+      return { key, accounts: list.map((item) => ({ ...item, provider: "chatflows", site: fixedSite })) };
+    }
     return { key, accounts: list };
   }
   return null;

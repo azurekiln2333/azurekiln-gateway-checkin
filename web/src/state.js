@@ -1,6 +1,5 @@
 import { reactive } from "vue";
 import { api, onUnauthorized } from "./api.js";
-import { dayKey } from "./format.js";
 
 export const state = reactive({
   ready: false,
@@ -100,27 +99,16 @@ export function siteOf(account) {
   return state.sites.find((site) => site.id === account.siteId) || null;
 }
 
-/**
- * Status is stale once its reset time passed. Without an upstream reset time the
- * upstream's own calendar decides freshness: `lastCheckinDate` / `periodKey` are
- * the site's day keys, so a panel time zone ahead of or behind the site cannot
- * keep a stale “already checked in” alive until local midnight.
- */
-export function freshStatus(account) {
+/** A real upstream reset is authoritative; unknown site clocks use a short cache. */
+export function freshStatus(account, now = Date.now()) {
   const status = account.status;
-  if (!status || !account.statusAt) return null;
-  const tz = state.settings.timezone;
-  if (status.nextResetAt) return Date.now() >= Date.parse(status.nextResetAt) ? null : status;
-  const upstreamDay = status.lastCheckinDate || status.periodKey || "";
-  if (/^\d{4}-\d{2}-\d{2}$/.test(upstreamDay)) {
-    // The site keys its own day; a status that never had a check-in in that day
-    // is only fresh while the panel still sees the same local day.
-    const readDay = dayKey(Date.parse(account.statusAt), tz);
-    const today = dayKey(Date.now(), tz);
-    if (readDay !== today) return null;
-    return status.checkedIn && upstreamDay === readDay ? status : null;
-  }
-  return dayKey(Date.parse(account.statusAt), tz) === dayKey(Date.now(), tz) ? status : null;
+  const readAt = Date.parse(account.statusAt || "");
+  if (!status || !Number.isFinite(readAt) || now < readAt) return null;
+  const resetAt = Date.parse(status.nextResetAt || "");
+  if (Number.isFinite(resetAt)) return now < resetAt ? status : null;
+  // Day keys are history, not timezone declarations. Comparing them to panel
+  // midnight either extends stale check-ins or invalidates a fresh site result.
+  return now - readAt < 60000 ? status : null;
 }
 
 export function checkedToday(account) {

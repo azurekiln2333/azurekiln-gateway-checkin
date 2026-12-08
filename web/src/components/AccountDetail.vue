@@ -1,9 +1,9 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import BaseModal from "./BaseModal.vue";
 import Icon from "./Icon.vue";
 import { post } from "../api.js";
-import { state, siteOf, replaceAccount, toast } from "../state.js";
+import { state, siteOf, replaceAccount, toast, freshStatus } from "../state.js";
 import {
   GATEWAY_LABEL, dayKey, daysInMonth, firstWeekday, fromNow, stamp,
 } from "../format.js";
@@ -20,7 +20,9 @@ const sendingTurnstile = ref(false);
 const title = computed(() => props.account.label
   || props.account.identity?.email || props.account.identity?.username || props.account.username || "账号");
 
-const status = computed(() => props.account.status || null);
+// Shared freshness controls action availability; historical cycle/calendar facts
+// remain visible independently of the current eligibility cache.
+const status = computed(() => freshStatus(props.account));
 const monthKey = computed(() => dayKey(Date.now(), tz.value).slice(0, 7));
 
 const RENEW_TEXT = {
@@ -41,22 +43,33 @@ const credential = computed(() => {
 });
 
 const checkedDays = computed(() => new Set((props.account.checkins || []).map((item) => item.day)));
-const monthRecords = computed(() => new Map((status.value?.monthRecords || []).map((item) => [item.date, item])));
+const monthRecords = computed(() => new Map((props.account.status?.monthRecords || []).map((item) => [item.date, item])));
 const today = computed(() => dayKey(Date.now(), tz.value));
 
+/**
+ * The calendar merges both sources: our own confirmed timeline and the month the
+ * site publishes. A day counts as signed when either one says so, so a site that
+ * only reports `monthRecords` still renders its history.
+ */
 const calendar = computed(() => {
-  const key = status.value?.periodKey && /^\d{4}-\d{2}/.test(status.value.periodKey)
-    ? status.value.periodKey.slice(0, 7) : monthKey.value;
+  const records = props.account.status?.monthRecords || [];
+  // Prefer the month the site actually reported, then the current cycle.
+  const latestRecord = records.reduce((best, item) => (item?.date > (best || "") ? item.date : best), "");
+  const key = /^\d{4}-\d{2}-\d{2}$/.test(latestRecord)
+    ? latestRecord.slice(0, 7)
+    : props.account.status?.periodKey && /^\d{4}-\d{2}/.test(props.account.status.periodKey)
+      ? props.account.status.periodKey.slice(0, 7) : monthKey.value;
   const total = daysInMonth(key);
   const lead = firstWeekday(key);
   const cells = Array.from({ length: lead }, () => null);
   for (let day = 1; day <= total; day += 1) {
     const date = `${key}-${String(day).padStart(2, "0")}`;
     const record = monthRecords.value.get(date) || null;
+    const local = checkedDays.value.has(date);
     cells.push({
       date,
       day,
-      checked: checkedDays.value.has(date),
+      checked: local || Boolean(record),
       rewardText: record?.rewardText || null,
       isToday: date === today.value,
     });
@@ -64,7 +77,16 @@ const calendar = computed(() => {
   return { key, cells };
 });
 
-const recentCheckins = computed(() => (props.account.checkins || []).slice(0, 30));
+const recentCount = computed(() => {
+  const days = new Set(checkedDays.value);
+  const since = dayKey(Date.now() - 29 * 86400000, tz.value);
+  for (const date of monthRecords.value.keys()) if (date >= since && date <= today.value) days.add(date);
+  return days.size;
+});
+
+// Re-query stale facts when this detail opens, rather than presenting a cached
+// checkedIn flag as a reason to disable the action indefinitely.
+watch(() => props.account.id, () => { if (!freshStatus(props.account)) emit("status"); }, { immediate: true });
 
 const KIND_TEXT = { checkin: "签到", login: "登录", refresh: "续期", status: "查询" };
 const timeline = computed(() => (props.account.history || []).slice(0, 20).map((item) => ({
@@ -73,15 +95,14 @@ const timeline = computed(() => (props.account.history || []).slice(0, 20).map((
   when: stamp(item.at, tz.value),
 })));
 
-const period = computed(() => status.value?.periodKey || "—");
-const checkedInAt = computed(() => (status.value?.checkedInAt ? stamp(status.value.checkedInAt, tz.value) : "—"));
-const nextResetAt = computed(() => (status.value?.nextResetAt ? stamp(status.value.nextResetAt, tz.value) : "—"));
-const balance = computed(() => status.value?.balanceText || "—");
+const period = computed(() => props.account.status?.periodKey || "—");
+const checkedInAt = computed(() => (props.account.status?.checkedInAt ? stamp(props.account.status.checkedInAt, tz.value) : "—"));
+const nextResetAt = computed(() => (props.account.status?.nextResetAt ? stamp(props.account.status.nextResetAt, tz.value) : "—"));
+const balance = computed(() => props.account.status?.balanceText || "—");
 const reward = computed(() => status.value?.todayRewardText || status.value?.rewardRangeText || "—");
 const needsTurnstile = computed(() => Boolean(props.account.needTurnstile));
 
 const canCheckin = computed(() => props.account.enabled && !busy.value && !status.value?.checkedIn);
-
 async function submitTurnstile() {
   if (!turnstile.value.trim() || sendingTurnstile.value) return;
   sendingTurnstile.value = true;
@@ -98,6 +119,7 @@ async function submitTurnstile() {
   } catch (error) {
     toast(error.message, "error");
   } finally {
+    turnstile.value = "";
     sendingTurnstile.value = false;
   }
 }
@@ -166,7 +188,7 @@ async function submitTurnstile() {
         </span>
       </div>
       <p class="small muted">
-        最近 30 天已签到 {{ recentCheckins.length }} 次<span v-if="props.account.lastCheckedInAt"> · 上次 {{ fromNow(props.account.lastCheckedInAt) }}</span>。
+        最近 30 天已签到 {{ recentCount }} 次<span v-if="props.account.lastCheckedInAt"> · 上次 {{ fromNow(props.account.lastCheckedInAt) }}</span>。
       </p>
     </section>
 
