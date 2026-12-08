@@ -34,7 +34,7 @@ function labelOf(item) {
 </script>
 
 <template>
-  <section v-if="results.length" class="panel batch-panel" aria-label="批量签到结果">
+  <section v-if="results.length" class="batch-panel" aria-label="批量签到结果">
     <div class="batch-head">
       <Icon name="checkCircle" />
       <h3>批量签到结果</h3>

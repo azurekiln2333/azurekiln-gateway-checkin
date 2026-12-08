@@ -266,6 +266,8 @@ test("batch results list every account with name, site and outcome", async () =>
   const site = turnstileNewApi();
   const { fetchImpl } = fakeFetch(site.routes);
   const { app } = tempApp(fetchImpl);
+  // This case checks result shape; batch-delay.test.js owns the real pause contract.
+  app.engine.sleep = async () => {};
   const http = await listen(app);
   try {
     const { data: { site: created } } = await http.call("POST", "/api/sites", { gateway: "newapi", baseUrl: "https://ts.example.invalid" });

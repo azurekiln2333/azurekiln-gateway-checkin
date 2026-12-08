@@ -34,7 +34,7 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
     customCurrencySymbol?: string,
     customCurrencyRate?: number | null,
     // Sub2API：匿名探测得到的签到路由族；null 表示站点把签到放在外部页面
-    checkin?: { variant: "legacy" | "v1" | "user" } | null,
+    checkin?: { variant: "legacy" | "v1" | "user" | "redeem" } | null,
     // New API
     checkinEnabled?: boolean,
     powEnabled?: boolean,
@@ -46,7 +46,7 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 
 `info` 由对应网关的站点探测结果产生；不同站点支持的字段不同。站点创建时服务也会保存 `baseUrl`、`name`、`createdAt`。
 
-`checkin.variant` 通过匿名探测站点状态接口判定：`legacy` 为 `/api/checkin/*`，`v1` 为 `/api/v1/check-in/*`，`user` 为同时承担状态和领取的单一 `/api/v1/user/checkin`。若运行中发现路由族已迁移，适配器会重新探测并就地更新该字段。
+`checkin.variant` 通过匿名探测站点状态接口判定：`legacy` 为 `/api/checkin/*`，`v1` 为 `/api/v1/check-in/*`，`user` 为同时承担状态和领取的单一 `/api/v1/user/checkin`，`redeem` 为 `GET/POST /api/v1/redeem/checkin`。若运行中发现路由族已迁移，适配器会重新探测并就地更新该字段；旧的 `null` 记录也会用安全 GET 重新检查新增的 redeem 路由。
 
 `info.loginCheckin` 表示该 New API 站点的每日奖励来自“重新登录”而不是签到接口：标准签到接口对谁都返回权限错误，因此无需凭据即可公开识别。站点编辑对话框可以手动覆盖该开关。
 
@@ -259,9 +259,12 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 | `POST` | `/api/accounts/:id/checkin` | 无 | `{ account }` |
 | `POST` | `/api/accounts/:id/login` | `{ code?: string }` | `{ account, ok, message }` |
 | `POST` | `/api/accounts/:id/refresh` | 无 | `{ account, ok, message }` |
+| `POST` | `/api/accounts/:id/reveal-token` | `{ field: string }`，仅 `accessToken` 或 `refreshToken` | `{ value: string }`，只返回指定令牌，未保存时为空字符串 |
 | `POST` | `/api/checkin-all` | 无 | HTTP `202`，`{ batch }`；后台按启用账号顺序执行 |
 
 `status`、`login` 和 `refresh` 的 HTTP 响应通常仍为 `200`，上游操作失败时通过响应中的 `ok: false` 和 `message` 表示，并返回最新 `account` 视图。`code` 接受验证器验证码或恢复码，trim 后匹配 `[A-Za-z0-9][A-Za-z0-9-]{3,62}`；非法输入在任何上游/持久化操作前返回 400。错误码保留未过期 pending，成功由适配器清除。`checkin` 先读取状态，只在 `canCheckin` 时提交一次，并在成功后再次读取状态；已签到、不可签到和失败结果记录在 `account.lastRun`。临时错误不会盲目重复提交。
+
+`reveal-token` 仅用于编辑账号时主动点击显示令牌；复用登录与同源校验，在账号锁内读取当前保存值，不产生上游请求、持久化写入或活动记录。响应使用 `Cache-Control: no-store`。不接受密码、2FA 密钥、Cookie 或会话 ID 字段；普通账号和状态响应仍只包含凭证存在标志。
 
 ## 账号对齐：临时操作、明细和迁移
 
@@ -313,7 +316,7 @@ Account 公共视图另含 `needTurnstile:boolean,turnstileKind:"login"|"checkin
 
 本地路由只暴露统一的站点/账号模型；实际请求由站点所属的两个网关适配器完成：
 
-- **Sub2API**：登录和刷新使用 `/api/v1/auth/*`；登录答案使用可选 JSON `turnstile_token`。签到按探测到的 `legacy`、`v1`、`user` 路由族选择，分别为 `/api/checkin/*`、`/api/v1/check-in/*`、`/api/v1/user/checkin`。
+- **Sub2API**：登录和刷新使用 `/api/v1/auth/*`；登录答案使用可选 JSON `turnstile_token`。签到按探测到的 `legacy`、`v1`、`user`、`redeem` 路由族选择，分别为 `/api/checkin/*`、`/api/v1/check-in/*`、`/api/v1/user/checkin`、`/api/v1/redeem/checkin`。redeem 以 GET 查询布尔 `checked_in`、奖励 `reward` 及可选 `date` / `balance`，奖励大于零且未签到才可领取；POST 不带请求体，只提交一次，不重试不确定结果。日期仅采用有效上游日期，不推测重置时刻。
 - **New API**：探测使用 `/api/status`，登录使用 `/api/user/login`，身份使用 `/api/user/self`；状态查询 `/api/user/checkin` 不传 `month`，由上游选择其当前月。标准签到使用 `POST /api/user/checkin`；登录、legacy 2FA、flow verify、标准签到分别可附加编码后的 `?turnstile=`。支持会话刷新端点 `/api/user/auth/refresh` 的部署会保存刷新 Cookie。
 
 适配器的人机验证输入只有 `ctx.creds.turnstile`。在受保护 POST 构造边界捕获答案，调用可选 `ctx.rememberSecrets(answer)` 后立即清空输入，再以局部值构造 URL 或 JSON；成功、拒绝、401 和网络失败都不恢复旧答案。普通 GET 与会话刷新不消费答案。登录答案不可复用于 2FA 或签到；临时会话续接应保留 Cookie/待验证挑战并提供新的答案，不应为获得签到答案重新执行已成功的登录。
