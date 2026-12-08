@@ -10,11 +10,32 @@
 - [x] Integrate adapters, parity, then notifications; reconcile shared contracts at each step.
 - [x] Link existing task records after integration; retain incomplete status honestly.
 - [x] Update Node/Vue specs and journal using verified contracts.
-- [ ] Audit legacy features and redacted live outcomes; handle required human challenges as blockers.
-- [ ] Verify latest main workflows; close superseded PRs only after parity; clean branches/worktrees per policy.
+- [x] Audit legacy features and redacted live outcomes; record human challenges as user-accepted exclusions.
+- [x] Close superseded PRs and clean branches/worktrees after reviewed integration.
+- [ ] Certify final documentation main workflow and anonymous image pull (release coordinator gate).
 - [x] Deliver the authorized GHCR pull Compose, build override and scoped Watchtower configuration; verify both configurations on hosted CI and publish the tested image.
 
 ## Delivery checkpoint: 2026-12-09
+
+PRs #7, #6 and #9 are integrated and their images were published with hosted
+anonymous digest pulls. PR #9 main `5c31c32` passed run `48149129890` and
+published `sha256:db98bc50aef643256a82ba212a59370f775bfb838b71da139568989b28875bf9`.
+PR #10 SSO and isolated workspaces merged as `14b00dd` after exact-head
+`dddb374` passed PR `48156322025` and push `48156307081`, including 536 Node
+tests and 68 browser cases. Its final main image remains a distinct release
+gate and must be read from the final main push.
+
+The user explicitly directed the coordinator to skip hard live-site blockers.
+Jianzhile accepted authenticated identity/status reads and returned
+`captcha_enabled:true`, `checked_in_today:false`; no claim was submitted.
+The image portal rejected one authorized account login with HTTP 401
+`invalid_credentials`; no cookie or claim followed. Redacted protocol notes
+are in research; credentials were never persisted and the diagnostic runtime
+was cleared. Real human/cross-egress acceptance is excluded, not claimed.
+
+All merged feature branches have been removed and completed worktrees moved
+to ARecyclerBin without deleting their contents. The final main CI/image
+check is owned by root after these archival records.
 
 PR #7 merged as `d6fa166ed98b6696a2dd7942dd860771b03d9aa0` after exact-head
 `8c37fb2` passed PR `48118440489` and push `48118424771`. Both OS suites passed
