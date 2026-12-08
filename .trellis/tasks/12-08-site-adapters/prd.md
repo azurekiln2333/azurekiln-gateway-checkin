@@ -22,6 +22,7 @@
 7. 实现后在临时目录用脚本直接导入仓库适配器与引擎，五个站点串行执行登录、状态查询、必要时一次签到、再次查询；每日每账号最多提交一次，已签到不提交。输出只允许去敏。
 8. 遇到人机验证、OAuth-only、接口差异等无法自动完成的站点，给出界面明确人工提示，并在 docs/汇报中记录具体原因和证据。
 9. 真实站点 HTTPS 证书校验保持开启；秘密只允许加密存储，API 不返回明文秘密；不修改通知任务或其他 worktree。
+10. 2026-12-08 交接后新增的人机验证要求：`ctx.creds.turnstile` 是唯一输入字段；适配器在受保护 POST 构造处登记答案并立即清空，普通 GET/刷新不消费，不增加 options/额外消费标记。Sub2API 登录须将答案写入 JSON `turnstile_token`；两网关检测保留公开 sitekey 元数据和可续接人工提示。正常人机验证最终必须由本项目 Web 打开真实验证窗口，并在用户通过后续接原登录/签到；粘贴 token 不算此项验收完成。匿名研究必须先确认合法 hostname 授权或原站回传协议，不能只复制公开 sitekey 宣称支持。UI/临时会话续接归 p3，本任务负责适配器、对应 mocks/tests/docs 和证据，不跨 worktree 实现。
 
 ## Constraints
 
@@ -40,7 +41,11 @@
 - [ ] 新协议 node:test 假上游测试和站点对话框 Playwright 测试已提交并在 CI 通过；ChatflowsAI 既有测试通过。
 - [ ] 测试、日志、研究、提交历史和 PR 中均无真实凭据；Git 历史全量文本/hash 检查通过。
 - [ ] `feat/site-adapters` → `main` PR 已创建；基础集成合入后已 rebase；所有 CI jobs success，并记录 PR 链接、提交 SHA 和 run ID。
+- [x] 四类 New API POST 与 Sub2API 登录均严格单次消费；GET/刷新、pending 2FA 和既有 Cookie 会话保持兼容；独立 synthetic 回归在 Ubuntu/Windows hosted CI 通过（`bc0df62`，run `48022406916`；全套仍有 p2 旧 mark 红测）。
+- [x] Sub2API 未知签到 reason 全文脱敏后才截断 80 字符，短密码、中文密码和长 token 边界回归通过。
+- [x] A07/A08 两网关初始 inline OTP 拒绝后保留原 challenge/到期时间；显式 code 或重算 TOTP 续接不重跑密码登录，成功采用会话后清除已用挑战。旧 destructive pending 上下文兼容回归和既有自动重登录不变；`bb7b216` PR `48035889756` 合并引用含 base 修复，双 OS 156/156、浏览器 20/20 通过。原分支 push `48035876995` 仍有未集成 R05，不能将 PR 合并引用结果写成 push 全绿。
+- [ ] 与 p3 负责的真实 Web 验证窗口和原会话续接集成后完成产品验收；当前匿名研究未发现合法跨站回传握手/面板域名授权证据，不能用粘贴或假控件替代。
 
 ## Open Questions
 
-无。需要通过匿名研究解决的技术未知项不改变上述验收条件，研究结果写入临时证据和站点文档后实施。
+无任务授权或归属疑问。用户已批准现有浏览器中的轻量扩展辅助，禁止打包浏览器内核；p3 独占扩展/UI/桥接协议，本任务继续适配器及匿名证据。独占 widget 回调不调用原站自动提交，操作绑定与回传约束见 `research/browser-helper-contract.md`。真实跨 IP/会话验收仍由用户完成挑战或上游确认，不重复 live 签到。

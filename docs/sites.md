@@ -13,7 +13,7 @@ throw-away scripts whose output was reduced to the fields listed below.
 | `gogo.aiqingxiang.xyz` | Sub2API | `GET /api/v1/settings/public` → site name, `turnstile_enabled:false`; the lazy `/check-in` bundle calls `GET /api/v1/check-in/status` + `POST /api/v1/check-in` | `v1` family: status returns `enabled`, `checked_in_today`, `today_reward`, `base_reward`, `current_streak`, `balance`, `check_in_date`; the POST returns `today_reward` | Live verification: status reported today's check-in already recorded (`checked_in_today:true`), so no POST was sent |
 | `sub.omniai.cc` | Sub2API | `GET /api/v1/settings/public` → OmniAi; custom menu item points at an external `/checkin/` page, yet the site also serves the standard routes | `legacy` family: `GET /api/checkin/status?month=YYYY-MM` returns `checked_in`, `can_checkin`, `balance`, `amount`, `period_key`, `next_reset_at`; `POST /api/checkin` returns `amount` | Live verification: `签到成功 +298` (balance 782.15 → 1,080.15) |
 | `xingchiapi.com` | Sub2API | `GET /api/v1/settings/public` → site name, `turnstile_enabled:true`, `linuxdo_oauth_enabled:true` | `user` family: one route `GET/POST /api/v1/user/checkin` (`{"code":"UNAUTHORIZED"}` without a token). The UI consumes `claimed_today`, `amount`, `total_count`, `total_amount` and the error reason `CHECKIN_ALREADY_CLAIMED` | Blocked for automation: password login answers `400 turnstile verification failed`; the SPA sends `turnstile_token`, read from the login page's Turnstile component |
-| `agentrouter.org` | New API | `GET /api/status` → Agent Router; `turnstile_check:false`; the anonymous `GET /api/user/checkin` answers `success:false "无权进行此操作，权限不足"` | Login-as-check-in: `POST /api/user/login {username,password}` answers the user object including `quota`, `checked_in` and `last_login_time`, and only a fresh password login grants the daily credit. `GET /api/user/checkin` is denied, `POST /api/user/checkin` is not routed (`404 Invalid URL`) | Live verification: `签到成功` via a fresh login; the site's own `checked_in` flag confirms the grant |
+| `agentrouter.org` | New API | `GET /api/status` → Agent Router; `turnstile_check:false`; the anonymous `GET /api/user/checkin` answers `success:false "无权进行此操作，权限不足"` | Login-as-check-in: `POST /api/user/login {username,password}` answers the user object including `quota`, `checked_in` and `last_login_time`, and only a fresh password login grants the daily credit. `GET /api/user/checkin` is denied, `POST /api/user/checkin` is not routed (`404 Invalid URL`) | Historical Engine script reports `签到成功` and a day mark; it records no fresh reward delta, so this is not a live re-verification of the corrected grant rules (see limitations below) |
 | `runanytime.hxi.me` | New API | `GET /api/status` → `checkin_enabled:true`, `password_login_enabled:true`, `turnstile_check:true`, `pow_enabled:true`, `pow_mode:"replace"`, custom quota display, `quota_per_unit:500000` | Standard `GET/POST /api/user/checkin`, but login is `POST /api/user/login?turnstile=<token>` and the site rejects any token it did not mint | Blocked for automation: `登录失败：Turnstile token 为空 / Turnstile 校验失败`. The same site pairs the standard check-in POST with a Turnstile token and a PoW challenge |
 
 ## Request contract per family
@@ -68,9 +68,12 @@ Two of the five sites cannot be driven headlessly by design:
    standard check-in, a second token plus a proof-of-work challenge pair
    (`pow_challenge`, `pow_nonce`) obtained from `/api/user/pow/challenge`.
 
-Both are reported as `attention` with the site's own wording so the interface can tell the
-user to log in on the site and add the account in token mode. No challenge is fabricated and
-no request is retried with a guessed token.
+Both deployments require a fresh real answer for their protected login POST.
+The current adapters return fixed, non-echoing `attention` metadata for Turnstile,
+with `needTurnstile:true` and `turnstileKind:'login'` (New API check-in uses
+`'checkin'`). The earlier probes' wording above is historical evidence, not the
+current UI contract. No challenge is fabricated and no consumed answer is
+retried. Token mode does not remove a New API check-in challenge requirement.
 
 ## Evidence and limitations
 
@@ -81,3 +84,71 @@ no request is retried with a guessed token.
   data; it is not evidence that a credential can pass.
 - Public Turnstile site keys are configuration identifiers, not credentials; their literal
   values are intentionally omitted from repository documentation.
+
+### Evidence date and verification level
+
+The summary above was committed on 2026-12-08 at **10:51:26 +08:00**
+(`cd740a2`). The retained redacted `verify-results.json` has filesystem write time
+**11:18:31 +08:00**, but contains no per-request timestamps. These dates identify
+existing evidence; the latest adapter changes have not been live-replayed.
+
+The retained `verify.mjs` imports this repository's `createApp`, Store, Engine and
+adapters, then invokes them directly. It does **not** drive the product's HTTP
+routes or browser UI, so its results are not full browser/product acceptance:
+
+| Site | Retained evidence | Verification level / limit |
+| --- | --- | --- |
+| Gogo | `checkedIn:true`, `canCheckin:false`, no check-in POST | Repository Engine/adapter script; already checked in. |
+| OmniAi | Earlier protocol result `+298`; later Engine script reports already checked in and sends no new check-in POST | Protocol probe plus repository Engine/adapter script; later balance is a separate snapshot. |
+| Agent Router | Earlier Engine script labels login-as-check-in successful, sets `confirmedCheckedIn:true`, reward text null and no measured balance increase | Historical script output is not independent proof of a fresh grant under the corrected explicit-grant/positive-delta rules. No repeat live login/check-in was performed to upgrade this evidence. |
+| Xingchi | Turnstile login rejected | Protocol/Engine probe only; no completed check-in. |
+| Runanytime | Turnstile login blocked; public frontend additionally uses PoW | Protocol/Engine probe only; no completed check-in. |
+
+### Real-window feasibility, reviewed 2026-12-08
+
+The user's acceptance criterion is a real verification window opened by this
+application followed by login/check-in continuation. Pasting a token alone does
+not satisfy it. Both sites expose a public sitekey, but no inspected public
+configuration proves that the panel hostname is authorized for that widget.
+
+- Xingchi's public login/CaptchaChallenge modules keep the Turnstile callback in
+  the original page and send it as `body.turnstile_token`. No reusable cross-site
+  opener return handshake was found. An anonymous `/login` response at
+  `08:17:57 GMT` has `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'`.
+- Runanytime's retained main bundle forwards Turnstile locally to its own login
+  and check-in calls. Its popup `postMessage` returns **Telegram binding** results
+  to `window.location.origin`, not a Turnstile answer to this panel. An anonymous
+  GET at `08:18:20 GMT` has no observed XFO/CSP/COOP header; that is not same-origin
+  access or hostname authorization. The formerly omitted oversized optional
+  chunk was later fetched anonymously as JavaScript text; it confirms the widget
+  wrapper options, not a native result handshake. Findings cover the inspected
+  resources.
+- Cloudflare's official [hostname-management contract](https://developers.cloudflare.com/turnstile/additional-configuration/hostname-management/)
+  requires the widget's current hostname to be authorized. Copying its public
+  key into this panel does not establish that permission.
+
+The user subsequently approved a **lightweight browser extension** in the
+installed browser; p3 owns its UI/protocol implementation, with no bundled browser
+engine. The adapter remains the sole consumer. Public source shows a critical
+constraint: Runanytime's check-in widget callback immediately calls its own
+check-in POST, so passively forwarding that token would let the original site
+consume it first. The helper must reserve a fresh real callback for the bound
+panel operation before widget creation and prevent original submission, or fail
+closed. Its authenticated widget lives at `/console/personal`, behind the
+inspected `mY` → `mB` route. The original button can start `J()` → `O(checkin)` →
+`/pow/challenge` plus a worker before POST, so the helper must not click that
+button either. The approved helper uses an independent widget on the original
+`/login` origin with its own callback; it never invokes original callbacks.
+Xingchi and Runanytime login callbacks only retain local values until form
+submission; neither inspected caller supplies `action` or `cData`. Xingchi's
+check-in caller has no demonstrated widget. No browser Cookie/account/storage
+data should be transferred. Public-source inspection does not establish whether
+other page code starts automatic PoW at runtime.
+
+Browser and panel egress can differ: read-only reference implementations supply
+the upstream caller IP to Siteverify; live cross-IP/session acceptance remains
+unproven and must be checked by actual user completion or upstream cooperation,
+not by spoofed headers. Runanytime's PoW remains an additional requirement. No
+challenge execution or repeat live check-in was used for this review. See the
+[anonymous feasibility record](../.trellis/tasks/12-08-site-adapters/research/popup-feasibility.md)
+and [operation-bound helper evidence](../.trellis/tasks/12-08-site-adapters/research/browser-helper-contract.md).
