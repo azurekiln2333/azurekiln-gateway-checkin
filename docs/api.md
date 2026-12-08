@@ -191,6 +191,24 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 
 认证登录密码错误会延迟响应并返回 `401 BAD_PASSWORD`。管理会话只保存在当前服务进程内。
 
+### OIDC 登录与用户工作区
+
+启用 `OIDC_ENABLED` 后，面板始终要求登录。`AUTH_MODE=admin-only` 只接纳配置的 SSO 管理员；`multiuser` 为每位 SSO 用户分配独立工作区。用户身份由已验证的 issuer + subject 确定，不使用邮箱作为权限标识。管理密码登录只进入原有 legacy 数据；SSO 管理员可切换到 legacy 或其他用户工作区。
+
+| 方法 | 路径 | 请求 / 响应 |
+| --- | --- | --- |
+| `GET` | `/api/auth/config` | `{passwordEnabled,mode,sso:{enabled,providerName,loginUrl}}`，公开登录选项 |
+| `GET` | `/api/auth/oidc/login` | 建立一次性浏览器绑定事务并重定向至身份提供方 |
+| `GET` | `/api/auth/oidc/callback` | 校验授权码、state、nonce、PKCE 和签名令牌后建立面板会话 |
+| `GET` | `/api/auth/workspaces` | 仅 SSO 管理员；返回 `{workspaces:[{id,kind,displayName}]}` |
+| `POST` | `/api/auth/workspace` | 仅 SSO 管理员；`{workspaceId}` → `{workspace:{id,kind,displayName}}` |
+
+原有密码登录和退出路径继续有效。SSO 会话仅保存在服务端，浏览器持有不透明的 HttpOnly Cookie；生产 HTTPS 下设置 Secure，SSO 模式使用 SameSite=Lax 以支持回调。回调地址固定为 `PUBLIC_URL/api/auth/oidc/callback`，不从代理请求头推导。
+
+SSO 模式的 `meta` 增加 `loginMethods:{password,oidc}`、`currentUser:{name,email,picture,provider}|null`、`isAdmin`、`workspace:{id,kind}|null`、`canSelectWorkspace`。未登录的 `/api/state` 仍只返回 `{meta}`，不含任何工作区数据。`isAdmin` 只代表 SSO 管理员，密码登录为 false。
+
+账号、站点、设置、令牌、历史、最近动态、批量结果、通知、导入导出、定时任务和临时验证均按工作区隔离。普通用户不能通过请求头、查询参数或账号 ID 指定其他工作区。退出登录或切换工作区后，前端立即清空旧数据并丢弃旧请求的迟到响应。
+
 ### 设置
 
 | 方法 | 路径 | 请求体 | 成功响应 |
