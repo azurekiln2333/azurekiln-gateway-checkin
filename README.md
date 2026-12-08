@@ -70,6 +70,8 @@ npm start
 
 **首次使用拉取版前，先确认该镜像已发布且有读取权限；维护者的真实匿名拉取验证通过后才能按公开镜像使用。** 配置文件已就绪不代表 GHCR 包已公开；发布前可用下述源码构建方式。
 
+Docker 镜像只包含面板服务，不包含浏览器扩展。首次部署需要扩展时，从与运行镜像 revision 匹配的 GitHub 源码归档取得扩展并加载；步骤见[部署文档](docs/deploy.md)。随后按 `browser-extension/README.md` 完成面板 tab 与上游 `/login` tab 的两次明确授权。
+
 ```powershell
 docker compose pull
 docker compose up -d

@@ -16,6 +16,31 @@ docker compose logs -f gateway-checkin
 
 只有 `docker-compose.yml` 时，`docker compose up -d` 会按需拉取并启动应用和 Watchtower；显式 `pull` 可在创建容器前检查镜像可用性。打开 `http://127.0.0.1:8765`。应用以非 root 用户运行，状态与自动生成的加密密钥保存在 `/data`。
 
+### 为拉取版安装人机验证扩展
+
+扩展是在用户现有 Chrome/Chromium 中运行的独立 MV3 源码，不在 Docker 镜像内。使用与运行镜像相同 OCI revision 的 GitHub 源码归档，避免面板与扩展协议版本不匹配。以下 PowerShell 步骤适用于默认容器名；若配置了 `GATEWAY_CONTAINER_NAME`，将 `$container` 改成实际名称：
+
+```powershell
+$container = 'gateway-checkin'
+$imageId = docker inspect $container --format '{{.Image}}'
+if ($LASTEXITCODE -ne 0 -or !$imageId) { throw '无法读取运行容器的镜像 ID。' }
+$revision = docker image inspect $imageId --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}'
+if ($LASTEXITCODE -ne 0 -or $revision -notmatch '\A[0-9a-f]{40}\z') { throw '镜像未提供有效的源代码 revision。' }
+$zip = Join-Path $PWD "gateway-checkin-$revision.zip"
+$destination = Join-Path $PWD "gateway-checkin-$revision"
+Invoke-WebRequest -Uri "https://github.com/azurekiln2333/azurekiln-gateway-checkin/archive/$revision.zip" -OutFile $zip
+Expand-Archive -Path $zip -DestinationPath $destination -Force
+$source = Get-ChildItem -LiteralPath $destination -Directory |
+  Where-Object { Test-Path (Join-Path $_.FullName 'browser-extension\manifest.json') } |
+  Select-Object -First 1
+if (!$source) { throw '匹配的源码归档中没有浏览器扩展目录。' }
+$extension = Join-Path $source.FullName 'browser-extension'
+Write-Output "Chrome 的 Load unpacked 目录：$extension"
+Write-Output "扩展说明：$(Join-Path $extension 'README.md')"
+```
+
+在 Chrome/Chromium 打开 `chrome://extensions`，启用 Developer mode，再将输出目录用于 **Load unpacked**。然后按该目录的 `README.md`，分别在面板 tab 和上游 `/login` tab 点击扩展并明确批准。若选择 GitHub Release ZIP，只使用其发布信息明确匹配同一 revision 的源码包；不假定已有 tag、Release 或公开 CI artifact。
+
 ## 源码构建部署
 
 在完整源码目录运行，不能单独使用 override：
