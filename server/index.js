@@ -187,6 +187,8 @@ export function createApp(options = {}) {
     const site = store.site(account.siteId);
     const previousSecrets = store.secrets(account);
     const previousAuthMode = account.authMode || "password";
+    const previousEnabled = account.enabled !== false;
+    const previousSchedule = { enabled: account.schedule?.enabled === true, time: account.schedule?.time || "08:00", jitter: account.schedule?.jitter || 0 };
     const label = text(body.label, 40, "备注");
     if (label !== undefined) account.label = label;
     if (body.enabled !== undefined) account.enabled = body.enabled !== false;
@@ -293,7 +295,13 @@ export function createApp(options = {}) {
         throw bad("请至少填写 Access Token 或 Refresh Token");
       }
     }
-    return { identityChanged: identityChanged && !creating, verificationChanged: verificationChanged && !creating };
+    const nextSchedule = { enabled: account.schedule?.enabled === true, time: account.schedule?.time || "08:00", jitter: account.schedule?.jitter || 0 };
+    const accountEnabledChanged = body.enabled !== undefined && previousEnabled !== (account.enabled !== false);
+    const scheduleChanged = accountEnabledChanged || (body.schedule !== undefined
+      && (previousSchedule.enabled !== nextSchedule.enabled
+        || previousSchedule.time !== nextSchedule.time
+        || previousSchedule.jitter !== nextSchedule.jitter));
+    return { identityChanged: identityChanged && !creating, verificationChanged: verificationChanged && !creating, scheduleChanged };
   }
 
   const routes = [
@@ -414,7 +422,7 @@ export function createApp(options = {}) {
       const account = store.account(id);
       if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
       const changes = applyAccountInput(account, body, { creating: false });
-      scheduler.reschedule(account, { save: false });
+      if (changes.scheduleChanged) scheduler.reschedule(account, { save: false });
       await store.save();
       const verify = body.verify === true || (body.verify !== false && changes.verificationChanged) ? await engine.verifyUnlocked(account.id) : null;
       return { account: engine.view(account), verify };

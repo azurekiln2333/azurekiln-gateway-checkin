@@ -334,13 +334,23 @@ test("R13 metadata edits preserve a pending retry", async (t) => {
   const account = await seed(app, {
     retry: 1, nextRunAt: retryAt, schedule: { enabled: true, time: "08:00", jitter: 0 },
   });
-  const res = await app.call("PUT", `/api/accounts/${account.id}`, { label: "new label", verify: false });
-  assert.equal(res.status, 200);
-  assert.equal(account.nextRunAt, retryAt);
-  assert.equal(account.retry, 1);
+  for (const input of [
+    { label: "new label", verify: false },
+    { schedule: { enabled: true, time: "08:00", jitter: 0 }, verify: false },
+    { enabled: true, verify: false },
+  ]) {
+    const res = await app.call("PUT", `/api/accounts/${account.id}`, input);
+    assert.equal(res.status, 200);
+    assert.equal(account.nextRunAt, retryAt);
+    assert.equal(account.retry, 1);
+  }
   const changed = await app.call("PUT", `/api/accounts/${account.id}`, { schedule: { time: "09:00" }, verify: false });
   assert.equal(changed.status, 200);
   assert.notEqual(account.nextRunAt, retryAt);
+  assert.equal(account.retry, 0);
+  const disabled = await app.call("PUT", `/api/accounts/${account.id}`, { enabled: false, verify: false });
+  assert.equal(disabled.status, 200);
+  assert.equal(account.nextRunAt, null);
   assert.equal(account.retry, 0);
 });
 
