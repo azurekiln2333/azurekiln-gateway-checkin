@@ -10,6 +10,15 @@ process.env.PW_CHROMIUM_ATTACH_TO_OTHER = "1";
 const extensionPath = path.resolve("browser-extension");
 const answer = "synthetic-owned-callback-for-hosted-only";
 
+async function bounded(promise, stage, timeout = 10000) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Hosted extension fixture timed out: ${stage}`)), timeout);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
 function upstreamHtml() {
   return `<!doctype html><html><head><meta charset="utf-8"></head><body>
     <form id="original"><input type="password" value="must-not-read"><input type="hidden" value="must-not-copy"></form>
@@ -76,6 +85,11 @@ async function browserFixture() {
   const cdp = await browser.newBrowserCDPSession();
   console.log("Hosted extension fixture: loading unpacked production source");
   const { id } = await cdp.send("Extensions.loadUnpacked", { path: extensionPath });
+  const popupUrl = `chrome-extension://${id}/popup.html`;
+  cdp.on("Target.targetCreated", ({ targetInfo }) => {
+    if (targetInfo.url === popupUrl) console.log(`Hosted extension fixture: popup target created (${targetInfo.type})`);
+  });
+  await cdp.send("Target.setDiscoverTargets", { discover: true });
   const { extensions } = await cdp.send("Extensions.getExtensions");
   expect(extensions.find((item) => item.id === id)?.enabled).toBe(true);
   const manifest = JSON.parse(fs.readFileSync(path.join(extensionPath, "manifest.json"), "utf8"));
@@ -90,14 +104,31 @@ async function browserFixture() {
     const tabs = targetInfos.filter((target) => target.type === "tab" && target.url === page.url());
     expect(tabs, "exactly one tab target for the approved page").toHaveLength(1);
     const popupPromise = context.waitForEvent("page", { timeout: 10000 });
-    // Observe failure immediately; awaiting the original promise still rejects.
-    void popupPromise.catch(() => {});
     console.log("Hosted extension fixture: invoking the real toolbar action");
-    await cdp.send("Extensions.triggerAction", { id, targetId: tabs[0].targetId });
-    const popup = await popupPromise;
-    await popup.waitForURL(`chrome-extension://${id}/popup.html`, { timeout: 10000 });
-    await popup.waitForLoadState("domcontentloaded");
-    return popup;
+    try {
+      // Observe command and popup together: a paused/missing popup must fail at
+      // its own deadline, even if the raw CDP command has not returned yet.
+      const [, popup] = await Promise.all([
+        bounded(cdp.send("Extensions.triggerAction", { id, targetId: tabs[0].targetId }), "real toolbar command")
+          .then(() => console.log("Hosted extension fixture: toolbar command returned")),
+        popupPromise,
+      ]);
+      console.log("Hosted extension fixture: real popup page attached");
+      await popup.waitForURL(popupUrl, { timeout: 10000 });
+      await popup.waitForLoadState("domcontentloaded", { timeout: 10000 });
+      console.log("Hosted extension fixture: real popup DOM loaded");
+      return popup;
+    } catch (error) {
+      // Target metadata only; never inspect/log answers or application state.
+      console.error(`Hosted extension fixture: toolbar failed (${error.name}: ${error.message})`);
+      try {
+        const { targetInfos: targets } = await bounded(cdp.send("Target.getTargets"), "popup target diagnostics", 2000);
+        console.log("Hosted extension fixture: extension targets", targets
+          .filter((target) => target.url.startsWith(`chrome-extension://${id}/`))
+          .map(({ type, url, attached }) => ({ type, url, attached })));
+      } catch { console.log("Hosted extension fixture: browser did not answer target diagnostics"); }
+      throw error;
+    }
   };
   return { context, cdp, id, toolbar };
 }
@@ -106,6 +137,7 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
   test(`installed extension obtains an owned callback and resumes exactly once through real routes (${origin})`, async () => {
     const server = await appFixture(origin);
     const { context, toolbar } = await browserFixture();
+    let testError;
     try {
       // All upstream browser traffic is intercepted by this hosted test; no live
       // website or Cloudflare challenge is contacted or claimed as accepted.
@@ -139,6 +171,23 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       expect(server.app.store.accounts).toHaveLength(0);
       expect(server.app.store.state.activity).toHaveLength(0);
       expect(await panel.content()).not.toContain(answer);
-    } finally { await context.close(); await server.close(); }
+    } catch (error) {
+      testError = error;
+      console.error(`Hosted extension fixture: flow failed (${error.name}: ${error.message})`);
+      throw error;
+    } finally {
+      // Report the failing boundary before teardown, and bound both resources so
+      // a stuck native popup cannot replace it with the case's 60-second limit.
+      const cleanup = await Promise.allSettled([
+        bounded(context.close(), "close installed Chrome", 5000),
+        bounded(server.close(), "close fixture server", 5000),
+      ]);
+      for (const result of cleanup) {
+        if (result.status === "rejected") {
+          if (!testError) throw result.reason;
+          console.error(`Hosted extension fixture: teardown failed (${result.reason.message})`);
+        }
+      }
+    }
   });
 }
