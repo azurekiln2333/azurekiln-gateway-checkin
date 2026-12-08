@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./components/Icon.vue";
 import SiteNav from "./components/SiteNav.vue";
 import SummaryBar from "./components/SummaryBar.vue";
@@ -18,6 +18,8 @@ import { del, post, put } from "./api.js";
 import {
   state, refresh, startPolling, pollSoon, replaceAccount, act, toast, onBatchFinished, freshStatus,
 } from "./state.js";
+import HumanVerificationDialog from "./components/HumanVerificationDialog.vue";
+import { cancelVerification, requestVerification } from "./verification.js";
 import { GATEWAY_LABEL, hostOf } from "./format.js";
 
 const selected = ref("all");
@@ -61,59 +63,90 @@ function label(account) {
 }
 
 const RESULT_KIND = { success: "success", already: "success", unavailable: "info", failed: "error", attention: "warning" };
+const pausedActions = new Map();
+const operations = new Map();
+const operationBinding = (account) => JSON.stringify([account.siteId, account.username, account.userId, account.authMode,
+  state.sites.find((site) => site.id === account.siteId)?.baseUrl,
+  state.sites.find((site) => site.id === account.siteId)?.info?.turnstileSiteKey]);
 
-async function doCheckin(account) {
-  await act(account.id, "checkin", async () => {
+function openCode(account, action = pausedActions.get(account.id) || "login") {
+  pausedActions.set(account.id, action);
+  codeAccount.value = account;
+}
+
+async function runSaved(account, action) {
+  return act(account.id, action === "refresh" ? "renew" : action, async () => {
+    const controller = new AbortController();
+    controller.binding = operationBinding(account);
+    operations.set(account.id, controller);
+    pausedActions.set(account.id, action);
+    let target = account;
+    let endpoint = action;
+    let body = {};
     try {
-      const { account: updated } = await post(`/api/accounts/${account.id}/checkin`);
-      replaceAccount(updated);
-      const run = updated.lastRun;
-      toast(`${label(updated)}：${run?.message || "完成"}`, RESULT_KIND[run?.result] || "info");
-      if (updated.needCode) codeAccount.value = updated;
+      while (!controller.signal.aborted) {
+        const result = await post(`/api/accounts/${target.id}/${endpoint}`, body);
+        body = {}; // A returned answer is never retained for another POST.
+        controller.binding = operationBinding(result.account);
+        replaceAccount(result.account);
+        target = result.account;
+        if (controller.signal.aborted) return;
+        if (target.needTurnstile) {
+          const token = await requestVerification({
+            site: state.sites.find((site) => site.id === target.siteId), accountId: target.id,
+            action, kind: target.turnstileKind || "login", signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+          // /status has no verification input. Authenticate once, then return to
+          // the original read instead of inventing a second route input shape.
+          endpoint = action === "status" ? "login" : action;
+          body = { turnstile: token };
+          continue;
+        }
+        if (target.needCode) { openCode(target, action); return; }
+        if (action === "status" && endpoint === "login" && result.ok) {
+          endpoint = "status";
+          continue;
+        }
+        const run = target.lastRun;
+        if (action === "checkin") toast(`${label(target)}：${run?.message || "完成"}`, RESULT_KIND[run?.result] || "info");
+        else if (action !== "status" || !result.ok) toast(`${label(target)}：${result.message}`, result.ok ? "success" : "warning");
+        if (result.ok !== false && !target.attention) pausedActions.delete(target.id);
+        return;
+      }
     } catch (error) {
-      toast(error.message, "error");
+      toast(error.message, error.code === "CANCELLED" ? "info" : "warning");
+    } finally {
+      body = {};
+      if (operations.get(account.id) === controller) operations.delete(account.id);
     }
   });
 }
 
-async function doStatus(account) {
-  await act(account.id, "status", async () => {
-    try {
-      const result = await post(`/api/accounts/${account.id}/status`);
-      replaceAccount(result.account);
-      if (!result.ok) toast(`${label(result.account)}：${result.message}`, "warning");
-      if (result.account.needCode) codeAccount.value = result.account;
-    } catch (error) {
-      toast(error.message, "error");
-    }
-  });
+const doCheckin = (account) => runSaved(account, "checkin");
+const doStatus = (account) => runSaved(account, "status");
+const doLogin = (account) => runSaved(account, "login");
+const doRenew = (account) => runSaved(account, "refresh");
+const doVerification = (account) => runSaved(account, pausedActions.get(account.id)
+  || (account.turnstileKind === "checkin" ? "checkin" : "login"));
+
+async function onCodeVerified(account) {
+  const action = pausedActions.get(account.id) || "login";
+  codeAccount.value = null;
+  if (["login", "refresh", "save"].includes(action)) { pausedActions.delete(account.id); return; }
+  await runSaved(account, action);
 }
 
-async function doLogin(account) {
-  await act(account.id, "login", async () => {
-    try {
-      const result = await post(`/api/accounts/${account.id}/login`);
-      replaceAccount(result.account);
-      toast(`${label(result.account)}：${result.message}`, result.ok ? "success" : "warning");
-      if (result.account.needCode) codeAccount.value = result.account;
-    } catch (error) {
-      toast(error.message, "error");
-    }
-  });
-}
-
-async function doRenew(account) {
-  await act(account.id, "renew", async () => {
-    try {
-      const result = await post(`/api/accounts/${account.id}/refresh`);
-      replaceAccount(result.account);
-      toast(`${label(result.account)}：${result.message}`, result.ok ? "success" : "warning");
-      if (result.account.needCode) codeAccount.value = result.account;
-    } catch (error) {
-      toast(error.message, "error");
-    }
-  });
-}
+watch(() => JSON.stringify([state.accounts.map((account) => [account.id, operationBinding(account)]),
+  state.sites.map((site) => [site.id, site.baseUrl, site.info?.turnstileSiteKey])]), () => {
+  for (const [id, controller] of operations) {
+    const target = state.accounts.find((account) => account.id === id);
+    if (!target || operationBinding(target) !== controller.binding) controller.abort();
+  }
+}, { flush: "sync" });
+watch(selected, () => { for (const controller of operations.values()) controller.abort(); });
+watch(needsLogin, (value) => { if (value) { for (const controller of operations.values()) controller.abort(); cancelVerification(); } });
+onBeforeUnmount(() => { for (const controller of operations.values()) controller.abort(); cancelVerification(); });
 
 async function doToggle(account) {
   try {
@@ -155,6 +188,7 @@ onBatchFinished((batch) => {
 });
 
 function openAccount(account = null) {
+  if (account) operations.get(account.id)?.abort();
   accountDialog.value = { account, presetSiteId: currentSite.value?.id || "" };
 }
 
@@ -167,6 +201,11 @@ function onSiteCreated(site) {
   selected.value = site.id;
   if (accountDialog.value) accountDialog.value = { account: null, presetSiteId: site.id };
   else openAccount();
+}
+
+function closeDetail() {
+  operations.get(detailAccountId.value)?.abort();
+  detailAccountId.value = "";
 }
 
 function editFromCode() {
@@ -260,7 +299,7 @@ onMounted(async () => {
             @renew="doRenew(account)"
             @toggle="doToggle(account)"
             @remove="doRemove(account)"
-            @code="codeAccount = account"
+            @code="openCode(account)"
             @detail="detailAccountId = account.id"
           />
         </div>
@@ -272,13 +311,14 @@ onMounted(async () => {
     <AccountDetail
       v-if="detailAccount"
       :account="detailAccount"
-      @close="detailAccountId = ''"
+      @close="closeDetail"
       @edit="openAccount(detailAccount); detailAccountId = ''"
       @checkin="doCheckin(detailAccount)"
       @status="doStatus(detailAccount)"
       @login="doLogin(detailAccount)"
       @renew="doRenew(detailAccount)"
-      @code="codeAccount = detailAccount"
+      @code="openCode(detailAccount)"
+      @verification="doVerification(detailAccount)"
     />
     <TransferDialog v-if="transferOpen" @close="transferOpen = false" />
     <AccountDialog
@@ -288,7 +328,7 @@ onMounted(async () => {
       :preset-site-id="accountDialog.presetSiteId"
       @close="accountDialog = null"
       @add-site="openSite($event)"
-      @need-code="codeAccount = $event"
+      @need-code="openCode($event, 'save')"
     />
     <SiteDialog
       v-if="siteDialog"
@@ -297,7 +337,8 @@ onMounted(async () => {
       @close="siteDialog = null"
       @created="onSiteCreated"
     />
-    <CodeDialog v-if="codeAccount" :account="codeAccount" @close="codeAccount = null" @edit="editFromCode" />
+    <CodeDialog v-if="codeAccount" :account="codeAccount" :action="pausedActions.get(codeAccount.id) || 'login'" @close="codeAccount = null" @edit="editFromCode" @verified="onCodeVerified" />
+    <HumanVerificationDialog />
     <SettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
     <ToastStack />
   </div>

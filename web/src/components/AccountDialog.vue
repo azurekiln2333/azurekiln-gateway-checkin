@@ -1,9 +1,10 @@
 <script setup>
-import { computed, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import BaseModal from "./BaseModal.vue";
 import Icon from "./Icon.vue";
 import { post, put } from "../api.js";
 import { state, replaceAccount, toast } from "../state.js";
+import { requestVerification } from "../verification.js";
 import { GATEWAY_LABEL, hostOf } from "../format.js";
 
 const props = defineProps({
@@ -43,15 +44,21 @@ const groups = computed(() => ["sub2api", "newapi"].map((id) => ({
   id, label: GATEWAY_LABEL[id], sites: state.sites.filter((item) => item.gateway === id),
 })).filter((group) => group.sites.length));
 
+let operation;
+let ephemeralId = `temporary_${crypto.randomUUID()}`;
+onBeforeUnmount(() => operation?.abort());
 watch(() => [form.siteId, form.authMode, form.username, form.password, form.totp, form.userId, form.accessToken, form.refreshToken], () => {
+  operation?.abort();
+  ephemeralId = `temporary_${crypto.randomUUID()}`;
   result.value = null;
   pendingAction.value = "";
   verification.code = "";
-});
+}, { flush: "sync" });
 
 const keep = (field) => (editing.value && has.value[field] ? "已保存，留空则保持不变" : "");
 
 const turnstileWarning = computed(() => form.authMode === "password" && site.value?.info?.turnstile);
+watch(() => JSON.stringify([site.value?.baseUrl, site.value?.info?.turnstileSiteKey]), () => operation?.abort(), { flush: "sync" });
 
 function payload() {
   const body = {
@@ -75,83 +82,81 @@ function payload() {
   return body;
 }
 
-async function save() {
-  if (saving.value) return;
-  if (!form.siteId) {
-    toast("请先选择站点", "warning");
-    return;
-  }
-  saving.value = true;
-  const continuing = pendingAction.value === "save";
-  pendingAction.value = "save";
+async function runForm(action) {
+  if (saving.value || (action !== "save" && editing.value)) return;
+  if (!form.siteId) { toast("请先选择站点", "warning"); return; }
+  const continuing = pendingAction.value === action;
+  pendingAction.value = action;
   result.value = null;
+  saving.value = true;
+  const controller = new AbortController();
+  operation = controller;
+  let input = payload();
+  const operationSite = structuredClone({ baseUrl: site.value?.baseUrl, info: { turnstileSiteKey: site.value?.info?.turnstileSiteKey } });
+  if (action === "save" && continuing) input.verify = true;
   try {
-    const body = payload();
-    if (continuing) body.verify = true;
-    const response = editing.value
-      ? await put(`/api/accounts/${current.value.id}`, body)
-      : await post("/api/accounts", body);
-    replaceAccount(response.account);
-    current.value = response.account;
-    const verify = response.verify;
-    if (!verify || verify.ok) {
-      toast(verify ? `已保存 · ${verify.message}` : "已保存", "success");
-      emit("close");
+    while (!controller.signal.aborted) {
+      const response = action === "save"
+        ? current.value ? await put(`/api/accounts/${current.value.id}`, input) : await post("/api/accounts", input)
+        : await post(`/api/accounts/${action === "preview" ? "preview" : "checkin-once"}`, input);
+      delete input.turnstile;
+      if (action === "save") {
+        // Retain the first successful POST's ID even if verification pauses or
+        // the user cancels. Every continuation is PUT, never another creation.
+        replaceAccount(response.account);
+        current.value = response.account;
+      }
+      if (controller.signal.aborted) return;
+      if (site.value?.baseUrl !== operationSite.baseUrl || site.value?.info?.turnstileSiteKey !== operationSite.info?.turnstileSiteKey) {
+        controller.abort();
+        return;
+      }
+      const attention = action === "save" ? { ...response.account, ...response.verify } : response;
+      if (attention.needTurnstile) {
+        result.value = action === "save"
+          ? { ok: false, message: response.verify?.message || "需要人机验证", account: response.account }
+          : previewResult(response, action === "preview" ? "临时查询" : "临时签到");
+        const token = await requestVerification({ site: site.value, accountId: current.value?.id || ephemeralId,
+          action, kind: attention.turnstileKind || "login", signal: controller.signal });
+        if (controller.signal.aborted) return;
+        input = { ...input, turnstile: token };
+        if (action === "save") { delete input.siteId; input.verify = true; }
+        continue;
+      }
+      if (action === "save") {
+        const verify = response.verify;
+        if (!verify || verify.ok) {
+          toast(verify ? `已保存 · ${verify.message}` : "已保存", "success");
+          emit("close");
+        } else {
+          result.value = { ok: false, message: verify.message, account: response.account };
+          if (verify.needCode) { emit("need-code", response.account); emit("close"); }
+        }
+      } else {
+        result.value = { ...previewResult(response, action === "preview" ? "临时查询" : "临时签到"),
+          ...(action === "checkin-once" ? { checkedInAt: response.checkedInAt } : {}) };
+      }
       return;
     }
-    result.value = { ok: false, message: verify.message, account: response.account };
-    if (verify.needCode) {
-      emit("need-code", response.account);
-      emit("close");
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      result.value = action === "save"
+        ? { ok: false, message: error.message, unsaved: !current.value, account: current.value }
+        : { ok: false, ephemeral: true, message: `${action === "preview" ? "临时查询" : "临时签到"}未完成（未保存任何内容）：${error.message}` };
     }
-  } catch (error) {
-    result.value = { ok: false, message: error.message, unsaved: true };
   } finally {
+    delete input.turnstile;
+    delete input.code;
     verification.code = "";
+    if (operation === controller) operation = null;
     saving.value = false;
   }
 }
 
-async function queryOnce() {
-  if (saving.value || editing.value) return;
-  if (!form.siteId) {
-    toast("请先选择站点", "warning");
-    return;
-  }
-  pendingAction.value = "preview";
-  saving.value = true;
-  result.value = null;
-  try {
-    const preview = await post("/api/accounts/preview", payload());
-    result.value = previewResult(preview, "临时查询");
-  } catch (error) {
-    result.value = { ok: false, ephemeral: true, message: `临时查询失败：${error.message}` };
-  } finally {
-    verification.code = "";
-    saving.value = false;
-  }
-}
-
-/** One-off manual check-in on credentials that are never stored. */
-async function checkinOnce() {
-  if (saving.value || editing.value) return;
-  if (!form.siteId) {
-    toast("请先选择站点", "warning");
-    return;
-  }
-  pendingAction.value = "checkin-once";
-  saving.value = true;
-  result.value = null;
-  try {
-    const done = await post("/api/accounts/checkin-once", payload());
-    result.value = { ...previewResult(done, "临时签到"), checkedInAt: done.checkedInAt };
-  } catch (error) {
-    result.value = { ok: false, ephemeral: true, message: `临时签到失败：${error.message}` };
-  } finally {
-    verification.code = "";
-    saving.value = false;
-  }
-}
+const save = () => runForm("save");
+const queryOnce = () => runForm("preview");
+const checkinOnce = () => runForm("checkin-once");
+function closeDialog() { operation?.abort(); emit("close"); }
 
 function previewResult(preview, label) {
   if (!preview.ok) {
@@ -191,7 +196,7 @@ async function removeTotp() {
   <BaseModal
     :title="editing ? '编辑账号' : '添加账号'"
     :subtitle="editing ? '修改凭证后会重新登录验证' : '保存后立即登录验证；凭证加密保存在本机服务端'"
-    @close="emit('close')"
+    @close="closeDialog"
   >
     <div v-if="!state.sites.length" class="empty">
       <div class="empty-illustration"><Icon name="server" /></div>
@@ -330,7 +335,7 @@ async function removeTotp() {
           <template v-else-if="result.ok">{{ result.message }}</template>
           <template v-else-if="result.ephemeral">{{ result.message }}</template>
           <template v-else>账号已保存，但验证没有通过：{{ result.message }}</template>
-          <template v-if="result.account?.needTurnstile">人机验证续接等待站点授权的验证窗口接入；当前没有可用的内嵌验证。</template>
+          <template v-if="result.account?.needTurnstile">可重试刚才的操作并批准浏览器验证扩展；每次验证结果仅使用一次。</template>
         </span>
       </div>
       <section v-if="result?.ephemeral && result.account?.needCode" class="form-section">
@@ -347,7 +352,7 @@ async function removeTotp() {
     </template>
 
     <template v-if="state.sites.length" #footer>
-      <button v-if="result && !result.unsaved && !result.ok" class="btn left" type="button" @click="emit('close')">稍后处理</button>
+      <button v-if="result && !result.unsaved && !result.ok" class="btn left" type="button" @click="closeDialog">稍后处理</button>
       <!-- The legacy page could check and check in before storing credentials. -->
       <button v-if="!editing" class="btn left" type="button" :disabled="saving" @click="queryOnce">
         <Icon :name="saving ? 'loader' : 'search'" />仅查询，不保存
@@ -355,7 +360,7 @@ async function removeTotp() {
       <button v-if="!editing" class="btn left" type="button" :disabled="saving" @click="checkinOnce">
         <Icon :name="saving ? 'loader' : 'gift'" />签到一次，不保存
       </button>
-      <button class="btn" type="button" @click="emit('close')">取消</button>
+      <button class="btn" type="button" @click="closeDialog">取消</button>
       <button class="btn primary" type="button" :disabled="saving" @click="save">
         <Icon :name="saving ? 'loader' : 'check'" />{{ saving ? "登录验证中…" : editing ? "保存" : "保存并验证" }}
       </button>

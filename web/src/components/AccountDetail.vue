@@ -9,7 +9,7 @@ import {
 } from "../format.js";
 
 const props = defineProps({ account: { type: Object, required: true } });
-const emit = defineEmits(["close", "edit", "checkin", "status", "login", "renew", "code"]);
+const emit = defineEmits(["close", "edit", "checkin", "status", "login", "renew", "code", "verification"]);
 
 const tz = computed(() => state.settings.timezone);
 const site = computed(() => siteOf(props.account));
@@ -148,8 +148,9 @@ async function submitTurnstile() {
 
     <section v-if="needsTurnstile" class="form-section">
       <div class="section-title"><Icon name="shield" />人机验证（Turnstile）</div>
+      <button class="btn primary" type="button" :disabled="!!busy" @click="emit('verification')"><Icon name="shield" />打开验证窗口并继续</button>
       <p class="small muted">
-        站点要求在它自己的页面完成人机验证。完成后把验证结果粘贴到这里，只用于这一次{{ props.account.turnstileKind === "checkin" ? "签到" : "登录" }}，不会保存。
+        使用浏览器验证扩展在原站完成验证并继续刚才的操作；下方保留手动提交方式，每个结果只使用一次。
       </p>
       <div class="input-row">
         <input

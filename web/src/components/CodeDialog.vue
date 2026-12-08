@@ -1,12 +1,13 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import BaseModal from "./BaseModal.vue";
 import Icon from "./Icon.vue";
 import { post } from "../api.js";
-import { replaceAccount, toast } from "../state.js";
+import { replaceAccount, siteOf, toast } from "../state.js";
+import { requestVerification } from "../verification.js";
 
-const props = defineProps({ account: { type: Object, required: true } });
-const emit = defineEmits(["close", "edit"]);
+const props = defineProps({ account: { type: Object, required: true }, action: { type: String, default: "login" } });
+const emit = defineEmits(["close", "edit", "verified"]);
 
 const code = ref("");
 const busy = ref(false);
@@ -14,15 +15,51 @@ const error = ref("");
 // 6–8 digits, or an alphanumeric recovery code such as `ABCD-EF12`.
 const valid = computed(() => /^(?:\d{6,8}|[A-Za-z0-9][A-Za-z0-9-]{3,62})$/.test(code.value.trim()));
 
+let operation;
+const targetBinding = () => JSON.stringify([props.account.id, props.account.siteId, props.account.username,
+  props.account.userId, props.account.authMode, siteOf(props.account)?.baseUrl, siteOf(props.account)?.info?.turnstileSiteKey]);
+watch(targetBinding, () => operation?.abort(), { flush: "sync" });
+onBeforeUnmount(() => operation?.abort());
+
+async function login(body) {
+  operation = new AbortController();
+  let target = props.account;
+  let input = { ...body };
+  try {
+    while (!operation.signal.aborted) {
+      const result = await post(`/api/accounts/${target.id}/login`, input);
+      input = {};
+      replaceAccount(result.account);
+      target = result.account;
+      if (operation.signal.aborted) return null;
+      if (target.needTurnstile) {
+        const answer = await requestVerification({ site: siteOf(target), accountId: target.id,
+          action: props.action, kind: target.turnstileKind || "login", signal: operation.signal });
+        if (operation.signal.aborted) return null;
+        input = { ...body, turnstile: answer };
+        continue;
+      }
+      return result;
+    }
+    return null;
+  } finally {
+    delete input.turnstile;
+    delete input.code;
+    delete body.code;
+  }
+}
+
 async function submit() {
   if (!valid.value || busy.value) return;
   busy.value = true;
   error.value = "";
   try {
-    const result = await post(`/api/accounts/${props.account.id}/login`, { code: code.value.trim() });
-    replaceAccount(result.account);
+    const result = await login({ code: code.value.trim() });
+    if (!result) return;
     if (result.ok) {
+      code.value = "";
       toast("两步验证通过，已登录", "success");
+      emit("verified", result.account);
       emit("close");
     } else {
       error.value = result.message;
@@ -30,19 +67,22 @@ async function submit() {
     }
   } catch (failure) {
     error.value = failure.message;
+    code.value = "";
   } finally {
     busy.value = false;
   }
 }
 
 async function restart() {
+  if (busy.value) return;
   busy.value = true;
   error.value = "";
+  code.value = "";
   try {
-    const result = await post(`/api/accounts/${props.account.id}/login`, {});
-    replaceAccount(result.account);
+    const result = await login({});
+    if (!result) return;
     error.value = result.ok ? "" : result.message;
-    if (result.ok) emit("close");
+    if (result.ok) { emit("verified", result.account); emit("close"); }
   } catch (failure) {
     error.value = failure.message;
   } finally {

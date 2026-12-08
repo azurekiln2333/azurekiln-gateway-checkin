@@ -1,0 +1,212 @@
+import { test as base, expect } from "@playwright/test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createApp } from "../server/index.js";
+
+// Real panel HTTP/routes/Store/Engine/adapters and built Vue UI. Only upstream
+// responses and the extension's final postMessage are synthetic; no real widget
+// acceptance or installed-extension coverage is claimed by these tests.
+const test = base.extend({
+  verificationApp: async ({}, use) => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-verification-panel-"));
+    const model = { protectLogin: true, protectFactor: false, require2fa: false, checked: false,
+      logins: 0, loginAttempts: 0, factors: 0, checkins: 0, used: new Set(), cookies: new Set(), pending: new Set() };
+    const user = { id: 7, username: "alice", email: "alice@example.invalid", quota: 1000000 };
+    const reply = (status, data, cookie) => new Response(JSON.stringify(data), { status,
+      headers: { "Content-Type": "application/json", ...(cookie ? { "Set-Cookie": cookie } : {}) } });
+    const issue = () => {
+      const cookie = `session-${model.cookies.size + 1}`;
+      model.cookies.add(cookie);
+      return reply(200, { success: true, data: user }, `session=${cookie}; Path=/; HttpOnly; Max-Age=3600`);
+    };
+    const app = createApp({
+      config: { dataDir, webDir: path.resolve("web/dist"), adminPassword: "", secretKey: "", timezone: "Asia/Shanghai",
+        renewAheadMinutes: 30, renewIntervalMinutes: 10, requestTimeoutMs: 5000 },
+      log: { log() {}, warn() {}, error() {} },
+      fetchImpl: async (input, init = {}) => {
+        const url = new URL(input);
+        const route = `${init.method || "GET"} ${url.pathname}`;
+        const headers = new Headers(init.headers);
+        const body = init.body ? JSON.parse(init.body) : {};
+        const answer = url.searchParams.get("turnstile") || "";
+        const acceptAnswer = () => {
+          if (!answer || model.used.has(answer)) return false;
+          model.used.add(answer);
+          return true;
+        };
+        if (route === "GET /api/status") return reply(200, { success: true, data: {
+          system_name: "验证测试站", turnstile_check: true, turnstile_site_key: "synthetic-public-key", quota_per_unit: 500000,
+        } });
+        if (route === "GET /api/user/login/encryption-key") return reply(404, { success: false, message: "not found" });
+        if (route === "POST /api/user/login") {
+          model.loginAttempts += 1;
+          if (model.protectLogin && !acceptAnswer()) return reply(200, { success: false, message: "Turnstile token is empty or spent" });
+          if (body.username !== "alice" || body.password !== "verification-password") return reply(200, { success: false, message: "incorrect credentials" });
+          model.logins += 1;
+          if (model.require2fa) {
+            const flow = `flow-${model.logins}`;
+            model.pending.add(flow);
+            return reply(200, { success: true, data: { require_verification: true, flow_token: flow,
+              methods: [{ method: "2fa", available: true }] } });
+          }
+          return issue();
+        }
+        if (route === "POST /api/user/login/verify") {
+          if (model.protectFactor && !acceptAnswer()) return reply(200, { success: false, message: "Turnstile verification required" });
+          if (!model.pending.has(body.flow_token) || body.code !== "ABCD-EF12") return reply(200, { success: false, message: "invalid recovery code" });
+          model.pending.delete(body.flow_token);
+          model.factors += 1;
+          return issue();
+        }
+        const cookie = headers.get("cookie") || "";
+        const authed = [...model.cookies].some((value) => cookie.includes(`session=${value}`));
+        if (!authed) return reply(401, { success: false, message: "not logged in" });
+        if (route === "GET /api/user/self") return reply(200, { success: true, data: user });
+        if (route === "GET /api/user/checkin") return reply(200, { success: true, data: {
+          enabled: true, min_quota: 0, max_quota: 0, stats: { checked_in_today: model.checked, records: [] },
+        } });
+        if (route === "POST /api/user/checkin") {
+          model.checkins += 1;
+          model.checked = true;
+          return reply(200, { success: true, data: { quota_awarded: 0, checkin_date: "2026-12-08" } });
+        }
+        return reply(404, { success: false, message: "not found" });
+      },
+    });
+    await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    await use({ app, model, url: `http://127.0.0.1:${app.server.address().port}` });
+    await new Promise((resolve) => app.server.close(resolve));
+    await app.store.writing;
+  },
+});
+
+async function openForm(page, fixture) {
+  await page.goto(fixture.url);
+  await page.getByRole("button", { name: "添加站点", exact: true }).click();
+  const site = page.getByRole("dialog", { name: "添加站点", exact: true });
+  await site.getByRole("button", { name: /New API/ }).click();
+  await site.getByLabel("站点地址").fill("https://runanytime.hxi.me");
+  await site.getByRole("button", { name: "添加站点", exact: true }).click();
+  await expect(site).toBeHidden();
+  const form = page.getByRole("dialog", { name: "添加账号", exact: true });
+  await form.getByLabel("用户名", { exact: true }).fill("alice");
+  await form.locator("#acc-pass").fill("verification-password");
+  await form.getByLabel(/备注/).fill("保留的验证表单");
+  await form.getByText("每天自动签到", { exact: true }).click();
+  return form;
+}
+
+async function complete(page, token, { forged = false } = {}) {
+  await expect(page.getByRole("dialog", { name: "人机验证", exact: true })).toBeVisible();
+  const request = await page.locator("#gc-verification-request").textContent();
+  await page.evaluate(({ request, token, forged }) => {
+    const binding = JSON.parse(request);
+    if (forged) binding.accountId = "another-account";
+    window.postMessage({ channel: "gc-verification-result", request: binding, token }, location.origin);
+  }, { request, token, forged });
+  return JSON.parse(request);
+}
+
+function expectNoTransient(fixture, ...tokens) {
+  const output = JSON.stringify(fixture.app.store.state) + fs.readFileSync(fixture.app.store.file, "utf8");
+  for (const token of tokens) expect(output).not.toContain(token);
+}
+
+test("save continuation keeps its first ID, ignores a forged binding and never creates twice", async ({ page, verificationApp: f }) => {
+  const form = await openForm(page, f);
+  await form.getByRole("button", { name: "保存并验证", exact: true }).click();
+  const request = await complete(page, "save-answer", { forged: true });
+  expect(request.action).toBe("save");
+  expect(f.app.store.accounts).toHaveLength(1);
+  const id = f.app.store.accounts[0].id;
+  expect(request.accountId).toBe(id);
+  await expect(page.getByRole("dialog", { name: "人机验证", exact: true })).toBeVisible();
+  await complete(page, "save-answer");
+  await expect(page.getByRole("dialog", { name: "编辑账号", exact: true })).toBeHidden();
+  await expect(page.getByRole("article").filter({ hasText: "保留的验证表单" })).toBeVisible();
+  expect(f.app.store.accounts).toHaveLength(1);
+  expect(f.app.store.accounts[0].id).toBe(id);
+  expect(f.model.logins).toBe(1);
+  await expect(page.locator("#gc-verification-request")).toHaveCount(0);
+  expectNoTransient(f, "save-answer");
+});
+
+for (const action of ["preview", "checkin-once"]) {
+  test(`${action} resumes the same unsaved operation and keeps all durable state untouched`, async ({ page, verificationApp: f }) => {
+    const form = await openForm(page, f);
+    const before = fs.readFileSync(f.app.store.file, "utf8");
+    await form.getByRole("button", { name: action === "preview" ? "仅查询，不保存" : "签到一次，不保存", exact: true }).click();
+    const request = await complete(page, `${action}-answer`);
+    expect(request.action).toBe(action);
+    expect(request.accountId).toMatch(/^temporary_/);
+    await expect(form).toContainText(action === "preview" ? "临时查询成功（未保存任何内容）" : "临时签到成功（未保存任何内容）");
+    expect(f.model.logins).toBe(1);
+    expect(f.model.checkins).toBe(action === "preview" ? 0 : 1);
+    expect(f.app.store.accounts).toHaveLength(0);
+    expect(f.app.engine.pending.size).toBe(0);
+    expect(fs.readFileSync(f.app.store.file, "utf8")).toBe(before);
+    await expect(form.getByLabel("用户名", { exact: true })).toHaveValue("alice");
+    await expect(form.locator("#acc-pass")).toHaveValue("verification-password");
+  });
+}
+
+test("cancel preserves the form, removes the intent and permits a fresh verification retry", async ({ page, verificationApp: f }) => {
+  const form = await openForm(page, f);
+  await form.getByRole("button", { name: "仅查询，不保存", exact: true }).click();
+  const verification = page.getByRole("dialog", { name: "人机验证", exact: true });
+  await verification.getByRole("button", { name: "取消验证", exact: true }).click();
+  await expect(verification).toBeHidden();
+  await expect(page.locator("#gc-verification-request")).toHaveCount(0);
+  await expect(form.locator("#acc-pass")).toHaveValue("verification-password");
+  expect(f.model.logins).toBe(0);
+  await form.getByRole("button", { name: "仅查询，不保存", exact: true }).click();
+  await complete(page, "after-cancel-answer");
+  await expect(form).toContainText("临时查询成功（未保存任何内容）");
+  expect(f.model.logins).toBe(1);
+});
+
+test("saved check-in continues after login verification and recovery code without another password login", async ({ page, verificationApp: f }) => {
+  const form = await openForm(page, f);
+  await form.getByRole("button", { name: "保存并验证", exact: true }).click();
+  await page.getByRole("dialog", { name: "人机验证", exact: true }).getByRole("button", { name: "取消验证", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "编辑账号", exact: true })).toContainText("已取消人机验证");
+  await page.getByRole("dialog", { name: "编辑账号", exact: true }).getByRole("button", { name: "取消", exact: true }).click();
+  f.model.require2fa = true;
+  const card = page.getByRole("article").filter({ hasText: "保留的验证表单" });
+  await card.getByRole("button", { name: "立即签到", exact: true }).click();
+  const binding = await complete(page, "login-for-checkin-A");
+  expect(binding.action).toBe("checkin");
+  const code = page.getByRole("dialog", { name: "两步验证", exact: true });
+  await expect(code).toBeVisible();
+  await code.getByRole("textbox").fill("ABCD-EF12");
+  await code.getByRole("button", { name: "验证", exact: true }).click();
+  await expect(code).toBeHidden();
+  await expect(card).toContainText("今日已签");
+  expect(f.model.logins).toBe(1);
+  expect(f.model.factors).toBe(1);
+  expect(f.model.checkins).toBe(1);
+  expectNoTransient(f, "login-for-checkin-A", "ABCD-EF12");
+});
+
+test("unsaved factor asks for a fresh answer B, retains its pending session and never replays A", async ({ page, verificationApp: f }) => {
+  f.model.require2fa = true;
+  f.model.protectFactor = true;
+  const form = await openForm(page, f);
+  await form.getByRole("button", { name: "签到一次，不保存", exact: true }).click();
+  const first = await complete(page, "unsaved-login-A");
+  await expect(form.getByLabel("验证码或恢复码", { exact: true })).toBeVisible();
+  await form.getByLabel("验证码或恢复码", { exact: true }).fill("ABCD-EF12");
+  await form.getByRole("button", { name: "验证并继续", exact: true }).click();
+  const second = await complete(page, "unsaved-factor-B");
+  expect(second.action).toBe("checkin-once");
+  expect(second.accountId).toBe(first.accountId);
+  expect(second.requestNonce).not.toBe(first.requestNonce);
+  await expect(form).toContainText("临时签到成功（未保存任何内容）");
+  expect([...f.model.used]).toEqual(["unsaved-login-A", "unsaved-factor-B"]);
+  expect(f.model.logins).toBe(1);
+  expect(f.model.factors).toBe(1);
+  expect(f.model.checkins).toBe(1);
+  expect(f.app.store.accounts).toHaveLength(0);
+  expect(f.app.engine.pending.size).toBe(0);
+});
