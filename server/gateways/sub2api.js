@@ -312,19 +312,25 @@ export const sub2api = {
       return emptyStatus("该站点使用外部自定义签到页面，网关无法自动签到；请在站点页面手动签到", false);
     }
     let data;
-    let used = info.checkin?.variant === "v1" ? "v1" : info.checkin?.variant === "legacy" ? "legacy" : null;
+    let used = info.checkin?.variant === "v1" || info.checkin?.variant === "user" ? info.checkin.variant : info.checkin?.variant === "legacy" ? "legacy" : null;
     try {
       data = await readStatus(ctx, variant);
     } catch (error) {
       if (error.kind !== "missing") throw error;
-      // Route family moved (or was never detected): try the other one once, then remember it.
-      const other = variant === CHECKIN_VARIANTS.legacy ? "v1" : "legacy";
-      try {
-        data = await readStatus(ctx, CHECKIN_VARIANTS[other]);
-        rememberVariant(ctx, other);
-        used = other;
-      } catch (second) {
-        if (second.kind !== "missing") throw second;
+      // Route family moved (or was never detected): try every other family once, then remember it.
+      const order = Object.keys(CHECKIN_VARIANTS).filter((key) => key !== (used ?? "legacy"));
+      used = null;
+      for (const other of order) {
+        try {
+          data = await readStatus(ctx, CHECKIN_VARIANTS[other]);
+          rememberVariant(ctx, other);
+          used = other;
+          break;
+        } catch (second) {
+          if (second.kind !== "missing") throw second;
+        }
+      }
+      if (used === null) {
         info.checkin = null;
         if (ctx.mark) ctx.mark.siteInfo = true;
         throw new GatewayError("disabled", "该站点没有标准签到接口（可能使用外部签到页面），无法自动签到");

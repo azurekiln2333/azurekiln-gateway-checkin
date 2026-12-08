@@ -257,6 +257,7 @@ test("New API login-as-check-in: a fresh login counts as the day's check-in", as
   const done = await newapi.checkin(context);
   assert.equal(done.rewardText, "+$0.5");
   assert.equal(context.mark.day, todayKey());
+  assert.equal(context.mark.rewardText, "+$0.5");
   assert.ok(calls.some((call) => call.key === "POST /api/user/login"));
 });
 
@@ -276,6 +277,32 @@ test("New API login-as-check-in: status reads the persisted mark without logging
   assert.equal(status.canCheckin, false);
   assert.equal(status.todayRewardText, "+$25");
   assert.ok(!calls.some((call) => call.key === "POST /api/user/login"));
+});
+
+test("New API login-as-check-in measures the delta from the quota read this run", async () => {
+  let quota = 1000000;
+  const routes = {
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 9, quota } }),
+    "GET /api/user/login/encryption-key": () => json(404, { success: false }),
+    "POST /api/user/login": () => {
+      quota += 1250000;
+      return json(200, { success: true, data: { id: 9, quota: 0, checked_in: true } }, ["session=s-new; Path=/; HttpOnly"]);
+    },
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const site = { baseUrl: "https://agentrouter.org", info: { loginCheckin: true, quotaPerUnit: 500000, quotaDisplayType: "USD" } };
+  const context = adapterContext(site, {
+    fetch: fetchImpl,
+    creds: { username: "u", password: "pw" },
+    session: { cookies: new CookieJar({ session: "s-old" }), userId: "9" },
+    mark: {},
+  });
+  const status = await newapi.status(context);
+  assert.equal(status.balanceText, "$2");
+  // The login answer reports a zero placeholder; the baseline read this run still measures the gain.
+  const done = await newapi.checkin(context);
+  assert.equal(done.rewardText, "+$2.5");
+  assert.equal(context.mark.day, todayKey());
 });
 
 test("New API login-as-check-in flags a login that granted nothing", async () => {

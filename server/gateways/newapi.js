@@ -259,7 +259,8 @@ async function loginCheckinStatus(ctx) {
  * The mark is written only after a successful login so a failure cannot look like a win.
  */
 async function loginCheckinSubmit(ctx) {
-  const before = finiteNumber(ctx.mark?.quota);
+  // quotaOf records the value it reads, so `before` is known even if the next read fails.
+  const before = await quotaOf(ctx).catch(() => finiteNumber(ctx.mark?.quota));
   const s = ctx.session;
   s.cookies = new CookieJar();
   s.accessToken = "";
@@ -267,25 +268,25 @@ async function loginCheckinSubmit(ctx) {
   s.sessionId = "";
   s.expiresAt = 0;
   s.issuedAt = 0;
-  await newapi.login(ctx);
-  const after = finiteNumber(ctx.mark?.quota);
+  const loginData = await newapi.login(ctx);
+  // A login answer may carry a real quota or a zero placeholder; only a positive value is a
+  // trustworthy post-login balance, otherwise re-read the profile.
+  const reported = finiteNumber(loginData?.quota);
+  const after = reported !== null && reported > 0 ? reported : await quotaOf(ctx).catch(() => null);
   const delta = before !== null && after !== null ? after - before : null;
-  let rewardText = delta !== null && delta > 0 ? `+${quotaText(delta, ctx.site.info)}` : null;
-  if (rewardText === null) {
-    const fresh = await quotaOf(ctx).catch(() => null);
-    if (fresh !== null && before !== null && fresh > before) rewardText = `+${quotaText(fresh - before, ctx.site.info)}`;
-  }
+  const rewardText = delta !== null && delta > 0 ? `+${quotaText(delta, ctx.site.info)}` : null;
   const at = new Date().toISOString();
-  const granted = ctx.mark?.granted;
+  const granted = loginData?.checked_in;
+  // Report a login that earned nothing before recording the mark, so a failure can never
+  // look like today's check-in on the next status read.
+  if (granted === false && rewardText === null) {
+    throw new GatewayError("attention", "重新登录没有带来今日奖励：站点可能要求网页端登录或人机验证，请手动签到");
+  }
   if (ctx.mark) {
     ctx.mark.day = dayKey(ctx.timezone);
     ctx.mark.at = at;
     ctx.mark.rewardText = rewardText;
-  }
-  // The site flags the grant itself on the login response. A negative flag means this login
-  // did not grant today's credit, so report the attention case instead of a false success.
-  if (granted === false && rewardText === null) {
-    throw new GatewayError("attention", "重新登录没有带来今日奖励：站点可能要求网页端登录或人机验证，请手动签到");
+    delete ctx.mark.granted;
   }
   return { rewardText };
 }
