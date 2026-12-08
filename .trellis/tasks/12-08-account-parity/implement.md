@@ -4,7 +4,7 @@ Ordered checklist reconstructed from the existing PRD and the landed
 implementation. Acceptance is checked against the legacy page inventory, not
 against new ideas.
 
-## 1. Transfer (R11, R10)
+## 1. Transfer (R21, R08)
 
 - [x] `GET /api/export` — legacy `gateway-checkin-accounts` v2 document,
   `Content-Disposition: attachment`, upstream account id preferred.
@@ -18,7 +18,7 @@ against new ideas.
   removed only after a successful import.
 - [x] Tests: `test/transfer.test.js`, `e2e/detail.spec.js`, `e2e/parity.spec.js`.
 
-## 2. Account detail (R20)
+## 2. Account detail (R19)
 
 - [x] `engine.completePeriod` fills `periodKey` / `checkedInAt` / `nextResetAt`
   from local confirmation plus the configured time zone when the site omits them.
@@ -34,20 +34,24 @@ against new ideas.
 - [x] `BatchResults.vue` lists per-account outcomes with expand/collapse.
 - [x] Tests: `test/detail.test.js`, `e2e/detail.spec.js`.
 
-## 4. Verification flows (R08, R22)
+## 4. Verification flows (R10, R22)
 
-- [x] Turnstile: optional `turnstile` on login / check-in / refresh, forwarded as
-  upstream `?turnstile=`, refused for token accounts, never persisted.
-- [x] Recovery codes: `/login` accepts 6–8 digits or an alphanumeric recovery code.
-- [x] One-off query: `POST /api/accounts/preview` stores nothing; the account
-  dialog exposes “仅查询，不保存”.
+- [x] Turnstile: optional `turnstile` on login / check-in / refresh / save and the
+  one-off endpoints, written to `ctx.creds.turnstile`, forwarded as upstream
+  `?turnstile=` for every auth mode (token included), never persisted.
+- [x] Recovery codes (R11): `/login` accepts 6–8 digits or an alphanumeric
+  recovery code.
+- [x] One-off flows (R22): `POST /api/accounts/preview` and
+  `POST /api/accounts/checkin-once` store nothing; the account dialog exposes
+  “仅查询，不保存” and “签到一次，不保存”.
 - [x] Tests: `test/detail.test.js`, `test/parity.test.js`, `e2e/parity.spec.js`.
 
 ## 5. Regressions called out in review
 
 - [x] R16 upstream calendar decides status freshness (`web/src/state.js`).
-- [x] R19 fixed `amount` becomes the reward text while not checked in.
-- [x] R21 site edit entry stays reachable at ≤900px.
+- [x] R20 site edit entry stays reachable at ≤900px.
+
+Out of scope by ownership: R09, R17, R18 belong to p5.
 
 ## Validation
 
