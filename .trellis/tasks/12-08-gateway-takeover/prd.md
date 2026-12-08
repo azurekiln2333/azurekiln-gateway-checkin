@@ -20,6 +20,12 @@ Resume Claude Code's already authorized Node.js/Vue rewrite and deliver the exis
 4. Preserve browser-saved account migration, import/export identities, one-time operations, account/status details, batch results, narrow-screen controls and supported verification inputs.
 5. Keep real credentials outside source, arguments, logs, CI and task records. Only p5 uses the previously authorized live-account file. Record accurate redacted outcomes and required human steps.
 6. Integrate reviewed PRs only after all applicable jobs succeed. Finish with clean main, no open PRs and successful latest-main workflows.
+7. The user subsequently authorized a lightweight browser extension for the real
+   human-verification popup. Use the user's installed browser; do not bundle a
+   browser engine. A user-completed widget on the original upstream origin must
+   return a fresh, operation-bound answer and resume the panel operation. A
+   paste-token-only interface does not meet this requirement. p3 owns the bridge
+   and panel flow; p5 owns upstream evidence and adapter consumption.
 
 ## Acceptance
 
@@ -27,6 +33,10 @@ Resume Claude Code's already authorized Node.js/Vue rewrite and deliver the exis
 - Hosted backend/browser tests, builds, Docker checks and packaging pass for integrated changes. Conditional tag publication may be skipped on non-tag events.
 - The legacy feature checklist has no omissions. Migration/export preserve credentials and identities; ordinary public state excludes secrets.
 - Each live result distinguishes successful check-in, already recorded status and an identified manual challenge. Blocked sites are not reported as fully verified.
+- The extension uses explicit user grants and bounded, one-use bindings to the
+  initiating panel document, account, upstream origin and operation. Cancellation,
+  navigation, expiry and replay are handled. Real upstream acceptance is recorded
+  separately from synthetic hosted tests; no challenge bypass or fake completion.
 - Preserve superseded branch tips before removal. Move merged worktrees with git worktree move into ARecyclerBin. Do not delete files automatically.
 
 ## Scope boundary

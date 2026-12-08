@@ -25,6 +25,24 @@ Merge main into shared branches when safer than rewriting their history. Never f
 - Legacy migration/import and one-time operations preserve identity and persistence expectations.
 - Challenge inputs are transient and sent only to their intended site request.
 
+## Approved browser-helper addition
+
+User selected an extension-assisted original-site popup and explicitly rejected
+bundling a browser kernel. p3 implements an MV3 source extension and necessary
+panel verification controls in the parity worktree. p5 supplies anonymous public
+origin/sitekey/render-parameter evidence and preserves adapter single-use input.
+The working design uses explicit toolbar grants, activeTab and scripting, its own
+widget callback on the upstream origin, and a response bound to the exact panel
+document. Do not copy upstream hidden fields, original callbacks, passwords or
+cookies. Do not submit the upstream form with the panel's reserved answer.
+
+Document/tab/origin/account/operation/nonce/deadline bindings must survive the
+handoff correctly or fail closed. Browser-worker restart and navigation cancel
+the operation without persisting answers. Login and check-in can need separate
+answers; retain the bounded upstream session for continuation. Real upstream IP
+and session acceptance is a distinct evidence gate. Hosted tests may simulate
+the widget callback but cannot certify real user verification.
+
 ## Verification and rollback
 
 All tests, builds, analyzers, installation and packaging run on GitHub-hosted Actions. Regression fixtures use synthetic accounts. p5 alone owns previously authorized live verification.

@@ -1,5 +1,54 @@
 # Continuation and delegation contract
 
+## Current coordinator checkpoint — 2026-12-08 17:00 +08
+
+This section supersedes older ownership/status statements below. Coordinator is
+`wA6:p9`; old Codex pane `wA6:p8` has been handed off and closed. All product/Git
+write ownership in canonical belongs to p2 until an explicit handback, including
+inherited Engine/HTTP/Store R02 work. Native reviewers are read-only.
+
+User authorized completion, per-change Conventional Commits/push, reviewed merges
+and final branch/worktree cleanup. Do not ask for the same consent again. All
+existing task records continue; no additional task creation is required.
+
+User explicitly chose a **lightweight browser extension** for human verification:
+open the actual upstream site, let the human complete its real widget, relay the
+bound one-time result to the panel and resume the appropriate operation. User
+explicitly prohibits bundling a browser engine. Use the user's installed browser;
+do not ship Chromium/Electron or a browser automation runtime with the product.
+Hosted CI browser tooling remains test infrastructure. p3 owns extension/panel
+implementation in the parity worktree; p5 supplies upstream evidence and adapter
+single-use contracts. Origin/source/nonce/expiry/account/operation binding,
+replay rejection, distinct login/checkin answers and cancellation are required.
+No fake widget, copied public-sitekey authorization claim or paste-token-only
+completion claim. Real-site verification and token/session/IP behavior require
+evidence; prior live check-in archives are not current product E2E.
+
+Confirmed checkpoints: base `8a5f8c8` PR run `48015051455` has 36/39 tests passing
+on each OS, with three R02 failures. p2 is finishing R02 and then the explicitly
+approved `store.commitAccounts({ sites, accounts })` atomic candidate API for p3.
+The minimum API preserves same-ID object identities and unrelated live state,
+publishes after atomic rename, clones caller input, and snapshots ordinary saves
+at queue execution time. A no-op options compatibility stub is not an API.
+
+Parity `975a100` run `48020853935` is still red, including pending base/adapters
+dependencies. Adapters `bc0df62` run `48022406916` has 107/108 passing per OS;
+the remaining Alice/Bob mark regression depends on base identity cleanup.
+New mock commit `4c7a294` is under hosted verification. Notifications `535f100`
+PR/push `48018313648`/`48018302643` are green, but independent final review found
+N04-C1 (running occurrence date after reschedule) and N05-C1 (failed-save daily
+candidate leakage). p4 is authorized to fix each independently and rerun CI.
+N05 does not expand into rollback of existing account results/rotated credentials.
+
+Reports live under `E:/MyNewProjects/Temp/azurekiln-gateway-checkin-review-20261208/`:
+`notifications-final-review.md` and `e2e-integration-readiness.md`. E2E-C1 needs
+base PUT to materialize its public view after its own exclusive lock finishes,
+preserving honest busy state for other operations. p2 owns that repair.
+
+No feature PR has merged at this checkpoint. Order remains #3 → #4 → #5 → #7 → #6.
+All four Pi workers retain their full-context ownership; verify actual terminal
+execution after every prompt rather than trusting submission acknowledgement.
+
 ## User instruction
 
 The user explicitly required **超长上下文** for every delegation. Include this in
