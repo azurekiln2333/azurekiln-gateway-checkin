@@ -907,7 +907,7 @@ export function createApp(options = {}) {
               discard();
             } else {
               try {
-                const done = await engine.authed(ctx, adapter, () => adapter.checkin(ctx));
+                const done = await engine.authed(ctx, adapter, () => adapter.checkin(ctx), { retryAuth: false });
                 rewardText = done.rewardText || null;
                 message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
                 checkedInAt = new Date().toISOString();

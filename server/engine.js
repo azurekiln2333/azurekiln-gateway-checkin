@@ -253,13 +253,13 @@ export class Engine {
       : "登录已失效：请填写密码以便自动重新登录");
   }
 
-  /** Run an authenticated call; on 401 renew once and repeat (a 401 means it never ran). */
-  async authed(ctx, adapter, call, { code = "" } = {}) {
+  /** Renew and retry an authenticated read once; one-shot callbacks opt out. */
+  async authed(ctx, adapter, call, { code = "", retryAuth = true } = {}) {
     await this.ensure(ctx, adapter, { code });
     try {
       return await call();
     } catch (error) {
-      if (error.kind !== "auth") throw error;
+      if (error.kind !== "auth" || !retryAuth) throw error;
       adapter.clearAccess(ctx);
       await this.ensure(ctx, adapter, { force: true });
       return call();
@@ -356,7 +356,7 @@ export class Engine {
             message = before.message || "当前不可签到";
           } else {
             try {
-              const done = await this.authed(ctx, adapter, () => adapter.checkin(ctx));
+              const done = await this.authed(ctx, adapter, () => adapter.checkin(ctx), { retryAuth: false });
               result = "success";
               rewardText = ctx.safeMessage(done.rewardText);
               message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
