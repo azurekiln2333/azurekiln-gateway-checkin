@@ -351,33 +351,36 @@ export class Engine {
 
   /** After saving: log in / validate, read identity and status. Returns { ok, message }. */
   async verify(accountId) {
-    return this.exclusive(accountId, async () => {
-      const account = this.require(accountId);
-      let ctx = null;
-      try {
-        ctx = this.context(account);
-        const adapter = this.adapter(ctx.site);
-        if (adapter.canLogin(ctx) && !adapter.hasSession(ctx)) {
-          await adapter.login(ctx);
-          await ctx.checkpoint();
-        }
-        await this.authed(ctx, adapter, () => adapter.identify(ctx));
-        await this.readStatus(account, ctx, adapter).catch((error) => {
-          if (error.code === "STORE_WRITE_FAILED" || error.kind === "auth" || error.kind === "attention") throw error;
-          account.status = null;
-        });
-        this.clearAttention(account);
-        const who = ctx.session.email || ctx.session.username || (ctx.session.userId ? `ID ${ctx.session.userId}` : "");
-        return { ok: true, message: who ? `验证通过：${who}` : "验证通过" };
-      } catch (error) {
-        this.setAttention(account, error);
-        this.store.record(account, "login", false, error.message);
-        return { ok: false, message: error.message, needCode: Boolean(error.needCode) };
-      } finally {
-        if (ctx) this.persist(account, ctx);
-        await this.store.save();
+    return this.exclusive(accountId, () => this.verifyUnlocked(accountId));
+  }
+
+  /** Caller already owns this account's exclusive lock (e.g. an atomic edit). */
+  async verifyUnlocked(accountId) {
+    const account = this.require(accountId);
+    let ctx = null;
+    try {
+      ctx = this.context(account);
+      const adapter = this.adapter(ctx.site);
+      if (adapter.canLogin(ctx) && !adapter.hasSession(ctx)) {
+        await adapter.login(ctx);
+        await ctx.checkpoint();
       }
-    });
+      await this.authed(ctx, adapter, () => adapter.identify(ctx));
+      await this.readStatus(account, ctx, adapter).catch((error) => {
+        if (error.code === "STORE_WRITE_FAILED" || error.kind === "auth" || error.kind === "attention") throw error;
+        account.status = null;
+      });
+      this.clearAttention(account);
+      const who = ctx.session.email || ctx.session.username || (ctx.session.userId ? `ID ${ctx.session.userId}` : "");
+      return { ok: true, message: who ? `验证通过：${who}` : "验证通过" };
+    } catch (error) {
+      this.setAttention(account, error);
+      this.store.record(account, "login", false, error.message);
+      return { ok: false, message: error.message, needCode: Boolean(error.needCode) };
+    } finally {
+      if (ctx) this.persist(account, ctx);
+      await this.store.save();
+    }
   }
 
   /** Background renewal: keep every enabled account's session fresh. */
