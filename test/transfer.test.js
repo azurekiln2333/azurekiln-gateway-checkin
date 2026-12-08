@@ -140,6 +140,73 @@ test("exports credentials only through the explicit export endpoint and never th
   }
 });
 
+test("export round-trips through import into a fresh instance", async () => {
+  const source = tempApp();
+  const sourceHttp = await listen(source.app);
+  let exported;
+  try {
+    const imported = await importFile(sourceHttp, oldV2);
+    assert.equal(imported.status, 200, JSON.stringify(imported.data));
+    exported = await sourceHttp.call("GET", "/api/export");
+    assert.equal(exported.status, 200);
+  } finally {
+    await sourceHttp.close();
+  }
+
+  const { app } = tempApp();
+  const http = await listen(app);
+  try {
+    const result = await importFile(http, exported.data);
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    assert.equal(result.data.added, 2);
+    const state = (await http.call("GET", "/api/state")).data;
+    assert.deepEqual(state.sites.map(({ gateway, baseUrl }) => ({ gateway, baseUrl })), [
+      { gateway: "sub2api", baseUrl: "https://ai.chatflowsai.com" },
+      { gateway: "newapi", baseUrl: "https://agent.example.invalid" },
+    ]);
+    assert.equal(state.accounts.find((account) => account.userId === "42").has.refreshToken, true);
+    assert.equal(state.accounts.find((account) => account.userId === "7").has.password, true);
+  } finally {
+    await http.close();
+  }
+});
+
+test("import rejects malformed documents and size limits without writing", async () => {
+  const { app, dataDir } = tempApp();
+  const http = await listen(app);
+  try {
+    const beforeDisk = fs.existsSync(path.join(dataDir, "state.json"))
+      ? fs.readFileSync(path.join(dataDir, "state.json"), "utf8") : "";
+    const tooMany = {
+      ...oldV2,
+      accounts: Array.from({ length: 1001 }, (_, index) => ({ ...oldV2.accounts[0], id: String(index + 1) })),
+    };
+    for (const [label, payload, expected] of [
+      ["not json", "{oops", /未导入|无效/],
+      ["wrong format", { ...oldV2, format: "other-tool" }, /未导入|格式/],
+      ["wrong version", { ...oldV2, version: 3 }, /未导入|版本/],
+      ["unsupported provider", { ...oldV2, accounts: [{ ...oldV2.accounts[0], provider: "gogo" }] }, /未导入|无效/],
+      ["duplicate identity", { ...oldV2, accounts: [oldV2.accounts[0], oldV2.accounts[0]] }, /未导入|重复/],
+      ["too many accounts", tooMany, /未导入|1000/],
+    ]) {
+      const result = await http.call("POST", "/api/import", { file: typeof payload === "string" ? payload : JSON.stringify(payload), policy: "skip" });
+      assert.equal(result.status, 400, `${label} should be rejected`);
+      assert.match(result.data.error.message, expected, label);
+    }
+    const oversized = await http.call("POST", "/api/import", { file: "{\"pad\":\"" + "a".repeat(2 * 1024 * 1024) + "\"}", policy: "skip" });
+    assert.equal(oversized.status, 400);
+    assert.match(oversized.data.error.message, /2 MiB|未导入/);
+    const afterDisk = fs.existsSync(path.join(dataDir, "state.json"))
+      ? fs.readFileSync(path.join(dataDir, "state.json"), "utf8") : "";
+    assert.equal(afterDisk, beforeDisk, "a rejected import must not touch state.json");
+    const state = (await http.call("GET", "/api/state")).data;
+    assert.equal(state.sites.length, 0);
+    assert.equal(state.accounts.length, 0);
+  } finally {
+    await http.close();
+  }
+});
+
 test("import duplicate policy is site plus user identity, not provider alone", async () => {
   const { app } = tempApp();
   const http = await listen(app);
