@@ -129,14 +129,18 @@ function legacyStatus(data) {
   const min = finiteNumber(data.reward_min);
   const max = finiteNumber(data.reward_max);
   const amount = finiteNumber(data.amount);
+  // The legacy status may publish a single fixed round amount instead of a range;
+  // keep that visible rather than collapsing it to null.
+  const rangeText = min !== null && max !== null
+    ? (min !== max ? `${formatAmount(min)} – ${formatAmount(max)}` : formatAmount(max))
+    : formatAmount(max ?? min ?? amount);
   return {
     enabled: data.enabled !== false,
     checkedIn,
     canCheckin: data.can_checkin === true && !checkedIn,
     balanceText: formatAmount(data.balance),
     todayRewardText: checkedIn && amount !== null ? `+${formatAmount(amount)}` : null,
-    rewardRangeText: min !== null && max !== null && min !== max
-      ? `${formatAmount(min)} – ${formatAmount(max)}` : formatAmount(max ?? min),
+    rewardRangeText: rangeText,
     periodKey: typeof data.period_key === "string" ? data.period_key.slice(0, 32) : null,
     checkedInAt: isoOrNull(data.checked_in_at),
     nextResetAt: isoOrNull(data.next_reset_at),

@@ -407,7 +407,57 @@ test("New API maps today's reward to the upstream month, not the panel month", a
   assert.ok(calls.some((call) => call.search.get("month") === "2027-03"), "must query the upstream month too");
 });
 
-test("New API forwards a one-time Turnstile result to login and check-in", async () => {
+test("New API never exposes an older reward when a neighbouring month is unreadable", async () => {
+  const routes = {
+    "GET /api/user/checkin": ({ search }) => {
+      if (search.get("month") === "2027-02") {
+        return json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
+          stats: { checked_in_today: true, records: [{ checkin_date: "2027-02-27", quota_awarded: 500000 }] } } });
+      }
+      return json(500, { success: false, message: "boom" });
+    },
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 5, quota: 2000000 } }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const site = { baseUrl: "https://utc.example.com", info: { quotaPerUnit: 500000, quotaDisplayType: "USD" } };
+  const context = adapterContext(site, {
+    fetch: fetchImpl, timezone: "America/Los_Angeles",
+    session: { accessToken: "at", userId: "5" },
+    now: () => Date.parse("2027-03-01T00:05:00Z"),
+  });
+  const status = await newapi.status(context);
+  assert.equal(status.checkedIn, true);
+  assert.equal(status.canCheckin, false);
+  assert.equal(status.todayRewardText, null, "an unread neighbour month must not expose an older reward");
+  assert.equal(status.periodKey, null);
+});
+
+test("New API shows today's reward when every candidate month was read", async () => {
+  const routes = {
+    "GET /api/user/checkin": ({ search }) => {
+      if (search.get("month") === "2027-02") {
+        return json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
+          stats: { checked_in_today: true, records: [{ checkin_date: "2027-02-27", quota_awarded: 500000 }] } } });
+      }
+      return json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
+        stats: { checked_in_today: true, records: [] } } });
+    },
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 5, quota: 2000000 } }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const site = { baseUrl: "https://utc.example.com", info: { quotaPerUnit: 500000, quotaDisplayType: "USD" } };
+  const context = adapterContext(site, {
+    fetch: fetchImpl, timezone: "America/Los_Angeles",
+    session: { accessToken: "at", userId: "5" },
+    now: () => Date.parse("2027-03-01T00:05:00Z"),
+  });
+  const status = await newapi.status(context);
+  assert.equal(status.checkedIn, true);
+  assert.equal(status.todayRewardText, "+$1");
+  assert.equal(status.periodKey, "2027-02-27");
+});
+
+test("New API forwards a one-time Turnstile result from ctx.creds to login and check-in", async () => {
   const routes = {
     "GET /api/user/login/encryption-key": () => json(404, null),
     "POST /api/user/login": () => json(200, { success: true, data: { access_token: "at", session: { sid: "s" }, user: { id: 1 } } }, ["session=x"]),
@@ -416,13 +466,25 @@ test("New API forwards a one-time Turnstile result to login and check-in", async
   };
   const { fetchImpl, calls } = fakeFetch(routes);
   const site = { baseUrl: "https://ts.example.com", info: { turnstile: true } };
-  const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw" }, session: { accessToken: "at" } });
-  await newapi.login(context, { turnstile: "TS-TOKEN" });
-  await newapi.checkin(context, { turnstile: "TS-TOKEN" });
+  const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw", turnstile: "TS-TOKEN" }, session: { accessToken: "at" } });
+  await newapi.login(context);
+  await newapi.checkin(context);
   const login = calls.find((call) => call.key === "POST /api/user/login");
   const checkin = calls.find((call) => call.key === "POST /api/user/checkin");
   assert.equal(login.search.get("turnstile"), "TS-TOKEN");
   assert.equal(checkin.search.get("turnstile"), "TS-TOKEN");
+});
+
+test("New API forwards Turnstile for a token-mode account instead of refusing", async () => {
+  const routes = {
+    "GET /api/user/checkin": () => json(200, { success: true, data: { enabled: true, stats: { checked_in_today: false, records: [] } } }),
+    "POST /api/user/checkin": () => json(200, { success: true, data: { quota_awarded: 1000, checkin_date: "2027-03-01" } }),
+  };
+  const { fetchImpl, calls } = fakeFetch(routes);
+  const site = { baseUrl: "https://ts.example.com", info: { turnstile: true } };
+  const context = adapterContext(site, { fetch: fetchImpl, creds: { authMode: "token", turnstile: "TS-TOKEN" }, session: { accessToken: "at" } });
+  await newapi.checkin(context);
+  assert.equal(calls.find((call) => call.key === "POST /api/user/checkin").search.get("turnstile"), "TS-TOKEN");
 });
 
 test("New API reports a missing Turnstile result as a human step, not a failure", async () => {
@@ -433,7 +495,10 @@ test("New API reports a missing Turnstile result as a human step, not a failure"
   const { fetchImpl } = fakeFetch(routes);
   const site = { baseUrl: "https://ts.example.com", info: { turnstile: true } };
   const context = adapterContext(site, { fetch: fetchImpl, session: { accessToken: "at" } });
-  await assert.rejects(() => newapi.checkin(context), (error) => error.kind === "attention" && /Turnstile/.test(error.message));
+  await assert.rejects(
+    () => newapi.checkin(context),
+    (error) => error.kind === "attention" && error.needTurnstile === true && error.turnstileKind === "checkin",
+  );
 });
 
 test("New API login-as-check-in forwards the Turnstile result through the fresh login", async () => {
@@ -444,8 +509,8 @@ test("New API login-as-check-in forwards the Turnstile result through the fresh 
   };
   const { fetchImpl, calls } = fakeFetch(routes);
   const site = { baseUrl: "https://agentrouter.org", info: { loginCheckin: true, quotaPerUnit: 500000 } };
-  const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw" }, session: { cookies: new CookieJar({ session: "s-old" }), userId: "9" } });
-  await newapi.checkin(context, { turnstile: "TS-TOKEN" });
+  const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw", turnstile: "TS-TOKEN" }, session: { cookies: new CookieJar({ session: "s-old" }), userId: "9" } });
+  await newapi.checkin(context);
   assert.equal(calls.find((call) => call.key === "POST /api/user/login").search.get("turnstile"), "TS-TOKEN");
 });
 
