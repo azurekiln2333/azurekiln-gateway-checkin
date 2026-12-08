@@ -138,7 +138,9 @@ test("New API Turnstile tokens travel as the upstream ?turnstile= parameter", as
     assert.equal(res.data.account.attention, null);
     assert.equal(res.data.account.needTurnstile, false);
     assert.equal(site.state.loginTurnstile, "login-token-1");
-    const loginCall = calls.find((call) => call.key === "POST /api/user/login");
+    // The account was created with a verify call that had no token, so inspect
+    // the most recent login call, not the first one.
+    const loginCall = calls.filter((call) => call.key === "POST /api/user/login").at(-1);
     assert.equal(loginCall.url.searchParams.get("turnstile"), "login-token-1");
 
     // A status read alone must not be blocked; check-in needs its own token.
@@ -150,7 +152,7 @@ test("New API Turnstile tokens travel as the upstream ?turnstile= parameter", as
     res = await http.call("POST", `/api/accounts/${id}/checkin`, { turnstile: "checkin-token-2" });
     assert.equal(res.data.account.lastRun.result, "success", JSON.stringify(res.data.account.lastRun));
     assert.equal(site.state.checkinTurnstile, "checkin-token-2");
-    const checkinCall = calls.find((call) => call.key === "POST /api/user/checkin");
+    const checkinCall = calls.filter((call) => call.key === "POST /api/user/checkin").at(-1);
     assert.equal(checkinCall.url.searchParams.get("turnstile"), "checkin-token-2");
 
     // The token is a one-shot credential: it is never stored or echoed back.

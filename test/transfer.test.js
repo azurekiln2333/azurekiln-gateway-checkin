@@ -93,7 +93,13 @@ test("rejects an invalid record as a whole and leaves state unchanged", async ()
   try {
     const first = await importFile(http, oldV2);
     assert.equal(first.status, 200, JSON.stringify(first.data));
-    const beforeState = JSON.stringify((await http.call("GET", "/api/state")).data);
+    // `meta.now` changes on every read, so compare the data that must not move.
+    const snapshot = async () => {
+      const { meta, ...rest } = (await http.call("GET", "/api/state")).data;
+      assert.ok(meta);
+      return JSON.stringify(rest);
+    };
+    const beforeState = await snapshot();
     const beforeDisk = fs.readFileSync(path.join(dataDir, "state.json"), "utf8");
     const invalid = {
       ...oldV2,
@@ -109,7 +115,7 @@ test("rejects an invalid record as a whole and leaves state unchanged", async ()
     const result = await importFile(http, invalid, "replace");
     assert.equal(result.status, 400);
     assert.match(result.data.error.message, /未导入|无效|密码/);
-    assert.equal(JSON.stringify((await http.call("GET", "/api/state")).data), beforeState);
+    assert.equal(await snapshot(), beforeState);
     assert.equal(fs.readFileSync(path.join(dataDir, "state.json"), "utf8"), beforeDisk);
   } finally {
     await http.close();
