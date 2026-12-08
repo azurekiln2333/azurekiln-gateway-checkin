@@ -223,7 +223,9 @@ export function createApp(options = {}) {
     }
     account.authMode ||= "password";
     let credentialsChanged = false;
-    const username = text(body.username, 254, site?.gateway === "sub2api" ? "邮箱" : "用户名");
+    const username = site?.gateway === "newapi" && body.username !== undefined && body.username !== null
+      ? transferPassword(body.username, "用户名")
+      : text(body.username, 254, site?.gateway === "sub2api" ? "邮箱" : "用户名");
     if (username !== undefined && username !== account.username) {
       account.username = username;
       credentialsChanged = true;
