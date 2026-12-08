@@ -3,15 +3,16 @@
 - [x] Read Claude history, Herdr runtime, Trellis records, worktrees, PRs and hosted checks.
 - [x] Obtain user consent to create the parent and continue existing work.
 - [x] Notify all four workers of coordinator wA6:p8, original ownership and hosted-only validation.
-- [ ] Complete base verification/fixes and preserve the finding-to-test matrix.
+- [x] Complete base verification/fixes and preserve the finding-to-test matrix.
 - [ ] Confirm parity and adapter owners cover their review findings.
-- [ ] Re-review and merge PR #3 only after successful applicable jobs.
-- [ ] Update and merge PR #4 with browser coverage.
+- [x] Re-review and merge PR #3 only after successful applicable jobs.
+- [x] Update and merge PR #4 with browser coverage.
 - [ ] Integrate adapters, parity, then notifications; reconcile shared contracts at each step.
 - [ ] Link existing task records after integration; retain incomplete status honestly.
 - [ ] Update Node/Vue specs and journal using verified contracts.
 - [ ] Audit legacy features and redacted live outcomes; handle required human challenges as blockers.
 - [ ] Verify latest main workflows; close superseded PRs only after parity; clean branches/worktrees per policy.
+- [ ] Deliver the authorized GHCR pull Compose, build override and scoped Watchtower configuration; verify both configurations on hosted CI and publish the tested image.
 
 ## Validation
 

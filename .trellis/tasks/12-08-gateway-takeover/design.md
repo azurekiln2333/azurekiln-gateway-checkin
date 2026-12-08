@@ -45,6 +45,25 @@ the widget callback but cannot certify real user verification.
 
 ## Verification and rollback
 
+### Compose and automatic image updates
+
+The approved reference separates a GHCR pull deployment from a build override.
+Use Watchtower's fixed label-enable filter plus a project scope; explicitly
+exclude Watchtower itself. Keep `127.0.0.1:8765`, `/data`, the existing
+`gateway-data` named volume and `TZ_DEFAULT=Asia/Shanghai`. Allow configuration
+through environment variables without committing secrets. The build override
+sets the gateway update label false and makes Watchtower opt-in through a
+profile. Hosted CI validates both effective Compose configurations, prints the
+built image size, packages both files, and publishes GHCR images only on approved
+main/tag workflows after their verification dependencies pass. The runtime image
+contains the Node application and built UI; the browser helper ships as source
+for installation in the user's browser.
+
+p4 owns the Compose files, deployment documentation and `.dockerignore` changes
+in the parity checkout until handback. p3 owns its Git, workflow, Dockerfile and
+extension changes. p2 owns verification UI until explicit handback; p5 owns the
+New API PoW adapter window. Preserve each writer's uncommitted work.
+
 All tests, builds, analyzers, installation and packaging run on GitHub-hosted Actions. Regression fixtures use synthetic accounts. p5 alone owns previously authorized live verification.
 
 Before integration record source/target heads, scope and successful checks. Roll back with a reviewed revert commit; preserve branch tips and temporary worktrees. Production deployment is not implied.
