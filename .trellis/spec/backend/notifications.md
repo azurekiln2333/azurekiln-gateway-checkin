@@ -15,7 +15,7 @@
 ## 3. Contracts
 
 - `state.notifications.channels` seals Webhook URL/headers, Telegram botToken/chatId, and Bark deviceKey using Store's SecretBox. Bark serverUrl is public and cannot contain a query or embedded credentials.
-- Secret omitted/empty preserves; `null` clears. Header `{}` preserves. Validate the complete patch before replacing configuration; preserve private receipts during configuration changes.
+- Secret omitted/empty preserves; `null` clears. Header `{}` preserves. Validate patches inside the configuration queue against the latest committed configuration. `Store.save({ notificationConfig })` deep-copies only channels/events; every save snapshots live state at execution, not enqueue time. Publish those fields into the existing notification object only after rename succeeds. A failed candidate must never be visible to GET, transport, an unrelated save or restart; private receipts/daily aggregates remain attached.
 - Public fields are Webhook `enabled/hasUrl/hasHeaders`, Telegram `enabled/hasBotToken/hasChatId`, Bark `enabled/serverUrl/hasDeviceKey`, and `events.failure/attention/dailySummary/summaryTime`.
 - Outbound JSON POST uses `requestJson`, the configured timeout, manual redirects and normal HTTPS verification. Telegram origin is fixed. No raw upstream failure body/URL/stack reaches API messages or notification logs.
 - Private deduplication keys are SHA-256 of channel/account/safe reason. Persist an attempt before sending, suppress the same reason for six hours, including after restart and after uncertain failure.

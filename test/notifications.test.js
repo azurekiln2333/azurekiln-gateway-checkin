@@ -329,3 +329,85 @@ test("daily summary keeps latest scheduled counts/reasons, waits for work and se
   await restarted.app.notifications.flush();
   assert.equal(restarted.deliveries.length, 0, "no duplicate daily summary after restart");
 });
+
+test("failed config commits never activate and concurrent updates preserve receipts", async (t) => {
+  const h = harness();
+  await h.app.notifications.update(webhookOnly());
+  const live = h.app.notifications.state;
+  const original = h.app.store.save.bind(h.app.store);
+  let fail = true;
+  t.mock.method(h.app.store, "save", async (options) => {
+    if (options?.notificationConfig && fail) {
+      fail = false;
+      const error = new Error("synthetic storage failure");
+      error.code = "STORE_WRITE_FAILED";
+      throw error;
+    }
+    return original(options);
+  });
+  const rejected = h.app.notifications.update({ channels: { webhook: { url: "https://rejected.example.test/hook", enabled: false } } });
+  const accepted = h.app.notifications.update({ events: { summaryTime: "21:30" } });
+  await assert.rejects(rejected, { code: "STORE_WRITE_FAILED" });
+  await accepted;
+  assert.equal(h.app.notifications.view().channels.webhook.enabled, true);
+  assert.equal(h.app.notifications.view().events.summaryTime, "21:30");
+  await h.app.notifications.test("webhook");
+  assert.equal(h.deliveries[0].url, WEBHOOK);
+  assert.equal(h.app.notifications.state, live);
+  assert.equal(h.app.store.state.notifications, live);
+  await h.app.store.save();
+  const reloaded = harness({ dataDir: h.dataDir });
+  await reloaded.app.notifications.test("webhook");
+  assert.equal(reloaded.deliveries[0].url, WEBHOOK, "unrelated save/restart cannot revive rejected destination");
+
+  // A regular save queued before a config commit executes against current state.
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  h.app.store.writing = h.app.store.writing.then(() => gate);
+  const ordinary = original();
+  const first = h.app.notifications.update({ channels: { telegram: { botToken: TOKEN, chatId: CHAT } } });
+  const second = h.app.notifications.update({ channels: { bark: { serverUrl: "https://bark.example.test", deviceKey: DEVICE } } });
+  live.dedup.synthetic = 123;
+  live.daily["2026-12-08"] = { acct_saved: { result: "success", reason: "", label: "saved", at: 123 } };
+  live.sent["webhook:2026-12-08"] = 456;
+  release();
+  await Promise.all([ordinary, first, second]);
+  const state = JSON.parse(fs.readFileSync(h.app.store.file, "utf8")).notifications;
+  assert.equal(state.dedup.synthetic, 123);
+  assert.equal(state.sent["webhook:2026-12-08"], 456);
+  assert.equal(state.daily["2026-12-08"].acct_saved.result, "success");
+  assert.equal(h.app.notifications.view().channels.telegram.hasBotToken, true);
+  assert.equal(h.app.notifications.view().channels.bark.hasDeviceKey, true);
+  assert.equal(h.app.notifications.state, live);
+});
+
+test("Store config candidate is detached and rename failure leaves committed state", async (t) => {
+  const h = harness();
+  await h.app.notifications.update(webhookOnly());
+  const previous = JSON.stringify(h.app.notifications.view());
+  const rename = fs.renameSync;
+  let failed = false;
+  t.mock.method(fs, "renameSync", (...args) => {
+    if (!failed && args[1] === h.app.store.file) {
+      failed = true;
+      throw Object.assign(new Error("synthetic disk failure"), { code: "EIO" });
+    }
+    return rename(...args);
+  });
+  await assert.rejects(h.app.notifications.update({ channels: { webhook: { enabled: false } } }), { code: "STORE_WRITE_FAILED" });
+  assert.equal(JSON.stringify(h.app.notifications.view()), previous);
+  await h.app.store.save();
+  assert.equal(harness({ dataDir: h.dataDir }).app.notifications.view().channels.webhook.enabled, true);
+
+  let release;
+  h.app.store.writing = new Promise((resolve) => { release = resolve; });
+  const candidate = structuredClone({ channels: h.app.notifications.state.channels, events: h.app.notifications.state.events });
+  candidate.events.summaryTime = "22:00";
+  const commit = h.app.store.save({ notificationConfig: candidate });
+  candidate.events.summaryTime = "23:00";
+  const ordinary = h.app.store.save();
+  release();
+  await Promise.all([commit, ordinary]);
+  assert.equal(h.app.notifications.view().events.summaryTime, "22:00");
+  assert.equal(harness({ dataDir: h.dataDir }).app.notifications.view().events.summaryTime, "22:00");
+});

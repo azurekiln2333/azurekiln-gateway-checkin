@@ -31,17 +31,32 @@ export class Store {
     return state;
   }
 
-  /** Serialize writes; each one snapshots the whole state. */
-  save() {
-    const snapshot = JSON.stringify(this.state, null, 2);
-    this.writing = this.writing.then(() => {
+  /** Snapshot at execution so an older queued save cannot overwrite a commit. */
+  save({ notificationConfig } = {}) {
+    const candidate = notificationConfig === undefined ? null : JSON.parse(JSON.stringify({
+      channels: notificationConfig.channels, events: notificationConfig.events,
+    }));
+    const write = this.writing.then(() => {
+      const state = candidate ? {
+        ...this.state,
+        notifications: { ...this.state.notifications, ...candidate },
+      } : this.state;
+      const snapshot = JSON.stringify(state, null, 2);
       const temp = `${this.file}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, snapshot, { mode: 0o600 });
-      fs.renameSync(temp, this.file);
-    }).catch((error) => {
-      console.error(`[store] write failed: ${error.message}`);
+      try {
+        fs.writeFileSync(temp, snapshot, { mode: 0o600 });
+        fs.renameSync(temp, this.file);
+      } catch (cause) {
+        const error = new Error(`保存状态失败（${cause.code || "IO_ERROR"}）`);
+        error.code = "STORE_WRITE_FAILED";
+        throw error;
+      }
+      // Only the explicitly committed fields publish after atomic replacement.
+      // Keep the live notification object and its receipts/aggregates connected.
+      if (candidate) Object.assign(this.state.notifications, candidate);
     });
-    return this.writing;
+    this.writing = write.catch(() => {});
+    return write;
   }
 
   get settings() {

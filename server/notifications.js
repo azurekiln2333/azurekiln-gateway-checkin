@@ -63,6 +63,7 @@ export class NotificationService {
     this.now = now;
     this.log = log;
     this.queue = Promise.resolve();
+    this.configQueue = Promise.resolve();
     const base = defaults();
     const current = store.state.notifications || {};
     this.state = store.state.notifications = {
@@ -84,13 +85,16 @@ export class NotificationService {
     };
   }
 
-  async update(patch) {
-    const next = JSON.parse(JSON.stringify({ channels: this.state.channels, events: this.state.events }));
-    this.applyPatch(next, patch);
-    this.state.channels = next.channels;
-    this.state.events = next.events;
-    await this.store.save();
-    return this.view();
+  update(patch) {
+    const input = structuredClone(patch);
+    const commit = this.configQueue.then(async () => {
+      const next = JSON.parse(JSON.stringify({ channels: this.state.channels, events: this.state.events }));
+      this.applyPatch(next, input);
+      await this.store.save({ notificationConfig: next });
+      return this.view();
+    });
+    this.configQueue = commit.catch(() => {});
+    return commit;
   }
 
   applyPatch(next, patch) {
