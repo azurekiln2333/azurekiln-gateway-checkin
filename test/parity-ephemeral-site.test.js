@@ -16,7 +16,7 @@ for (const operation of ["preview", "checkin-once", "saved status"]) {
       fetchImpl: async (input, init = {}) => {
         const url = new URL(input);
         calls.push(`${init.method || "GET"} ${url.pathname}`);
-        if (url.pathname === "/api/checkin/status") return new Response("{}", { status: 404 });
+        if (url.pathname === "/api/checkin/status") return new Response("not found", { status: 404, headers: { "Content-Type": "text/plain" } });
         if (url.pathname === "/api/v1/check-in/status") return new Response(JSON.stringify({ code: 0,
           data: { enabled: true, checked_in_today: true, today_reward: 2, balance: 5 } }), { headers: { "Content-Type": "application/json" } });
         throw new Error("no login, refresh or check-in POST belongs to discovery");
