@@ -1,0 +1,124 @@
+import fs from "node:fs";
+import path from "node:path";
+import { test, expect } from "./fixtures.js";
+import { PASSWORD, UPSTREAMS } from "./test-data.js";
+import { accountCard, addSub2Account } from "./helpers.js";
+
+// The drawer is the account detail surface restored from the legacy page.
+test("账号详情抽屉显示签到日历、时间线和凭证详情", async ({ page }) => {
+  await addSub2Account(page, { label: "详情账号" });
+  const card = accountCard(page, "详情账号");
+  await expect(card).toContainText("凭证有效");
+  await card.getByRole("button", { name: "立即签到", exact: true }).click();
+  await expect(card).toContainText("签到成功");
+
+  // Clicking the card body (not one of its buttons) opens the drawer.
+  await card.locator("h3").click();
+  const drawer = page.getByRole("dialog", { name: "详情账号", exact: true });
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toContainText("账号详情");
+  await expect(drawer.locator(".calendar")).toBeVisible();
+  await expect(drawer.locator(".calendar-cell.checked")).toHaveCount(1);
+  await expect(drawer.locator(".timeline li").first()).toContainText("签到");
+  await expect(drawer).toContainText("凭证详情");
+  await expect(drawer).toContainText("到期时间");
+  await expect(drawer).toContainText("上次续期");
+  await expect(drawer).toContainText("本轮周期");
+  await expect(drawer).toContainText("下次重置");
+  await drawer.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(drawer).toBeHidden();
+});
+
+// Export is the only path that hands out credentials, and it must be a download.
+test("导出按钮下载包含账号的 JSON 文件", async ({ page }) => {
+  await addSub2Account(page, { label: "导出账号" });
+  await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "导入与导出", exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("包含账号密码和令牌");
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "导出账号", exact: true }).click(),
+  ]);
+  const file = await download.path();
+  const document = JSON.parse(fs.readFileSync(file, "utf8"));
+  expect(document.format).toBe("gateway-checkin-accounts");
+  expect(document.version).toBe(2);
+  expect(document.accounts).toHaveLength(1);
+  expect(document.accounts[0].provider).toBe("chatflows");
+  expect(document.accounts[0].id).toBe(String(42));
+  expect(document.accounts[0].token).toBeTruthy();
+});
+
+// Import must add the account to the list without any manual step.
+test("导入文件后新账号出现在列表里", async ({ page }) => {
+  await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
+  let dialog = page.getByRole("dialog", { name: "导入与导出", exact: true });
+  const document = {
+    format: "gateway-checkin-accounts",
+    version: 2,
+    accounts: [{
+      provider: "newapi",
+      site: UPSTREAMS.newapi.url,
+      id: "8",
+      name: "导入账号",
+      email: "bob@newapi.example.test",
+      username: "bob",
+      password: PASSWORD,
+    }],
+  };
+  const file = path.join(test.info().outputDir, "accounts.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(document));
+  await dialog.getByLabel("导入账号文件（JSON）").setInputFiles(file);
+  await dialog.getByRole("button", { name: "导入账号", exact: true }).click();
+  await expect(dialog).toContainText("导入完成：新增 1");
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const card = accountCard(page, "导入账号");
+  await expect(card).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "站点", exact: true })).toContainText("127.0.0.1");
+});
+
+// A rejected import must not change what is already stored.
+test("导入文件里有一个非法账号时整份文件被拒绝", async ({ page }) => {
+  await addSub2Account(page, { label: "保留账号" });
+  await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "导入与导出", exact: true });
+  const document = {
+    format: "gateway-checkin-accounts",
+    version: 2,
+    accounts: [
+      { provider: "chatflows", id: "43", name: "新账号", email: "bob@example.test", token: "token-bob" },
+      { provider: "newapi", site: UPSTREAMS.newapi.url, id: "9", name: "缺密码", username: "nobody" },
+    ],
+  };
+  const file = path.join(test.info().outputDir, "invalid.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(document));
+  await dialog.getByLabel("导入账号文件（JSON）").setInputFiles(file);
+  await dialog.getByRole("button", { name: "导入账号", exact: true }).click();
+  await expect(dialog).toContainText("导入失败，未更改任何数据");
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(accountCard(page, "保留账号")).toBeVisible();
+  await expect(accountCard(page, "新账号")).toHaveCount(0);
+});
+
+// The legacy page listed each account's batch outcome; the rewrite keeps that.
+test("全部签到完成后显示每个账号的结果列表", async ({ page }) => {
+  await addSub2Account(page, { label: "批量一号" });
+  const card = accountCard(page, "批量一号");
+  await expect(card).toContainText("凭证有效");
+  await page.getByRole("button", { name: "全部签到", exact: true }).click();
+  const results = page.getByRole("region", { name: "批量签到结果", exact: true });
+  await expect(results).toBeVisible();
+  await expect(results).toContainText("批量一号");
+  await expect(results).toContainText("共 1 个账号");
+  await expect(results.locator(".batch-list li")).toHaveCount(1);
+  const toggle = results.getByRole("button", { name: "收起", exact: true });
+  await toggle.click();
+  await expect(results.locator(".batch-list")).toBeHidden();
+  await results.getByRole("button", { name: "展开", exact: true }).click();
+  await expect(results.locator(".batch-list li")).toHaveCount(1);
+});
