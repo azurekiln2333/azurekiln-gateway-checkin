@@ -10,7 +10,9 @@ import { PASSWORD, TOTP_SECRET, UPSTREAMS, USERS } from "./test-data.js";
 export function createMockUpstream(gateway) {
   let accounts;
   let pending;
+  let notifications;
   const reset = () => {
+    notifications = [];
     pending = new Map();
     accounts = new Map(USERS[gateway].map((user) => [user.username, {
       user, access: "", refresh: "", cookie: "", sid: "", checkedIn: false,
@@ -94,6 +96,11 @@ export function createMockUpstream(gateway) {
     const url = new URL(req.url, UPSTREAMS[gateway].url);
     const route = `${req.method} ${url.pathname}`;
     if (route === "GET /__health") return send(res, 200, { ok: true, gateway });
+    if (route === "POST /notifications/receive") {
+      notifications.push({ body: await bodyOf(req), headers: { "x-notify-secret": req.headers["x-notify-secret"] || "" } });
+      return send(res, 200, { ok: true });
+    }
+    if (route === "POST /notifications/reject") return send(res, 503, { message: "synthetic receiver failure" });
     if (url.pathname.startsWith("/__control")) {
       // Browser pages on other origins cannot drive test controls.
       if (req.headers.origin && req.headers.origin !== UPSTREAMS[gateway].url) return fail(res, 403, "control origin rejected");
@@ -101,6 +108,7 @@ export function createMockUpstream(gateway) {
         reset();
         return send(res, 200, { ok: true });
       }
+      if (route === "GET /__control/notifications") return send(res, 200, { notifications });
       if (route === "GET /__control") return send(res, 200, summary());
       if (route === "POST /__control") {
         const body = await bodyOf(req);

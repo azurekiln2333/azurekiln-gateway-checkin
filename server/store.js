@@ -122,8 +122,33 @@ export class Store {
   }
 
   /** Serialize writes; snapshot current state when the queue reaches this write. */
-  save() {
-    const write = this.writing.then(() => this.#writeSnapshot(this.#snapshotState(this.state)));
+  save({ notificationConfig, notificationReceipt, notificationDaily } = {}) {
+    const candidate = notificationConfig === undefined ? null : structuredClone({
+      channels: notificationConfig.channels, events: notificationConfig.events,
+    });
+    const receipt = notificationReceipt === undefined ? null : { ...notificationReceipt };
+    const daily = notificationDaily ? structuredClone(notificationDaily) : null;
+    const write = this.writing.then(() => {
+      const notifications = this.state.notifications;
+      const nextState = candidate || receipt || daily ? {
+        ...this.state,
+        notifications: {
+          ...notifications, ...candidate,
+          ...(receipt ? { [receipt.kind]: { ...notifications[receipt.kind], [receipt.key]: receipt.at } } : {}),
+          ...(daily ? { daily: { ...notifications.daily, [daily.date]: {
+            ...notifications.daily?.[daily.date], [daily.accountId]: daily.record,
+          } } } : {}),
+        },
+      } : this.state;
+      this.#writeSnapshot(this.#snapshotState(nextState, this.state));
+      // Keep the service's live object; publish only the supplied fields.
+      if (candidate) Object.assign(this.state.notifications, candidate);
+      if (receipt) this.state.notifications[receipt.kind][receipt.key] = receipt.at;
+      if (daily) {
+        this.state.notifications.daily[daily.date] ||= {};
+        this.state.notifications.daily[daily.date][daily.accountId] = daily.record;
+      }
+    });
     this.writing = write.catch(() => {});
     return write;
   }

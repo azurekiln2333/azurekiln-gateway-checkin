@@ -32,6 +32,7 @@ export class Engine {
     this.pending = new Map();
     this.batch = { running: false, total: 0, done: 0, startedAt: null, finishedAt: null, results: [] };
     this.scheduler = null;
+    this.notifications = null;
   }
 
   adapter(site) {
@@ -266,6 +267,28 @@ export class Engine {
     }
   }
 
+  captureNotification(account, result, source, ctx, message, scheduleRunDate) {
+    try {
+      return this.notifications?.captureResult(account, result, source, {
+        message, scheduleRunDate,
+        safeMessage: ctx?.safeMessage ? (value) => ctx.safeMessage(value) : undefined,
+      });
+    } catch {
+      this.log.warn?.("[notifications] 通知处理失败");
+      return null;
+    }
+  }
+
+  /** Only detached outcomes cross the operation's secret-scope lifetime. */
+  notifyResult(account, result, source, outcome) {
+    if (!outcome) return;
+    try {
+      this.notifications?.enqueueResult(account, result, source, { outcome });
+    } catch {
+      this.log.warn?.("[notifications] 通知处理失败");
+    }
+  }
+
   setAttention(account, error, ctx = null) {
     const attention = error.kind === "attention";
     account.attention = attention ? (ctx?.safeMessage ? ctx.safeMessage(error.message) : error.message) : null;
@@ -324,7 +347,9 @@ export class Engine {
         this.store.record(account, "status", false, error.message);
         throw error;
       } finally {
+        const outcome = account.attention ? this.captureNotification(account, "attention", "status", ctx, account.attention) : null;
         await this.finish(account, ctx);
+        this.notifyResult(account, "attention", "status", outcome);
       }
       return account;
     });
@@ -332,6 +357,8 @@ export class Engine {
 
   /** Query, check in only when eligible, then confirm. Never repeats an uncertain POST. */
   async checkin(accountId, source = "manual", { turnstile = "" } = {}) {
+    // A reschedule while waiting on the lock must not relabel this occurrence.
+    const scheduleRunDate = source === "schedule" ? this.store.account(accountId)?.scheduleRunDate ?? null : null;
     return this.exclusive(accountId, async () => {
       const account = this.require(accountId);
       const at = new Date().toISOString();
@@ -405,7 +432,9 @@ export class Engine {
         const sourceText = source === "schedule" ? "定时" : source === "batch" ? "批量" : "手动";
         this.store.record(account, "checkin", result === "success" || result === "already",
           `${sourceText}：${message || RESULT_TEXT[result]}`);
-        await this.store.save();
+        const outcome = this.captureNotification(account, result, source, ctx, account.lastRun.message, scheduleRunDate);
+        await this.store.save({ notificationDaily: outcome?.daily });
+        this.notifyResult(account, result, source, outcome);
         return account;
       } finally {
         ctx?.clearSecrets();
@@ -448,7 +477,9 @@ export class Engine {
         throw error;
       } finally {
         if (account.status) this.completePeriod(account);
+        const outcome = account.attention ? this.captureNotification(account, "attention", "login", ctx, account.attention) : null;
         await this.finish(account, ctx);
+        this.notifyResult(account, "attention", "login", outcome);
       }
       return account;
     });
@@ -471,7 +502,9 @@ export class Engine {
         if (!ctx.notes.length) this.store.record(account, "refresh", false, error.message);
         throw error;
       } finally {
+        const outcome = account.attention ? this.captureNotification(account, "attention", "renew", ctx, account.attention) : null;
         await this.finish(account, ctx);
+        this.notifyResult(account, "attention", "renew", outcome);
       }
       return account;
     });
@@ -511,7 +544,9 @@ export class Engine {
         needTurnstile: Boolean(account.needTurnstile), turnstileKind: account.turnstileKind || null };
     } finally {
       if (account.status) this.completePeriod(account);
+      const outcome = account.attention ? this.captureNotification(account, "attention", "verify", ctx, account.attention) : null;
       await this.finish(account, ctx);
+      this.notifyResult(account, "attention", "verify", outcome);
     }
   }
 

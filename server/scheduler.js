@@ -43,8 +43,7 @@ export function zonedToUtc({ year, month, day, hour = 0, minute = 0 }, timeZone)
   const initialOffset = offsetAt(guess, timeZone);
   const first = guess - initialOffset;
   const second = guess - offsetAt(first, timeZone);
-  // A skipped wall time oscillates between offsets on either side of the gap.
-  // Use the later instant only in that case, so an exact second candidate wins.
+  // Preserve the base R15 gap rule without moving valid or repeated times.
   if (first !== second && offsetAt(second, timeZone) === initialOffset) {
     return Math.max(first, second);
   }
@@ -63,10 +62,14 @@ export function parseClock(value) {
 
 /**
  * Next run strictly after `now`: today's HH:MM (plus a random delay of
- * 0..jitter minutes) if still ahead, otherwise tomorrow's. After a run, skip
- * nominal times at or before its due time, including runs delayed past midnight.
+ * 0..jitter minutes) if still ahead, otherwise tomorrow's. Keep the public
+ * number/null return value; the scheduler also retains the nominal local date.
  */
-export function nextRunAt(clock, timeZone, now = Date.now(), jitterMinutes = 0, random = Math.random, { previousRunAt = -Infinity } = {}) {
+export function nextRunAt(clock, timeZone, now = Date.now(), jitterMinutes = 0, random = Math.random, options = {}) {
+  return nextRunPlan(clock, timeZone, now, jitterMinutes, random, options)?.at ?? null;
+}
+
+function nextRunPlan(clock, timeZone, now, jitterMinutes, random, { previousRunAt = -Infinity } = {}) {
   const time = parseClock(clock);
   if (!time) return null;
   const jitterMs = Math.floor(random() * (Math.max(0, jitterMinutes) + 1)) * 60000;
@@ -76,9 +79,10 @@ export function nextRunAt(clock, timeZone, now = Date.now(), jitterMinutes = 0, 
     const scheduledAt = zonedToUtc({
       year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), ...time,
     }, timeZone);
+    // R14 skips already-consumed nominal times, not the next local day's plan.
     if (scheduledAt <= previousRunAt) continue;
     const at = scheduledAt + jitterMs;
-    if (at > now) return at;
+    if (at > now) return { at, date: date.toISOString().slice(0, 10) };
   }
   return null;
 }
@@ -93,6 +97,7 @@ export class Scheduler {
     this.log = log;
     this.timers = [];
     this.running = new Set();
+    this.runningDates = new Map();
     this.lastSweep = 0;
   }
 
@@ -117,13 +122,11 @@ export class Scheduler {
   }
 
   reschedule(account, { save = true, after = Date.now(), previousRunAt } = {}) {
-    if (!account.schedule?.enabled || account.enabled === false) {
-      account.nextRunAt = null;
-    } else {
-      const at = nextRunAt(account.schedule.time, this.store.settings.timezone, after,
-        account.schedule.jitter || 0, Math.random, { previousRunAt });
-      account.nextRunAt = at ? new Date(at).toISOString() : null;
-    }
+    const plan = account.schedule?.enabled && account.enabled !== false
+      ? nextRunPlan(account.schedule.time, this.store.settings.timezone, after,
+        account.schedule.jitter || 0, Math.random, { previousRunAt }) : null;
+    account.nextRunAt = plan ? new Date(plan.at).toISOString() : null;
+    account.scheduleRunDate = plan?.date ?? null;
     account.retry = 0;
     if (save) return this.store.save();
   }
@@ -136,11 +139,13 @@ export class Scheduler {
   async tick() {
     const now = Date.now();
     for (const account of [...this.store.accounts]) {
-      // Another tick can advance this account while this tick awaits an earlier one.
+      // R14 rechecks due time after awaiting an earlier account in this tick.
       const previousRunAt = Date.parse(account.nextRunAt);
       if (account.enabled === false || !account.schedule?.enabled
           || !(previousRunAt <= now) || this.running.has(account.id)) continue;
       this.running.add(account.id);
+      // A timezone/plan edit may replace the live date while this run awaits.
+      this.runningDates.set(account.id, account.scheduleRunDate || null);
       try {
         const updated = await this.engine.checkin(account.id, "schedule");
         const result = updated?.lastRun?.result;
@@ -158,6 +163,7 @@ export class Scheduler {
         await this.reschedule(account, { previousRunAt });
       } finally {
         this.running.delete(account.id);
+        this.runningDates.delete(account.id);
       }
     }
     const sweepEvery = this.config.renewIntervalMinutes * 60000;
@@ -165,5 +171,6 @@ export class Scheduler {
       this.lastSweep = now;
       await this.engine.sweep().catch((error) => this.log.error(`[renew] ${error.message}`));
     }
+    await this.engine.notifications?.tick(now);
   }
 }

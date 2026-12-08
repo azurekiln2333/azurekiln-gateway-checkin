@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import BaseModal from "./BaseModal.vue";
 import Icon from "./Icon.vue";
+import NotificationsSettings from "./NotificationsSettings.vue";
 import { post, put } from "../api.js";
 import { state, refresh, toast } from "../state.js";
 
@@ -13,14 +14,18 @@ const all = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesO
 const zones = computed(() => [...new Set([state.settings.timezone, ...COMMON, ...all])]);
 
 const timezone = ref(state.settings.timezone);
+const timezoneBaseline = state.settings.timezone;
 const saving = ref(false);
+const notifications = ref(null);
 
 async function save() {
   saving.value = true;
   try {
-    await put("/api/settings", { timezone: timezone.value });
+    await notifications.value?.save();
+    const timezoneChanged = timezone.value !== timezoneBaseline && timezone.value !== state.settings.timezone;
+    if (timezoneChanged) await put("/api/settings", { timezone: timezone.value });
     await refresh();
-    toast("设置已保存，定时任务已按新时区重新计算", "success");
+    toast(timezoneChanged ? "设置已保存，定时任务已按新时区重新计算" : "设置已保存", "success");
     emit("close");
   } catch (error) {
     toast(error.message, "error");
@@ -52,6 +57,7 @@ async function logout() {
         令牌到期前 {{ state.meta?.renewAheadMinutes ?? 30 }} 分钟会在后台自动续期，失败时用密码重新登录。
       </p>
     </div>
+    <NotificationsSettings ref="notifications" :saving="saving" />
     <p class="small muted">版本 {{ state.meta?.version }}</p>
     <template #footer>
       <button v-if="state.meta?.authRequired" class="btn left" type="button" @click="logout"><Icon name="logout" />退出登录</button>

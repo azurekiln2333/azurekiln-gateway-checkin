@@ -11,6 +11,7 @@ import { Scheduler, isValidTimeZone, parseClock } from "./scheduler.js";
 import { normalizeBaseUrl, CookieJar } from "./http.js";
 import { normalizeTotpSecret } from "./totp.js";
 import { GatewayError } from "./gateways/common.js";
+import { NotificationService } from "./notifications.js";
 import { EphemeralSessions } from "./ephemeral-sessions.js";
 
 const VERSION = "2.0.0";
@@ -145,10 +146,15 @@ export function createApp(options = {}) {
   const log = options.log || console;
   const box = SecretBox.load(config.dataDir, config.secretKey);
   const store = new Store(config.dataDir, box, { timezone: config.timezone });
+  const notifications = new NotificationService({
+    store, config, fetchImpl: options.fetchImpl, now: options.notificationNow, log,
+  });
   const engine = new Engine({ store, config, fetchImpl: options.fetchImpl, log });
   const scheduler = new Scheduler({ engine, store, config, log });
   const ephemeralSessions = new EphemeralSessions({ ttlMs: 300000, maxEntries: 64, dispose: ({ ctx }) => ctx.clearSecrets() });
   engine.scheduler = scheduler;
+  engine.notifications = notifications;
+  notifications.scheduler = scheduler;
   const structureLock = Symbol("account-structure");
   const structuralWrite = (work) => engine.exclusive(structureLock, work);
   const withAccountLocks = (ids, work) => {
@@ -775,6 +781,23 @@ export function createApp(options = {}) {
       await store.save();
       return { settings: { ...store.settings } };
     })],
+    ["GET", /^\/api\/notifications$/, () => notifications.view()],
+    ["PUT", /^\/api\/notifications$/, async (req, res, body) => {
+      try {
+        return await notifications.update(body);
+      } catch (error) {
+        if (error instanceof TypeError) throw bad(error.message);
+        throw error;
+      }
+    }],
+    ["POST", /^\/api\/notifications\/test$/, async (req, res, body) => {
+      try {
+        return await notifications.test(body.channel);
+      } catch (error) {
+        if (error instanceof TypeError) throw bad(error.message);
+        throw error;
+      }
+    }],
     ["POST", /^\/api\/sites\/probe$/, async (req, res, body) => {
       const gateway = body.gateway === "auto" ? "auto" : body.gateway;
       if (gateway !== "auto" && !hasGateway(gateway)) throw bad("网关类型不正确");
@@ -1152,7 +1175,7 @@ export function createApp(options = {}) {
   });
 
   server.on("close", () => ephemeralSessions.close());
-  return { server, store, engine, scheduler, config };
+  return { server, store, engine, scheduler, notifications, config };
 }
 
 async function main() {

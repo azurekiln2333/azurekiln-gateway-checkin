@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/index.md","reason":"Backend scope conventions"}
+{"file":".trellis/spec/frontend/index.md","reason":"Settings-only Vue changes"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Encrypted configuration/public projection/transport boundaries"}
+{"file":".trellis/spec/guides/cloud-delivery.md","reason":"Hosted-only validation and delivery"}

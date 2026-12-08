@@ -282,6 +282,29 @@ Account 公共视图另含 `needTurnstile:boolean,turnstileKind:"login"|"checkin
 
 导入整体校验后才取 structure→排序账号锁，按 live 身份重算重复匹配；1000账号/2MiB上限，任一非法不写。优先同站点已知上游ID，冲突ID不合并，其他用兼容用户名/local ID。skip 保持现有对象/重试/计划；replace 清 identity/session/mark/pending，保计划/重试；仅新增初始化计划。`Store.commitAccounts` FIFO durable rename 后才发布，保同ID引用；失败不发布或清pending，无swap-before-save fallback。POST/PUT/DELETE/site写与timezone重排共用structure锁；timezone不等待运行中账号锁。PUT用纯draft比较解密值，仅语义变化验证/重排，投影在本次exclusive释放后。
 
+### 通知
+
+| 方法 | 路径 | 请求体 | 成功响应 |
+| --- | --- | --- | --- |
+| `GET` | `/api/notifications` | 无 | `{ channels, events }`；秘密字段只返回 `has*` 布尔值 |
+| `PUT` | `/api/notifications` | `{ channels?, events? }` | `{ channels, events }`；秘密只写，省略或空值保持，`null` 清除 |
+| `POST` | `/api/notifications/test` | `{ channel: "webhook" | "telegram" | "bark" }` | `{ ok, channel, message }`；使用已保存配置发送测试 |
+
+`notifications.channels` supports `webhook`, `telegram`, and `bark`. A partial PUT accepts `webhook: { enabled?, url?, headers? }`, `telegram: { enabled?, botToken?, chatId? }`, and `bark: { enabled?, serverUrl?, deviceKey? }`. Webhook `headers` is an optional string-to-string JSON object (including Authorization when needed); routing, cookie and connection-control headers are rejected. URLs require HTTPS (HTTP loopback is accepted for synthetic testing), reject embedded credentials and fragments, and only Webhook accepts a query. Telegram always uses `https://api.telegram.org`. All secret fields, including the Webhook URL, headers, Bot Token, Chat ID and Device Key, are encrypted in `state.json` and never returned. Omitted or empty secret values preserve them; `null` clears them. The public response is:
+
+```json
+{
+  "channels": {
+    "webhook": { "enabled": false, "hasUrl": false, "hasHeaders": false },
+    "telegram": { "enabled": false, "hasBotToken": false, "hasChatId": false },
+    "bark": { "enabled": false, "serverUrl": "", "hasDeviceKey": false }
+  },
+  "events": { "failure": true, "attention": true, "dailySummary": false, "summaryTime": "20:00" }
+}
+```
+
+`events.failure` notifies check-in failures and `events.attention` notifies accounts requiring human action during check-in, status, verification, login or renewal. The same account and safe reason are deduplicated per channel for six hours across restart. Delivery attempts are persisted before sending; an uncertain or rejected attempt is not retried within the window. Enabled channels missing required configuration start no request and reserve no alert/summary receipt; completing that configuration leaves the event eligible. `events.dailySummary` enables one summary per channel/local date after `summaryTime` in `settings.timezone` and after pending scheduled runs/retries. The summary uses each account's latest scheduled result under its original planned local date (not the completion date, manual/batch runs or truncated activity). Jitter and retries crossing midnight keep that date across restart; a due prior-day summary sends after that occurrence finishes without waiting for unrelated next-day work. It counts attention/unavailable as failed, and includes failure reasons. Private aggregates/receipts retain eight local dates. Tests work with saved configurations even when their automatic-delivery toggle is off and return `{ ok: false, channel, message }` on delivery failure. Validation errors return 400 without partially applying the patch. Automatic delivery cannot change account operation results. All delivery uses the existing bounded JSON client: redirects are rejected and HTTPS certificate verification remains enabled.
+
 ### 页面和静态资源
 
 所有不以 `/api/` 开头的 `GET` 和 `HEAD` 请求由 `server/index.js` 从 `web/dist` 提供：已存在的文件按扩展名返回，其他路径回退到 `index.html` 以支持前端路由。构建产物不存在时返回 HTTP `503` 提示先运行 `npm run build`。非 GET/HEAD 静态请求返回 `405 METHOD`。

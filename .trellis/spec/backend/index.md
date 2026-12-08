@@ -20,6 +20,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Error Handling](./error-handling.md) | Error types, handling strategies | To fill |
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
+| [Notification Delivery](./notifications.md) | Encrypted channels, safe alerts and scheduled summaries | Implemented |
 | [Adapter Verification](./adapter-verification.md) | One-shot answers, public widget metadata and diagnostic masking | Documented |
 | [Account Operations](./account-operations.md) | Account locks, validation, credential checkpoints and durable saves | Defined |
 | [Hosted Delivery](./hosted-delivery.md) | Node/Vue hosted checks, packaging and exact-commit integration evidence | Defined |
