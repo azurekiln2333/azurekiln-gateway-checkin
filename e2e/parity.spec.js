@@ -47,7 +47,25 @@ test("旧版v1省略provider和site的账号按固定站点迁移", async ({ pag
   await expect(dialog).toContainText("旧账号已导入：新增 1");
   await dialog.getByLabel("关闭", { exact: true }).click();
   await expect(accountCard(page, "真实v1迁移")).toBeVisible();
-  expect(await page.evaluate(() => window.localStorage.getItem("chatflows-checkin.accounts.v1"))).toBeNull();
+    const legacyValue = await page.evaluate(() => window.localStorage.getItem("chatflows-checkin.accounts.v1"));
+    expect(legacyValue).toBe(JSON.stringify({
+      version: 1, accounts: [{ id: "42", name: "真实v1迁移", email: "alice@example.test", token: "legacy-v1-access" }],
+    }));
+});
+
+test("preserves the original v1 browser document as a byte-identical rollback backup", async ({ page }) => {
+  const original = JSON.stringify({
+    version: 1,
+    accounts: [{ id: "42", name: "备份账号", email: "alice@example.test", token: "legacy-v1-access" }],
+  });
+  await page.evaluate((value) => window.localStorage.setItem("chatflows-checkin.accounts.v1", value), original);
+  await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "导入与导出", exact: true });
+  await dialog.getByRole("button", { name: /导入这 1 个旧账号/ }).click();
+  await expect(dialog).toContainText("v1 原值保留为备份");
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  expect(await page.evaluate(() => window.localStorage.getItem("chatflows-checkin.accounts.v1"))).toBe(original);
+  await expect(accountCard(page, "备份账号")).toBeVisible();
 });
 
 // A failed legacy import must keep the browser copy for a retry.

@@ -109,15 +109,19 @@ async function migrateLegacy() {
   try {
     const result = await post("/api/import", { file: legacyDocument.value, policy: policy.value });
     await refresh();
-    // Only a successful import removes the browser copy, so a failure can retry.
-    try {
-      window.localStorage.removeItem(legacy.value.key);
-    } catch {
-      // A blocked storage write is harmless: the accounts already exist server-side.
+    // v1 is the original rollback backup and must never be altered, even after
+    // migration. Keep the existing successful-v2 cleanup behavior unchanged.
+    const keepBackup = legacy.value.key === LEGACY_KEYS[1];
+    if (!keepBackup) {
+      try {
+        window.localStorage.removeItem(legacy.value.key);
+      } catch {
+        // A blocked storage write is harmless: the accounts already exist server-side.
+      }
     }
-    legacy.value = readLegacy();
+    legacy.value = keepBackup ? null : readLegacy();
     notify(`旧账号已导入：新增 ${result.added}，替换 ${result.updated}，跳过重复 ${result.skipped}。`
-      + "该浏览器里的旧副本已清除，之后以服务端保存的账号为准。", "success");
+      + (keepBackup ? "旧版 v1 原值保留为备份。" : "该浏览器里的旧副本已清除，之后以服务端保存的账号为准。"), "success");
     toast(`已导入浏览器中的旧账号：新增 ${result.added}`, "success");
   } catch (error) {
     notify(`导入失败，旧浏览器数据未改动：${error.message}`, "error");
@@ -157,7 +161,7 @@ async function upload() {
       <template v-else>
         <p class="small muted">
           旧版页面在此浏览器保存了 {{ legacy.accounts.length }} 个账号（<code>{{ legacy.key }}</code>）。
-          导入后统一由服务端加密保存，导入成功才会清除浏览器副本。
+          导入后统一由服务端加密保存；{{ legacy.key === LEGACY_KEYS[1] ? 'v1 原值保留为备份。' : '导入成功才会清除浏览器副本。' }}
         </p>
         <button class="btn primary" type="button" :disabled="!!busy" @click="migrateLegacy">
           <Icon :name="busy === 'legacy' ? 'loader' : 'check'" />导入这 {{ legacy.accounts.length }} 个旧账号

@@ -150,8 +150,11 @@ The original legacy v2 provider-specific records are still accepted: omitted
 `auth_mode` means password for New API with a password, token for New API with
 only a token, and token for Chatflows. Sub2API refresh-only token accounts are
 supported; New API token mode also requires its numeric `user_id` or numeric id.
-Passwords retain exact bytes (1–8192 characters, including spaces), and labels
-retain the legacy 60-character limit. TOTP is normalized as on account input.
+Passwords and legacy New API usernames retain exact bytes (1–8192 characters,
+including spaces), and labels retain the legacy 60-character limit. TOTP is
+normalized as on account input. Successful v1 browser migration leaves
+`chatflows-checkin.accounts.v1` byte-for-byte unchanged as the rollback backup;
+successful v2 browser-copy cleanup retains its existing behavior.
 
 `POST /api/import` validates the whole document before writing anything: `file` is the JSON text
 (≤2 MiB, ≤1000 accounts). Any invalid record, wrong format/version, or duplicate identity returns

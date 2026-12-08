@@ -499,7 +499,7 @@ export function createApp(options = {}) {
       provider, baseUrl, transferId: id, userId,
       label: transferText(raw.name ?? "", "账号备注", 60),
       email: transferText(raw.email ?? "", "账号邮箱", 254),
-      username: transferText(raw.username ?? (provider === "chatflows" ? raw.email ?? "" : ""), "账号用户名", 254),
+      username: transferText(raw.username ?? (provider === "chatflows" ? raw.email ?? "" : ""), "账号用户名", provider === "newapi" ? 8192 : 254),
       password: raw.password === undefined || raw.password === null || raw.password === ""
         ? "" : transferPassword(raw.password, "账号密码"),
       accessToken: optionalSecret(raw.token, "访问令牌"),
@@ -510,7 +510,7 @@ export function createApp(options = {}) {
       : provider === "newapi" ? "password" : "token");
     if (!["password", "token"].includes(entry.authMode)) throw bad(`${prefix}的凭证方式不正确`);
     const passwordIdentity = entry.username || (entry.provider === "chatflows" ? entry.email : "");
-    if (entry.authMode === "password" && (!passwordIdentity.trim() || !entry.password)) {
+    if (entry.authMode === "password" && (!(provider === "newapi" ? passwordIdentity : passwordIdentity.trim()) || !entry.password)) {
       throw bad(`${prefix}缺少用户名或密码`);
     }
     if (entry.authMode === "token") {

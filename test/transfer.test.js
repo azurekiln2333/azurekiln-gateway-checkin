@@ -302,6 +302,29 @@ test("imports legacy labels and passwords byte-for-byte within their original li
   }
 });
 
+test("imports legacy New API usernames with the exact original 1–8192 contract", async () => {
+  const { app } = tempApp();
+  const http = await listen(app);
+  try {
+    for (const [index, username] of [" ", "  exact username  ", "u".repeat(255), "u".repeat(8192)].entries()) {
+      const id = String(index + 200);
+      const result = await importFile(http, { ...oldV2, accounts: [{ ...oldV2.accounts[1], id, username }] });
+      assert.equal(result.status, 200, JSON.stringify(result.data));
+      assert.equal(app.store.accounts.find((account) => account.userId === id).username, username);
+      const exported = await http.call("GET", "/api/export");
+      assert.equal(exported.data.accounts.find((account) => account.id === id).username, username);
+    }
+    for (const username of ["", "u".repeat(8193)]) {
+      const before = JSON.stringify(app.store.state);
+      const result = await importFile(http, { ...oldV2, accounts: [{ ...oldV2.accounts[1], id: "999", username }] });
+      assert.equal(result.status, 400);
+      assert.equal(JSON.stringify(app.store.state), before);
+    }
+  } finally {
+    await http.close();
+  }
+});
+
 test("import duplicate policy is site plus user identity, not provider alone", async () => {
   const { app } = tempApp();
   const http = await listen(app);
