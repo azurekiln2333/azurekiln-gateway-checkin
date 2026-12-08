@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { loadConfig } from "./config.js";
 import { SecretBox, randomId, constantTimeEqual } from "./crypto.js";
 import { Store } from "./store.js";
-import { Engine, GATEWAYS } from "./engine.js";
+import { Engine, GATEWAYS, hasGateway } from "./engine.js";
 import { Scheduler, isValidTimeZone, parseClock } from "./scheduler.js";
 import { normalizeBaseUrl, CookieJar } from "./http.js";
 import { normalizeTotpSecret } from "./totp.js";
@@ -174,8 +174,21 @@ export function createApp(options = {}) {
     throw new HttpError(422, "PROBE_FAILED", lastError?.message || "站点检测失败");
   }
 
-  function applyAccountInput(account, body, { creating }) {
+  function applyAccountInput(account, body, options) {
+    const draft = structuredClone(account);
+    const changes = applyAccountDraft(draft, body, options);
+    Object.assign(account, draft);
+    if (changes.identityChanged) engine.pending.delete(account.id);
+    return changes;
+  }
+
+  /** Validate the complete edit on detached state before touching a live account. */
+  function applyAccountDraft(account, body, { creating }) {
     const site = store.site(account.siteId);
+    const previousSecrets = store.secrets(account);
+    const previousAuthMode = account.authMode || "password";
+    const previousEnabled = account.enabled !== false;
+    const previousSchedule = { enabled: account.schedule?.enabled === true, time: account.schedule?.time || "08:00", jitter: account.schedule?.jitter || 0 };
     const label = text(body.label, 40, "备注");
     if (label !== undefined) account.label = label;
     if (body.enabled !== undefined) account.enabled = body.enabled !== false;
@@ -184,16 +197,21 @@ export function createApp(options = {}) {
       account.authMode = body.authMode;
     }
     account.authMode ||= "password";
-    let credentialsChanged = false;
+    let identityChanged = account.authMode !== previousAuthMode;
+    let verificationChanged = identityChanged;
     const username = text(body.username, 254, site?.gateway === "sub2api" ? "邮箱" : "用户名");
     if (username !== undefined && username !== account.username) {
       account.username = username;
-      credentialsChanged = true;
+      identityChanged = true;
+      verificationChanged = true;
     }
     if (body.userId !== undefined && body.userId !== null && body.userId !== "") {
       const userId = String(body.userId).trim();
       if (!/^\d{1,20}$/.test(userId)) throw bad("用户 ID 应为数字");
-      if (userId !== account.userId) credentialsChanged = true;
+      if (userId !== account.userId) {
+        identityChanged = true;
+        verificationChanged = true;
+      }
       account.userId = userId;
     }
     const patch = {};
@@ -201,7 +219,10 @@ export function createApp(options = {}) {
     else if (typeof body.password === "string" && body.password !== "") {
       if (body.password.length > 1024) throw bad("密码过长");
       patch.password = body.password;
-      credentialsChanged = true;
+    }
+    if (patch.password !== undefined && (patch.password || "") !== (previousSecrets.password || "")) {
+      identityChanged = true;
+      verificationChanged = true;
     }
     if (body.totp === null) patch.totp = null;
     else if (typeof body.totp === "string" && body.totp.trim()) {
@@ -211,14 +232,23 @@ export function createApp(options = {}) {
         throw bad(error.message);
       }
     }
+    if (patch.totp !== undefined && (patch.totp || "") !== (previousSecrets.totp || "")) verificationChanged = true;
     const access = tokenValue(body.accessToken, site?.gateway === "newapi" ? "系统访问令牌" : "Access Token");
     const refresh = tokenValue(body.refreshToken, "Refresh Token");
-    if (access !== undefined) {
-      patch.accessToken = access;
-      credentialsChanged = true;
-    }
+    if (access !== undefined) patch.accessToken = access;
     if (refresh !== undefined) patch.refreshToken = refresh;
+    if (access !== undefined && (access || "") !== (previousSecrets.accessToken || "")) {
+      identityChanged = true;
+      verificationChanged = true;
+    }
+    // A null refreshToken explicitly clears only that field. A non-empty replacement
+    // starts a new identity boundary; an omitted/empty value preserves the pair.
+    if (refresh !== undefined && (refresh || "") !== (previousSecrets.refreshToken || "")) {
+      verificationChanged = true;
+      if (refresh) identityChanged = true;
+    }
     if (body.schedule !== undefined) {
+      if (!body.schedule || typeof body.schedule !== "object" || Array.isArray(body.schedule)) throw bad("签到计划格式不正确");
       const schedule = { ...(account.schedule || { enabled: false, time: "08:00", jitter: 0 }) };
       if (body.schedule.enabled !== undefined) schedule.enabled = body.schedule.enabled === true;
       if (body.schedule.time !== undefined) {
@@ -233,12 +263,23 @@ export function createApp(options = {}) {
       account.schedule = schedule;
     }
     account.schedule ||= { enabled: false, time: "08:00", jitter: 0 };
-    if (credentialsChanged && !creating) {
-      // New credentials invalidate the old session; the next call logs in fresh.
-      store.setSecrets(account, { cookies: null, ...(access === undefined ? { accessToken: null } : {}) });
-      account.session = { ...(account.session || {}), expiresAt: null, sessionId: "" };
+    if (identityChanged && !creating) {
+      // A new identity must not inherit another account's refresh chain or grant.
+      store.setSecrets(account, {
+        cookies: null,
+        ...(access === undefined ? { accessToken: null } : {}),
+        ...(refresh === undefined ? { refreshToken: null } : {}),
+        sessionId: null,
+      });
+      account.session = { expiresAt: null, issuedAt: null, sessionId: "" };
       account.identity = null;
       account.status = null;
+      account.statusAt = null;
+      account.attention = null;
+      account.attentionAt = null;
+      account.needCode = false;
+      // The validated draft is assigned onto the live object; deletion would not apply.
+      account.mark = null;
     }
     store.setSecrets(account, patch);
     if (account.authMode === "password" && creating) {
@@ -254,6 +295,13 @@ export function createApp(options = {}) {
         throw bad("请至少填写 Access Token 或 Refresh Token");
       }
     }
+    const nextSchedule = { enabled: account.schedule?.enabled === true, time: account.schedule?.time || "08:00", jitter: account.schedule?.jitter || 0 };
+    const accountEnabledChanged = body.enabled !== undefined && previousEnabled !== (account.enabled !== false);
+    const scheduleChanged = accountEnabledChanged || (body.schedule !== undefined
+      && (previousSchedule.enabled !== nextSchedule.enabled
+        || previousSchedule.time !== nextSchedule.time
+        || previousSchedule.jitter !== nextSchedule.jitter));
+    return { identityChanged: identityChanged && !creating, verificationChanged: verificationChanged && !creating, scheduleChanged };
   }
 
   const routes = [
@@ -275,18 +323,18 @@ export function createApp(options = {}) {
       return { ok: true };
     }, { open: true }],
     ["GET", /^\/api\/state$/, (req) => (isAuthed(req) ? fullState(req) : { meta: meta(req) }), { open: true }],
-    ["PUT", /^\/api\/settings$/, (req, res, body) => {
+    ["PUT", /^\/api\/settings$/, async (req, res, body) => {
       if (body.timezone !== undefined) {
         if (typeof body.timezone !== "string" || !isValidTimeZone(body.timezone)) throw bad("时区无效");
         store.settings.timezone = body.timezone;
-        scheduler.rescheduleAll();
+        scheduler.rescheduleAll({ save: false });
       }
-      store.save();
+      await store.save();
       return { settings: { ...store.settings } };
     }],
     ["POST", /^\/api\/sites\/probe$/, async (req, res, body) => {
       const gateway = body.gateway === "auto" ? "auto" : body.gateway;
-      if (gateway !== "auto" && !GATEWAYS[gateway]) throw bad("网关类型不正确");
+      if (gateway !== "auto" && !hasGateway(gateway)) throw bad("网关类型不正确");
       let baseUrl;
       try {
         baseUrl = normalizeBaseUrl(body.baseUrl);
@@ -296,7 +344,7 @@ export function createApp(options = {}) {
       return probe(gateway, baseUrl);
     }],
     ["POST", /^\/api\/sites$/, async (req, res, body) => {
-      if (!GATEWAYS[body.gateway]) throw bad("网关类型不正确");
+      if (!hasGateway(body.gateway)) throw bad("网关类型不正确");
       let baseUrl;
       try {
         baseUrl = normalizeBaseUrl(body.baseUrl);
@@ -371,14 +419,15 @@ export function createApp(options = {}) {
       return { account: engine.view(account), verify };
     }],
     ["PUT", /^\/api\/accounts\/([\w-]+)$/, async (req, res, body, [, id]) => {
-      const account = store.account(id);
-      if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      const before = JSON.stringify([account.username, account.userId, account.secrets?.password, account.secrets?.accessToken, account.secrets?.refreshToken, account.authMode]);
-      applyAccountInput(account, body, { creating: false });
-      scheduler.reschedule(account, { save: false });
-      await store.save();
-      const after = JSON.stringify([account.username, account.userId, account.secrets?.password, account.secrets?.accessToken, account.secrets?.refreshToken, account.authMode]);
-      const verify = body.verify === true || (body.verify !== false && before !== after) ? await engine.verify(account.id) : null;
+      const { account, verify } = await engine.exclusive(id, async () => {
+        const account = store.account(id);
+        if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
+        const changes = applyAccountInput(account, body, { creating: false });
+        if (changes.scheduleChanged) scheduler.reschedule(account, { save: false });
+        await store.save();
+        const verify = body.verify === true || (body.verify !== false && changes.verificationChanged) ? await engine.verifyUnlocked(account.id) : null;
+        return { account, verify };
+      });
       return { account: engine.view(account), verify };
     }],
     ["DELETE", /^\/api\/accounts\/([\w-]+)$/, async (req, res, body, [, id]) => {
@@ -437,8 +486,15 @@ export function createApp(options = {}) {
         + "<p style='font:16px system-ui;padding:2rem'>前端尚未构建：请先运行 <code>npm run build</code>，或使用 Docker 镜像。</p>",
       { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'" });
     }
-    let file = path.normalize(path.join(config.webDir, decodeURIComponent(pathname)));
-    if (!file.startsWith(config.webDir)) return send(res, 403, { error: { code: "FORBIDDEN", message: "禁止访问" } });
+    const webRoot = fs.realpathSync(config.webDir);
+    const contained = (target) => {
+      const relative = path.relative(webRoot, target);
+      return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    };
+    let file = path.normalize(path.join(webRoot, decodeURIComponent(pathname)));
+    if (!contained(file) || (fs.existsSync(file) && !contained(fs.realpathSync(file)))) {
+      return send(res, 403, { error: { code: "FORBIDDEN", message: "禁止访问" } });
+    }
     if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = indexFile;
     const ext = path.extname(file);
     const immutable = file.includes(`${path.sep}assets${path.sep}`);
@@ -518,7 +574,10 @@ async function main() {
   scheduler.start();
   const shutdown = () => {
     scheduler.stop();
-    server.close(() => store.save().then(() => process.exit(0)));
+    server.close(() => store.save().then(() => process.exit(0), (error) => {
+      console.error(`[shutdown] ${error.message}`);
+      process.exit(1);
+    }));
     setTimeout(() => process.exit(0), 3000).unref();
   };
   process.on("SIGINT", shutdown);

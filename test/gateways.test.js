@@ -114,6 +114,7 @@ test("Sub2API: password + 2FA secret login, check-in, rotation and automatic re-
     const account = res.data.account;
     assert.equal(account.identity.email, "me@example.com");
     assert.equal(account.session.state, "valid");
+    assert.match(account.session.issuedAt, /^\d{4}-\d{2}-\d{2}T/);
     assert.equal(account.session.autoRenew, "refresh+password");
     assert.ok(account.nextRunAt);
     assert.equal(account.has.password, true);
