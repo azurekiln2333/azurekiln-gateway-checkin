@@ -92,10 +92,11 @@ export class Scheduler {
     for (const account of this.store.accounts) {
       if (account.schedule?.enabled && !account.nextRunAt) this.reschedule(account, { save: false });
     }
-    this.store.save();
-    this.timers.push(setInterval(() => void this.tick(), 20000));
+    this.store.save().catch((error) => this.log.error(`[scheduler] ${error.message}`));
+    const tick = () => void this.tick().catch((error) => this.log.error(`[scheduler] ${error.message}`));
+    this.timers.push(setInterval(tick, 20000));
     // First tick shortly after start: catches up on runs missed while stopped.
-    this.timers.push(setTimeout(() => void this.tick(), 3000));
+    this.timers.push(setTimeout(tick, 3000));
     for (const timer of this.timers) timer.unref?.();
   }
 
@@ -115,12 +116,12 @@ export class Scheduler {
       account.nextRunAt = at ? new Date(at).toISOString() : null;
     }
     account.retry = 0;
-    if (save) this.store.save();
+    if (save) return this.store.save();
   }
 
-  rescheduleAll() {
+  rescheduleAll({ save = true } = {}) {
     for (const account of this.store.accounts) this.reschedule(account, { save: false });
-    this.store.save();
+    if (save) return this.store.save();
   }
 
   async tick() {
@@ -137,13 +138,14 @@ export class Scheduler {
         if (result === "failed" && retry < RETRY_DELAYS_MIN.length) {
           account.nextRunAt = new Date(Date.now() + RETRY_DELAYS_MIN[retry] * 60000).toISOString();
           account.retry = retry + 1;
-          this.store.save();
+          await this.store.save();
         } else {
-          this.reschedule(account);
+          await this.reschedule(account);
         }
       } catch (error) {
         this.log.error(`[scheduler] ${account.id}: ${error.message}`);
-        this.reschedule(account);
+        if (error.code === "STORE_WRITE_FAILED") throw error;
+        await this.reschedule(account);
       } finally {
         this.running.delete(account.id);
       }

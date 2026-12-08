@@ -34,14 +34,20 @@ export class Store {
   /** Serialize writes; each one snapshots the whole state. */
   save() {
     const snapshot = JSON.stringify(this.state, null, 2);
-    this.writing = this.writing.then(() => {
+    const write = this.writing.then(() => {
       const temp = `${this.file}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, snapshot, { mode: 0o600 });
-      fs.renameSync(temp, this.file);
-    }).catch((error) => {
-      console.error(`[store] write failed: ${error.message}`);
+      try {
+        fs.writeFileSync(temp, snapshot, { mode: 0o600 });
+        fs.renameSync(temp, this.file);
+      } catch (cause) {
+        const error = new Error(`保存状态失败（${cause.code || "IO_ERROR"}）`);
+        error.code = "STORE_WRITE_FAILED";
+        throw error;
+      }
     });
-    return this.writing;
+    // Recover the queue, not this caller's result: failure must reach awaiters.
+    this.writing = write.catch(() => {});
+    return write;
   }
 
   get settings() {

@@ -275,13 +275,13 @@ export function createApp(options = {}) {
       return { ok: true };
     }, { open: true }],
     ["GET", /^\/api\/state$/, (req) => (isAuthed(req) ? fullState(req) : { meta: meta(req) }), { open: true }],
-    ["PUT", /^\/api\/settings$/, (req, res, body) => {
+    ["PUT", /^\/api\/settings$/, async (req, res, body) => {
       if (body.timezone !== undefined) {
         if (typeof body.timezone !== "string" || !isValidTimeZone(body.timezone)) throw bad("时区无效");
         store.settings.timezone = body.timezone;
-        scheduler.rescheduleAll();
+        scheduler.rescheduleAll({ save: false });
       }
-      store.save();
+      await store.save();
       return { settings: { ...store.settings } };
     }],
     ["POST", /^\/api\/sites\/probe$/, async (req, res, body) => {
@@ -525,7 +525,10 @@ async function main() {
   scheduler.start();
   const shutdown = () => {
     scheduler.stop();
-    server.close(() => store.save().then(() => process.exit(0)));
+    server.close(() => store.save().then(() => process.exit(0), (error) => {
+      console.error(`[shutdown] ${error.message}`);
+      process.exit(1);
+    }));
     setTimeout(() => process.exit(0), 3000).unref();
   };
   process.on("SIGINT", shutdown);
