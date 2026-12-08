@@ -174,7 +174,14 @@ export function createApp(options = {}) {
     throw new HttpError(422, "PROBE_FAILED", lastError?.message || "站点检测失败");
   }
 
-  function applyAccountInput(account, body, { creating }) {
+  function applyAccountInput(account, body, options) {
+    const draft = structuredClone(account);
+    applyAccountDraft(draft, body, options);
+    Object.assign(account, draft);
+  }
+
+  /** Validate the complete edit on detached state before touching a live account. */
+  function applyAccountDraft(account, body, { creating }) {
     const site = store.site(account.siteId);
     const label = text(body.label, 40, "备注");
     if (label !== undefined) account.label = label;
@@ -219,6 +226,7 @@ export function createApp(options = {}) {
     }
     if (refresh !== undefined) patch.refreshToken = refresh;
     if (body.schedule !== undefined) {
+      if (!body.schedule || typeof body.schedule !== "object" || Array.isArray(body.schedule)) throw bad("签到计划格式不正确");
       const schedule = { ...(account.schedule || { enabled: false, time: "08:00", jitter: 0 }) };
       if (body.schedule.enabled !== undefined) schedule.enabled = body.schedule.enabled === true;
       if (body.schedule.time !== undefined) {
