@@ -12,12 +12,19 @@ export function readDocument() {
 
 export async function connectPanel({ request, expiresAt }) {
   const node = document.getElementById("gc-verification-request");
-  const original = JSON.stringify(request);
+  // Chrome serializes injected args through dictionaries whose key order can
+  // differ from the page's JSON. Bind exact fields/values, not serialization.
+  const fields = ["version", "panelOrigin", "pageNonce", "requestNonce", "accountId", "action", "kind", "siteOrigin", "siteKey"];
+  const sameRequest = (value) => request && typeof request === "object" && !Array.isArray(request)
+    && value && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(request).length === fields.length && Object.keys(value).length === fields.length
+    && fields.every((key) => Object.hasOwn(request, key) && Object.hasOwn(value, key)
+      && (typeof request[key] === "string" || typeof request[key] === "number") && value[key] === request[key]);
   const href = location.href;
   const matches = () => {
     try {
       return window.top === window && location.href === href && node?.isConnected
-        && JSON.stringify(JSON.parse(node.textContent)) === original;
+        && sameRequest(JSON.parse(node.textContent));
     } catch { return false; }
   };
   if (!matches() || Date.now() >= expiresAt) return null;
