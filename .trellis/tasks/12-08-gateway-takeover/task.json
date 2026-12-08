@@ -1,0 +1,28 @@
+{
+  "id": "gateway-takeover",
+  "name": "gateway-takeover",
+  "title": "Complete the Node and Vue gateway takeover",
+  "description": "Resume the authorized rewrite, resolve review findings, integrate existing feature branches, and verify hosted delivery.",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P0",
+  "creator": "lichengyu",
+  "assignee": "lichengyu",
+  "createdAt": "2026-12-08",
+  "completedAt": null,
+  "branch": "feat/node-vue-rewrite",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-08-base-review-fixes"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
