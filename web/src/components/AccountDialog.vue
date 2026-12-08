@@ -31,6 +31,53 @@ const form = reactive({
   jitter: props.account?.schedule?.jitter ?? 10,
 });
 const showPassword = ref(false);
+const tokens = reactive({
+  accessToken: { visible: false, saved: "", loading: false, request: 0 },
+  refreshToken: { visible: false, saved: "", loading: false, request: 0 },
+});
+function clearTokenDisplays() {
+  for (const token of Object.values(tokens)) {
+    token.request += 1;
+    token.visible = false;
+    token.saved = "";
+    token.loading = false;
+  }
+}
+function tokenInput(field, event) {
+  const token = tokens[field];
+  token.request += 1;
+  token.saved = "";
+  token.loading = false;
+  form[field] = event.target.value;
+}
+async function toggleToken(field) {
+  const token = tokens[field];
+  if (token.visible) {
+    token.request += 1;
+    token.visible = false;
+    token.saved = "";
+    token.loading = false;
+    return;
+  }
+  if (!stillCurrent()) return;
+  token.visible = true;
+  if (form[field] || !current.value || !has.value[field]) return;
+  const request = ++token.request;
+  const accountId = current.value.id;
+  const binding = expectedBinding;
+  token.loading = true;
+  try {
+    const response = await post(`/api/accounts/${accountId}/reveal-token`, { field });
+    if (request !== token.request || !token.visible || !stillCurrent()
+      || current.value?.id !== accountId || expectedBinding !== binding) return;
+    // Revealing a saved credential is display-only: payload() reads form, never this value.
+    token.saved = response.value;
+  } catch (error) {
+    if (request === token.request) { token.visible = false; toast(error.message, "danger"); }
+  } finally {
+    if (request === token.request) token.loading = false;
+  }
+}
 const saving = ref(false);
 const result = ref(null);
 const verification = reactive({ code: "" });
@@ -57,6 +104,7 @@ const accountBinding = (account) => {
 const liveAccount = computed(() => current.value && state.accounts.find((account) => account.id === current.value.id));
 let expectedBinding = current.value ? accountBinding(current.value) : null;
 function invalidate() {
+  clearTokenDisplays();
   invalidated.value = true;
   operation?.abort();
   verification.code = "";
@@ -70,7 +118,9 @@ function stillCurrent() {
 watch(() => current.value ? accountBinding(liveAccount.value) : null, (binding) => {
   if (current.value && (!binding || binding !== expectedBinding)) invalidate();
 }, { flush: "sync", immediate: true });
-onBeforeUnmount(() => operation?.abort());
+onBeforeUnmount(() => { operation?.abort(); clearTokenDisplays(); });
+watch(() => [form.siteId, form.authMode, form.username, form.userId], clearTokenDisplays, { flush: "sync" });
+watch(() => state.meta?.authed, (authed) => { if (authed === false) clearTokenDisplays(); }, { flush: "sync" });
 watch(() => [form.siteId, form.authMode, form.username, form.password, form.totp, form.userId, form.accessToken, form.refreshToken], () => {
   operation?.abort();
   ephemeralId = `temporary_${crypto.randomUUID()}`;
@@ -184,7 +234,7 @@ async function runForm(action) {
 const save = () => runForm("save");
 const queryOnce = () => runForm("preview");
 const checkinOnce = () => runForm("checkin-once");
-function closeDialog() { operation?.abort(); emit("close"); }
+function closeDialog() { operation?.abort(); clearTokenDisplays(); emit("close"); }
 
 function previewResult(preview, label) {
   if (!preview.ok) {
@@ -307,7 +357,10 @@ async function removeTotp() {
           </div>
           <div class="field">
             <label for="acc-at">系统访问令牌</label>
-            <input id="acc-at" v-model="form.accessToken" class="input mono" autocomplete="off" spellcheck="false" :placeholder="keep('accessToken') || '粘贴令牌'" />
+            <div class="input-wrap">
+              <input id="acc-at" :value="tokens.accessToken.saved || form.accessToken" class="input mono" :type="tokens.accessToken.visible ? 'text' : 'password'" autocomplete="off" spellcheck="false" :placeholder="keep('accessToken') || '粘贴令牌'" @input="tokenInput('accessToken', $event)" />
+              <button class="icon-btn" type="button" :aria-label="tokens.accessToken.visible ? '隐藏 Access Token' : '显示 Access Token'" @click="toggleToken('accessToken')"><Icon :name="tokens.accessToken.loading ? 'loader' : tokens.accessToken.visible ? 'eyeOff' : 'eye'" /></button>
+            </div>
           </div>
         </div>
       </template>
@@ -319,11 +372,17 @@ async function removeTotp() {
         </div>
         <div class="field">
           <label for="acc-at2">Access Token</label>
-          <input id="acc-at2" v-model="form.accessToken" class="input mono" autocomplete="off" spellcheck="false" :placeholder="keep('accessToken') || 'auth_token，可带 Bearer 前缀'" />
+          <div class="input-wrap">
+            <input id="acc-at2" :value="tokens.accessToken.saved || form.accessToken" class="input mono" :type="tokens.accessToken.visible ? 'text' : 'password'" autocomplete="off" spellcheck="false" :placeholder="keep('accessToken') || 'auth_token，可带 Bearer 前缀'" @input="tokenInput('accessToken', $event)" />
+            <button class="icon-btn" type="button" :aria-label="tokens.accessToken.visible ? '隐藏 Access Token' : '显示 Access Token'" @click="toggleToken('accessToken')"><Icon :name="tokens.accessToken.loading ? 'loader' : tokens.accessToken.visible ? 'eyeOff' : 'eye'" /></button>
+          </div>
         </div>
         <div class="field">
           <label for="acc-rt">Refresh Token</label>
-          <input id="acc-rt" v-model="form.refreshToken" class="input mono" autocomplete="off" spellcheck="false" :placeholder="keep('refreshToken') || 'refresh_token（推荐填写）'" />
+          <div class="input-wrap">
+            <input id="acc-rt" :value="tokens.refreshToken.saved || form.refreshToken" class="input mono" :type="tokens.refreshToken.visible ? 'text' : 'password'" autocomplete="off" spellcheck="false" :placeholder="keep('refreshToken') || 'refresh_token（推荐填写）'" @input="tokenInput('refreshToken', $event)" />
+            <button class="icon-btn" type="button" :aria-label="tokens.refreshToken.visible ? '隐藏 Refresh Token' : '显示 Refresh Token'" @click="toggleToken('refreshToken')"><Icon :name="tokens.refreshToken.loading ? 'loader' : tokens.refreshToken.visible ? 'eyeOff' : 'eye'" /></button>
+          </div>
         </div>
       </template>
 

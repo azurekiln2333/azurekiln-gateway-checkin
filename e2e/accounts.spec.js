@@ -5,7 +5,6 @@ import { addAccount, addNewApiAccount, addSite, addSub2Account, accountCard, ope
 // Account forms keep in-progress credentials when the user clicks outside, but Cancel still closes them.
 test("账号表单点击弹窗外不会丢失内容且取消仍可关闭", async ({ page }) => {
   await addSite(page, "sub2api");
-  await page.locator("header.topbar").getByRole("button", { name: "添加账号", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "添加账号", exact: true });
   await dialog.getByLabel("邮箱").fill("draft@example.test");
   await dialog.locator("#acc-pass").fill("draft-password");
@@ -123,4 +122,62 @@ test("编辑账号定时时间后卡片显示新的下次签到时间", async ({
   await expect(dialog).toBeHidden();
   await expect(card).toContainText("每天 09:30");
   await expect(card).toContainText(/下次 (?:今天|明天) 09:30/);
+});
+
+test("已保存令牌可主动显示且保存备注不会回写轮换前的令牌", async ({ page, request }) => {
+  let card = await addSub2Account(page, { label: "令牌显示账号", schedule: false });
+  await openAccountMenu(card);
+  await card.getByRole("menuitem", { name: "编辑账号", exact: true }).click();
+  let dialog = page.getByRole("dialog", { name: "编辑账号", exact: true });
+  await dialog.getByRole("tab", { name: "令牌", exact: true }).click();
+  const access = dialog.locator("#acc-at2");
+  const refresh = dialog.locator("#acc-rt");
+  await expect(access).toHaveAttribute("type", "password");
+  await expect(access).toHaveValue("");
+  await dialog.getByRole("button", { name: "显示 Access Token", exact: true }).click();
+  await dialog.getByRole("button", { name: "显示 Refresh Token", exact: true }).click();
+  await expect(access).not.toHaveValue("");
+  await expect(refresh).not.toHaveValue("");
+  const originalAccess = await access.inputValue();
+  const originalRefresh = await refresh.inputValue();
+  // Explicitly enter credentials once to switch the account to token mode.
+  await access.fill(originalAccess);
+  await refresh.fill(originalRefresh);
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await openAccountMenu(card);
+  await card.getByRole("menuitem", { name: "编辑账号", exact: true }).click();
+  dialog = page.getByRole("dialog", { name: "编辑账号", exact: true });
+  await expect(dialog.locator("#acc-at2")).toHaveValue("");
+  await dialog.getByRole("button", { name: "显示 Access Token", exact: true }).click();
+  await dialog.getByRole("button", { name: "显示 Refresh Token", exact: true }).click();
+  await expect(dialog.locator("#acc-rt")).not.toHaveValue("");
+  const stateResponse = await request.get("/api/state");
+  const account = (await stateResponse.json()).accounts.find((entry) => entry.label === "令牌显示账号");
+  expect((await request.post(`/api/accounts/${account.id}/refresh`)).ok()).toBe(true);
+  const rotated = await request.post(`/api/accounts/${account.id}/reveal-token`, { data: { field: "refreshToken" } });
+  const rotatedValue = (await rotated.json()).value;
+  expect(rotatedValue).not.toBe(originalRefresh);
+  await dialog.getByLabel(/备注/).fill("令牌显示已编辑");
+  const saved = page.waitForRequest((entry) => entry.method() === "PUT" && entry.url().endsWith(`/api/accounts/${account.id}`));
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  const body = (await saved).postDataJSON();
+  expect(body.accessToken).toBeUndefined();
+  expect(body.refreshToken).toBeUndefined();
+  await expect(dialog).toBeHidden();
+  const retained = await request.post(`/api/accounts/${account.id}/reveal-token`, { data: { field: "refreshToken" } });
+  expect((await retained.json()).value).toBe(rotatedValue);
+  card = accountCard(page, "令牌显示已编辑");
+  await openAccountMenu(card);
+  await card.getByRole("menuitem", { name: "编辑账号", exact: true }).click();
+  dialog = page.getByRole("dialog", { name: "编辑账号", exact: true });
+  await expect(dialog.locator("#acc-at2")).toHaveAttribute("type", "password");
+  await expect(dialog.locator("#acc-at2")).toHaveValue("");
+  await expect(dialog.locator("#acc-rt")).toHaveValue("");
+  await dialog.getByRole("button", { name: "显示 Refresh Token", exact: true }).click();
+  await expect(dialog.locator("#acc-rt")).toHaveValue(rotatedValue);
+  await dialog.getByRole("button", { name: "隐藏 Refresh Token", exact: true }).click();
+  await expect(dialog.locator("#acc-rt")).toHaveValue("");
+  await expect(dialog.locator("#acc-rt")).toHaveAttribute("type", "password");
 });
