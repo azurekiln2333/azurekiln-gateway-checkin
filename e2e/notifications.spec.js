@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { UPSTREAMS } from "./test-data.js";
+import { addSub2Account } from "./helpers.js";
 
 const receiver = `${UPSTREAMS.sub2api.url}/notifications/receive`;
 
@@ -10,7 +11,7 @@ async function openSettings(page) {
 
 async function expand(dialog, name) {
   const panel = dialog.locator("details").filter({ has: dialog.page().locator("summary", { hasText: name }) });
-  if (!(await panel.getAttribute("open"))) await panel.locator("summary").click();
+  if (await panel.getAttribute("open") === null) await panel.locator("summary").click();
   return panel;
 }
 
@@ -67,4 +68,31 @@ test("通知设置显示测试失败且支持 Telegram 和 Bark 折叠表单", a
   const bark = await expand(dialog, "Bark");
   await expect(bark.getByLabel("Bark 服务器地址", { exact: true })).toBeVisible();
   await expect(bark.getByLabel("Device Key", { exact: true })).toHaveAttribute("type", "password");
+});
+
+test("仅保存通知不重排账号，修改时区仍按原交互保存", async ({ page, request }) => {
+  await addSub2Account(page, { label: "保留计划", time: "08:05" });
+  const before = (await (await request.get("/api/state")).json()).accounts[0].nextRunAt;
+  const timezoneWrites = [];
+  const observe = (req) => {
+    if (req.method() === "PUT" && new URL(req.url()).pathname === "/api/settings") timezoneWrites.push(req.postDataJSON());
+  };
+  page.on("request", observe);
+  try {
+    let dialog = await openSettings(page);
+    const daily = dialog.getByLabel("每日汇总", { exact: true });
+    const wasEnabled = await daily.isChecked();
+    await daily.setChecked(!wasEnabled);
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(timezoneWrites).toEqual([]);
+    expect((await (await request.get("/api/state")).json()).accounts[0].nextRunAt).toBe(before);
+    dialog = await openSettings(page);
+    await dialog.getByLabel("每日汇总", { exact: true }).setChecked(wasEnabled);
+    await dialog.getByLabel("定时签到时区", { exact: true }).selectOption("UTC");
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(timezoneWrites).toEqual([{ timezone: "UTC" }]);
+    expect((await (await request.get("/api/state")).json()).settings.timezone).toBe("UTC");
+  } finally { page.off("request", observe); }
 });

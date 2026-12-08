@@ -21,7 +21,7 @@ async function save() {
   saving.value = true;
   try {
     await notifications.value?.save();
-    await put("/api/settings", { timezone: timezone.value });
+    if (timezone.value !== state.settings.timezone) await put("/api/settings", { timezone: timezone.value });
     await refresh();
     toast("设置已保存，定时任务已按新时区重新计算", "success");
     emit("close");
