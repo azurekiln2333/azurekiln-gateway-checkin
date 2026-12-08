@@ -10,6 +10,10 @@ function json(status, body, cookies = []) {
   return new Response(body === null ? "null" : JSON.stringify(body), { status, headers });
 }
 
+function text(status, body, contentType = "text/html") {
+  return new Response(body, { status, headers: new Headers({ "Content-Type": contentType }) });
+}
+
 function fakeFetch(routes) {
   const calls = [];
   const fetchImpl = async (input, init = {}) => {
@@ -17,18 +21,19 @@ function fakeFetch(routes) {
     const headers = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
     const body = init.body ? JSON.parse(init.body) : undefined;
     const key = `${init.method || "GET"} ${url.pathname}`;
-    calls.push({ key, headers, body });
+    calls.push({ key, headers, body, url, search: url.searchParams });
     const handler = routes[key];
     if (!handler) return json(404, null);
-    return handler({ url, headers, body });
+    return handler({ url, search: url.searchParams, headers, body });
   };
   return { fetchImpl, calls };
 }
 
-function adapterContext(site, { fetch, creds = {}, session = {}, mark = {}, timezone = "Asia/Shanghai" } = {}) {
+function adapterContext(site, { fetch, creds = {}, session = {}, mark = {}, timezone = "Asia/Shanghai", now } = {}) {
   return {
     site,
     timezone,
+    now,
     timeoutMs: 5000,
     fetch,
     creds: { username: "", password: "", totp: "", ...creds },
@@ -337,4 +342,121 @@ test("New API login-as-check-in: a stale mark allows another fresh login", async
   const status = await newapi.status(context);
   assert.equal(status.checkedIn, false);
   assert.equal(status.canCheckin, true);
+});
+
+/* ---------------- p3 回归：适配器侧 ---------------- */
+
+test("New API keeps the plaintext fallback only for a genuinely missing key endpoint", async () => {
+  const success = () =>
+    json(200, { success: true, data: { access_token: "at", session: { sid: "s" }, user: { id: 1 } } }, ["session=x"]);
+  for (const capability of [() => json(404, null), () => json(405, null), () => json(200, { success: true, data: { enabled: false } })]) {
+    const { fetchImpl } = fakeFetch({ "GET /api/user/login/encryption-key": capability, "POST /api/user/login": success });
+    const site = { baseUrl: "https://open.example.com", info: {} };
+    const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw" } });
+    await newapi.login(context);
+    assert.equal(context.session.accessToken, "at");
+  }
+});
+
+test("New API stops login instead of downgrading when the capability fails", async () => {
+  const failures = [
+    ["HTTP 500 HTML", () => text(500, "<html>error</html>")],
+    ["HTTP 500 JSON", () => json(500, { success: false, message: "boom" })],
+    ["HTTP 200 HTML", () => text(200, "<html>challenge</html>")],
+    ["HTTP 200 success:false", () => json(200, { success: false, message: "key unavailable" })],
+  ];
+  for (const [label, capability] of failures) {
+    const { fetchImpl, calls } = fakeFetch({
+      "GET /api/user/login/encryption-key": capability,
+      "POST /api/user/login": () => json(200, { success: true, data: { access_token: "at" } }, ["session=x"]),
+    });
+    const site = { baseUrl: "https://locked.example.com", info: { encryption: true } };
+    const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw" } });
+    await assert.rejects(() => newapi.login(context), (error) => error.kind === "transient" || error.kind === "upstream", label);
+    assert.equal(calls.filter((call) => call.key === "POST /api/user/login").length, 0, label);
+  }
+});
+
+test("New API maps today's reward to the upstream month, not the panel month", async () => {
+  const routes = {
+    "GET /api/user/checkin": ({ search }) => {
+      const month = search.get("month");
+      if (month === "2027-02") {
+        return json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
+          stats: { checked_in_today: true, records: [{ checkin_date: "2027-02-28", quota_awarded: 500000 }] } } });
+      }
+      if (month === "2027-03") {
+        return json(200, { success: true, data: { enabled: true, min_quota: 500000, max_quota: 1000000,
+          stats: { checked_in_today: true, records: [{ checkin_date: "2027-03-01", quota_awarded: 1000000 }] } } });
+      }
+      return json(404, null);
+    },
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 5, quota: 2000000 } }),
+  };
+  const { fetchImpl, calls } = fakeFetch(routes);
+  const site = { baseUrl: "https://utc.example.com", info: { quotaPerUnit: 500000, quotaDisplayType: "USD" } };
+  const context = adapterContext(site, {
+    fetch: fetchImpl, timezone: "America/Los_Angeles",
+    session: { accessToken: "at", userId: "5" },
+    now: () => Date.parse("2027-03-01T00:05:00Z"),
+  });
+  const status = await newapi.status(context);
+  assert.equal(status.checkedIn, true);
+  assert.equal(status.todayRewardText, "+$2");
+  assert.equal(status.periodKey, "2027-03-01");
+  assert.ok(calls.some((call) => call.search.get("month") === "2027-03"), "must query the upstream month too");
+});
+
+test("New API forwards a one-time Turnstile result to login and check-in", async () => {
+  const routes = {
+    "GET /api/user/login/encryption-key": () => json(404, null),
+    "POST /api/user/login": () => json(200, { success: true, data: { access_token: "at", session: { sid: "s" }, user: { id: 1 } } }, ["session=x"]),
+    "GET /api/user/checkin": () => json(200, { success: true, data: { enabled: true, stats: { checked_in_today: false, records: [] } } }),
+    "POST /api/user/checkin": () => json(200, { success: true, data: { quota_awarded: 1000, checkin_date: "2027-03-01" } }),
+  };
+  const { fetchImpl, calls } = fakeFetch(routes);
+  const site = { baseUrl: "https://ts.example.com", info: { turnstile: true } };
+  const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw" }, session: { accessToken: "at" } });
+  await newapi.login(context, { turnstile: "TS-TOKEN" });
+  await newapi.checkin(context, { turnstile: "TS-TOKEN" });
+  const login = calls.find((call) => call.key === "POST /api/user/login");
+  const checkin = calls.find((call) => call.key === "POST /api/user/checkin");
+  assert.equal(login.search.get("turnstile"), "TS-TOKEN");
+  assert.equal(checkin.search.get("turnstile"), "TS-TOKEN");
+});
+
+test("New API reports a missing Turnstile result as a human step, not a failure", async () => {
+  const routes = {
+    "GET /api/user/checkin": () => json(200, { success: true, data: { enabled: true, stats: { checked_in_today: false, records: [] } } }),
+    "POST /api/user/checkin": () => json(200, { success: false, message: "Turnstile token is empty" }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const site = { baseUrl: "https://ts.example.com", info: { turnstile: true } };
+  const context = adapterContext(site, { fetch: fetchImpl, session: { accessToken: "at" } });
+  await assert.rejects(() => newapi.checkin(context), (error) => error.kind === "attention" && /Turnstile/.test(error.message));
+});
+
+test("New API login-as-check-in forwards the Turnstile result through the fresh login", async () => {
+  const routes = {
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 9, quota: 500000 } }),
+    "GET /api/user/login/encryption-key": () => json(404, null),
+    "POST /api/user/login": () => json(200, { success: true, data: { id: 9, quota: 750000, checked_in: true } }, ["session=x"]),
+  };
+  const { fetchImpl, calls } = fakeFetch(routes);
+  const site = { baseUrl: "https://agentrouter.org", info: { loginCheckin: true, quotaPerUnit: 500000 } };
+  const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw" }, session: { cookies: new CookieJar({ session: "s-old" }), userId: "9" } });
+  await newapi.checkin(context, { turnstile: "TS-TOKEN" });
+  assert.equal(calls.find((call) => call.key === "POST /api/user/login").search.get("turnstile"), "TS-TOKEN");
+});
+
+test("Sub2API legacy status falls back to the fixed amount when no range is published", async () => {
+  const routes = {
+    "GET /api/checkin/status": () => json(200, { code: 0, data: { can_checkin: true, checked_in: false, amount: 50, balance: 10 } }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const site = { baseUrl: "https://omni.example.com", info: { checkin: { variant: "legacy" } } };
+  const context = adapterContext(site, { fetch: fetchImpl, session: { accessToken: "at" } });
+  const status = await sub2api.status(context);
+  assert.equal(status.canCheckin, true);
+  assert.equal(status.rewardRangeText, "50");
 });
