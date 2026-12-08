@@ -50,7 +50,10 @@ async function panel(page, { authenticated = false, admin = false, password = tr
       model.selections.push(model.workspace);
       return send({ workspace: workspaces.find((entry) => entry.id === model.workspace) });
     }
-    if (pathname === "/api/auth/oidc/login") return route.fulfill({ contentType: "text/html", body: "<h1>身份服务跳转入口</h1>" });
+    if (pathname === "/api/auth/oidc/login") return route.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: "<!doctype html><meta charset=\"utf-8\"><h1>身份服务跳转入口</h1>",
+    });
     return send({ error: { code: "NOT_FOUND", message: "未模拟此接口" } }, 404);
   });
   return model;
@@ -70,7 +73,7 @@ test("登录页同时保留管理密码和通用 SSO 入口", async ({ page }) =
   await expect(page.getByRole("article").filter({ hasText: "账号A" })).toBeVisible();
   expect(model.logins).toEqual([{ password: "synthetic-management-password" }]);
   await expect(page.getByLabel("管理工作区")).toHaveCount(0);
-  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.locator("header.topbar").getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("button", { name: "退出登录" }).click();
   await expect(page.getByRole("heading", { name: "登录网关签到" })).toBeVisible();
   await expect(page.getByLabel("管理密码", { exact: true })).toHaveValue("");

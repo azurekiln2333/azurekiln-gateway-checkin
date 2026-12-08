@@ -89,6 +89,10 @@ notification and ephemeral isolation, concurrency, registry failure/restart
 and shutdown draining. Browser tests cover both login methods, workspace
 switching, immediate clearing and stale-response rejection.
 
+Host rejection fixtures must assert the actual server-observed Host and use an
+HTTP transport that sends that explicit authority. Synthetic navigation HTML
+containing non-ASCII login text must declare UTF-8 in its response or document.
+
 ## 7. Wrong and correct
 
 Wrong: trust `{workspaceId}` from an ordinary request or resolve live session
