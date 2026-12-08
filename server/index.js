@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { loadConfig } from "./config.js";
 import { SecretBox, randomId, constantTimeEqual } from "./crypto.js";
 import { Store } from "./store.js";
-import { Engine, GATEWAYS } from "./engine.js";
+import { Engine, GATEWAYS, hasGateway } from "./engine.js";
 import { Scheduler, isValidTimeZone, parseClock } from "./scheduler.js";
 import { normalizeBaseUrl, CookieJar } from "./http.js";
 import { normalizeTotpSecret } from "./totp.js";
@@ -286,7 +286,7 @@ export function createApp(options = {}) {
     }],
     ["POST", /^\/api\/sites\/probe$/, async (req, res, body) => {
       const gateway = body.gateway === "auto" ? "auto" : body.gateway;
-      if (gateway !== "auto" && !GATEWAYS[gateway]) throw bad("网关类型不正确");
+      if (gateway !== "auto" && !hasGateway(gateway)) throw bad("网关类型不正确");
       let baseUrl;
       try {
         baseUrl = normalizeBaseUrl(body.baseUrl);
@@ -296,7 +296,7 @@ export function createApp(options = {}) {
       return probe(gateway, baseUrl);
     }],
     ["POST", /^\/api\/sites$/, async (req, res, body) => {
-      if (!GATEWAYS[body.gateway]) throw bad("网关类型不正确");
+      if (!hasGateway(body.gateway)) throw bad("网关类型不正确");
       let baseUrl;
       try {
         baseUrl = normalizeBaseUrl(body.baseUrl);

@@ -4,6 +4,7 @@ import { sub2api } from "./gateways/sub2api.js";
 import { newapi } from "./gateways/newapi.js";
 
 export const GATEWAYS = { sub2api, newapi };
+export const hasGateway = (id) => typeof id === "string" && Object.hasOwn(GATEWAYS, id);
 
 const RESULT_TEXT = {
   success: "签到成功",
@@ -31,9 +32,8 @@ export class Engine {
   }
 
   adapter(site) {
-    const adapter = GATEWAYS[site?.gateway];
-    if (!adapter) throw new GatewayError("attention", "站点网关类型未知");
-    return adapter;
+    if (!hasGateway(site?.gateway)) throw new GatewayError("attention", "站点网关类型未知");
+    return GATEWAYS[site.gateway];
   }
 
   aheadMs() {
