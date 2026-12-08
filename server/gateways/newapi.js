@@ -50,10 +50,10 @@ function nowMs(ctx) {
 }
 
 /**
- * The one-shot Turnstile answer for this operation. The agreed cross-branch
- * contract puts it on `ctx.creds.turnstile`: engine writes it right after
- * building the context and the persist step never copies it, so it stays
- * inside this single operation.
+ * Read the one-shot answer from the single shared `ctx.creds.turnstile` field.
+ * Each protected POST remembers and clears it before constructing its request,
+ * so failures and later auth/check-in steps cannot reuse it. GETs and refresh
+ * leave the answer untouched; this helper only reads it.
  */
 function turnstileOf(ctx) {
   const value = ctx?.creds?.turnstile;
@@ -259,7 +259,10 @@ async function readCheckin(ctx) {
 }
 
 async function completeFlow(ctx, flowToken, code) {
-  const res = await call(ctx, "POST", withTurnstile("/api/user/login/verify", turnstileOf(ctx)), { body: { flow_token: flowToken, method: "2fa", code } });
+  const answer = turnstileOf(ctx);
+  ctx.rememberSecrets?.(answer);
+  ctx.creds.turnstile = "";
+  const res = await call(ctx, "POST", withTurnstile("/api/user/login/verify", answer), { body: { flow_token: flowToken, method: "2fa", code } });
   try {
     return unwrap(res, "两步验证失败");
   } catch (error) {
@@ -268,7 +271,10 @@ async function completeFlow(ctx, flowToken, code) {
 }
 
 async function completeLegacy2fa(ctx, code) {
-  const res = await call(ctx, "POST", withTurnstile("/api/user/login/2fa", turnstileOf(ctx)), { body: { code } });
+  const answer = turnstileOf(ctx);
+  ctx.rememberSecrets?.(answer);
+  ctx.creds.turnstile = "";
+  const res = await call(ctx, "POST", withTurnstile("/api/user/login/2fa", answer), { body: { code } });
   try {
     return unwrap(res, "两步验证失败");
   } catch (error) {
@@ -434,7 +440,10 @@ export const newapi = {
       s.expiresAt = 0;
       const key = await encryptionKey(ctx);
       const body = { username: ctx.creds.username, ...(key ? encryptPassword(ctx.creds.password, key) : { password: ctx.creds.password }) };
-      const res = await call(ctx, "POST", withTurnstile("/api/user/login", turnstileOf(ctx)), { body });
+      const answer = turnstileOf(ctx);
+      ctx.rememberSecrets?.(answer);
+      ctx.creds.turnstile = "";
+      const res = await call(ctx, "POST", withTurnstile("/api/user/login", answer), { body });
       try {
         data = unwrap(res, "登录失败");
       } catch (error) {
@@ -576,7 +585,10 @@ export const newapi = {
 
   async checkin(ctx) {
     if (loginCheckin(ctx)) return loginCheckinSubmit(ctx);
-    const res = await call(ctx, "POST", withTurnstile("/api/user/checkin", turnstileOf(ctx)), { body: {} });
+    const answer = turnstileOf(ctx);
+    ctx.rememberSecrets?.(answer);
+    ctx.creds.turnstile = "";
+    const res = await call(ctx, "POST", withTurnstile("/api/user/checkin", answer), { body: {} });
     let data;
     try {
       data = unwrap(res, "签到失败");
