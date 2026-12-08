@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Check backend test and security constraints."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Check frontend regression and E2E expectations."}
+{"file": ".trellis/spec/backend/adapter-verification.md", "reason": "Verify one-shot boundaries, full-reason sanitization, both initial and already-pending OTP paths and legacy/parity cleanup without weakening regressions."}
+{"file": ".trellis/tasks/12-08-site-adapters/research/browser-helper-contract.md", "reason": "Review public-sitekey versus real-browser acceptance and prevent original callback/PoW submission."}
+{"file": ".trellis/tasks/12-08-site-adapters/research/verification.md", "reason": "Keep exact PR merge-ref and raw-push SHA/run/count evidence separate from historical live scripts."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Review API, storage and UI contract consistency."}
