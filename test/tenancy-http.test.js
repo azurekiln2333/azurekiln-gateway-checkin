@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -140,7 +141,28 @@ test("real panel auth isolates colliding IDs, mutations, exports, imports and no
   assert.equal(gb.store.settings.timezone, "UTC");
   assert.equal(fs.readFileSync(gb.store.file, "utf8"), beforeB);
   assert.equal((await a.browser.call("POST", "/api/auth/logout", {}, { Origin: "https://foreign.example.invalid" })).status, 403);
-  assert.equal((await a.browser.call("GET", "/api/state", undefined, { Host: "foreign.example.invalid" })).status, 403);
+  // Fetch controls the connection authority. Use the HTTP transport when the
+  // test must put a deliberately different Host header on the actual wire.
+  let receivedHost;
+  h.panel.server.once("request", (req) => { receivedHost = req.headers.host; });
+  const forbiddenHost = await new Promise((resolve, reject) => {
+    const req = http.request({ hostname: "127.0.0.1", port: h.panel.server.address().port,
+      path: "/api/state", method: "GET", headers: { Host: "foreign.example.invalid" } }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("error", reject);
+      res.on("end", () => {
+        try { resolve({ status: res.statusCode, data: JSON.parse(text) }); } catch (error) { reject(error); }
+      });
+    });
+    req.setTimeout(5000, () => req.destroy(new Error("Synthetic Host request timed out")));
+    req.on("error", reject);
+    req.end();
+  });
+  assert.equal(receivedHost, "foreign.example.invalid");
+  assert.equal(forbiddenHost.status, 403);
+  assert.equal(forbiddenHost.data.error.code, "HOST_FORBIDDEN");
 });
 
 test("SSO admin selection stays request-bound and password sessions remain legacy-only", async (t) => {
