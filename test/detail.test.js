@@ -163,9 +163,9 @@ test("New API Turnstile tokens travel as the upstream ?turnstile= parameter", as
   }
 });
 
-test("Turnstile field is validated and never accepted for token accounts", async () => {
+test("Turnstile field is validated for every auth mode and forwards for token accounts", async () => {
   const site = turnstileNewApi();
-  const { fetchImpl } = fakeFetch(site.routes);
+  const { fetchImpl, calls } = fakeFetch(site.routes);
   const { app } = tempApp(fetchImpl);
   const http = await listen(app);
   try {
@@ -178,12 +178,15 @@ test("Turnstile field is validated and never accepted for token accounts", async
       const bad = await http.call("POST", `/api/accounts/${id}/login`, { turnstile });
       assert.equal(bad.status, 400, `turnstile ${String(turnstile).slice(0, 8)} should be rejected`);
     }
+    // A token account has no password login, but the check-in middleware still
+    // demands the one-shot result, so it must be forwarded, not refused.
     const tokenAccount = await http.call("POST", "/api/accounts", {
       siteId: created.id, authMode: "token", userId: "21", accessToken: "system-token-21",
     });
-    const refused = await http.call("POST", `/api/accounts/${tokenAccount.data.account.id}/checkin`, { turnstile: "anything" });
-    assert.equal(refused.status, 400);
-    assert.match(refused.data.error.message, /人机验证/);
+    const checked = await http.call("POST", `/api/accounts/${tokenAccount.data.account.id}/checkin`, { turnstile: "token-mode-turnstile" });
+    assert.notEqual(checked.status, 400, "a token account keeps the human-verification path");
+    const forwarded = calls.filter((call) => call.key === "POST /api/user/checkin").at(-1);
+    assert.equal(forwarded.url.searchParams.get("turnstile"), "token-mode-turnstile");
   } finally {
     await http.close();
   }
