@@ -1,0 +1,70 @@
+import { test, expect } from "./fixtures.js";
+import { UPSTREAMS } from "./test-data.js";
+
+const receiver = `${UPSTREAMS.sub2api.url}/notifications/receive`;
+
+async function openSettings(page) {
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  return page.getByRole("dialog", { name: "设置", exact: true });
+}
+
+async function expand(dialog, name) {
+  const panel = dialog.locator("details").filter({ has: dialog.page().locator("summary", { hasText: name }) });
+  if (!(await panel.getAttribute("open"))) await panel.locator("summary").click();
+  return panel;
+}
+
+test("通知设置保存 Webhook、测试送达并显示结果，秘密字段只写不读", async ({ page, request }) => {
+  let dialog = await openSettings(page);
+  const webhook = await expand(dialog, "通用 Webhook");
+  await webhook.getByLabel("启用 Webhook").setChecked(true, { force: true });
+  await webhook.getByLabel("Webhook 地址").fill(receiver);
+  await webhook.getByLabel("自定义 Header（JSON）").fill('{"X-Notify-Secret":"e2e-only-header"}');
+  await dialog.getByLabel("签到失败通知").setChecked(true);
+  await dialog.getByLabel("需要处理通知").setChecked(true);
+  await dialog.getByLabel("每日汇总").setChecked(true);
+  await dialog.getByLabel("汇总时间").fill("21:30");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  dialog = await openSettings(page);
+  const saved = await expand(dialog, "通用 Webhook");
+  await expect(saved.getByLabel("启用 Webhook")).toBeChecked();
+  await expect(saved.getByLabel("Webhook 地址")).toHaveValue("");
+  await expect(saved.getByLabel("Webhook 地址")).toHaveAttribute("placeholder", "已保存，留空则保持不变");
+  await expect(saved.getByLabel("自定义 Header（JSON）")).toHaveValue("");
+  await expect(dialog.getByLabel("每日汇总")).toBeChecked();
+  await expect(dialog.getByLabel("汇总时间")).toHaveValue("21:30");
+  await saved.getByRole("button", { name: "发送测试", exact: true }).click();
+  await expect(saved.getByRole("status")).toContainText("测试通知已发送");
+  const receipts = await request.get(`${UPSTREAMS.sub2api.url}/__control/notifications`);
+  expect(receipts.ok()).toBeTruthy();
+  const { notifications } = await receipts.json();
+  expect(notifications).toHaveLength(1);
+  expect(notifications[0].body).toEqual({
+    event: "test", title: "网关签到 · 测试通知", message: "这是一条测试通知", at: expect.any(String),
+  });
+  expect(notifications[0].headers["x-notify-secret"]).toBe("e2e-only-header");
+  // Clean through the real UI, retaining isolation from other specs.
+  await saved.getByLabel("启用 Webhook").setChecked(false, { force: true });
+  await dialog.getByLabel("每日汇总").uncheck();
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test("通知设置显示测试失败且支持 Telegram 和 Bark 折叠表单", async ({ page }) => {
+  let dialog = await openSettings(page);
+  const webhook = await expand(dialog, "通用 Webhook");
+  await webhook.getByLabel("Webhook 地址").fill(`${UPSTREAMS.sub2api.url}/notifications/reject`);
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  dialog = await openSettings(page);
+  const saved = await expand(dialog, "通用 Webhook");
+  await saved.getByRole("button", { name: "发送测试", exact: true }).click();
+  await expect(saved.getByRole("status")).toContainText("通知发送失败");
+  const telegram = await expand(dialog, "Telegram Bot");
+  await expect(telegram.getByLabel("Bot Token")).toHaveAttribute("type", "password");
+  await expect(telegram.getByLabel("Chat ID")).toBeVisible();
+  const bark = await expand(dialog, "Bark");
+  await expect(bark.getByLabel("Bark 服务器地址")).toBeVisible();
+  await expect(bark.getByLabel("Device Key")).toHaveAttribute("type", "password");
+});
