@@ -48,9 +48,16 @@
   Its push run `48035876995` is 121/120/1 per OS (R05 only); PR merge-ref run
   `48035889756` includes base `11dc1a3`, passes 156/156 per OS, 20/20 Chromium,
   Docker/build/smoke/package. The branch itself has not been rebased/merged.
-- [x] Prepare docs/spec/evidence and send actually submitted milestones to
-  p9/p3. The independent documentation commit preserves preexisting `pr-body.md`
-  and corrects historical-script versus real-browser acceptance claims.
+- [x] Prepare and push docs/spec/evidence (`9898d01`), update the remote PR
+  summary, and send actually submitted milestones to p9/p3. Preserve preexisting
+  `pr-body.md`; correct historical-script versus real-browser acceptance claims.
+- [x] Strengthen A08 at `d0b0f0a`: fixed clock crosses one TOTP step, requires
+  a different current OTP, same cookie jar/temp/deadline and no stored code.
+  Push `48038373005` passes every continuation case, 121/120/1 per OS (R05 only).
+- [ ] Coordinator resolves current PR #5 `CONFLICTING / DIRTY` against updated
+  base, then updates baseline in the explicit integration window and requires
+  current PR/push CI. No latest-head PR run exists after the docs conflict;
+  historical green merge-ref cannot substitute. Preserve the R05 assertion.
 - [ ] Wait for p9's #3/#4 merge notice, update baseline only then, and require all
   PR jobs success including Playwright before reporting merge readiness. Preserve
   `test/gateways.test.js` Alice/Bob mark regression; do not implement p2's R05.

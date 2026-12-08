@@ -1,5 +1,31 @@
 # Adapter repair hosted evidence
 
+## Latest handback — d0b0f0a, 2026-12-08
+
+The standalone branch remains unmerged/unrebased. Documentation/spec/evidence
+commit **`9898d01049d14c47363a9df579c0f481472a275c`** is pushed; its raw push run
+[48037667140](https://github.com/azurekiln2333/azurekiln-gateway-checkin/actions/runs/48037667140)
+reports **121/120/1 per OS**, unchanged R05 only. Its product tree matches
+`bb7b216`.
+
+Test strengthening **`d0b0f0a5492ff05489f26c74dcba690227be084a`** is also pushed;
+[48038373005](https://github.com/azurekiln2333/azurekiln-gateway-checkin/actions/runs/48038373005)
+reports **121/120/1 per OS**, unchanged R05 only. Both A08 tests now fix the
+clock, advance exactly one 30-second TOTP step, assert the later OTP differs,
+keep the original CookieJar/value and temp-token/deadline, and prove pending has
+only token/expiry, not manual code. All eleven continuation/cleanup tests pass.
+Both OS failed-job logs were read in full; the original R05 assertion remains.
+
+PR #5 now reports **CONFLICTING / DIRTY** against the updated base, after the
+independent docs commit. No new PR workflow was generated for these heads; do not
+reuse the earlier green merge-ref as a latest-head result. p9 was notified and
+controls the #3 → #4 → #5 baseline integration window; p5 has neither merged nor
+rebased or changed another checkout. After conflict resolution require current
+PR and push jobs to pass. Preserve unrelated `pr-body.md` unchanged (Git blob
+hash `ba9f157e70de148a338604393946197e72f2425c`).
+
+## Historical repair matrix
+
 All executable validation below ran on GitHub-hosted Actions, Ubuntu 24.04 and
 Windows 2025. No local test/build/analyzer/install/package or artifact download
 was used. Counts are per OS and both OS agree in each listed PR run.
@@ -89,7 +115,9 @@ no artifacts were downloaded.
   retaining the code. Sub2API pending code/TOTP retries preserve rejection state
   and clear on success too. Initial Sub2API inline explicit/TOTP rejection cases
   additionally assert the original issued temp token/deadline, one login and no
-  manual-code retention. Three legacy destructive-context cases assert successful
+  manual-code retention. At `d0b0f0a`, the retry crosses a fixed 30-second step,
+  must submit a different current OTP, and retains the same context cookie jar.
+  Three legacy destructive-context cases assert successful
   cleanup plus two intentional password flows rather than reusing a spent
   factor. p3 owns integrated context expiry/ephemeral coverage.
 - `test/adapter-mock.test.js`: only first login grants reward; later login returns

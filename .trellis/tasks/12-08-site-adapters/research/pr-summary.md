@@ -31,7 +31,23 @@ helper remain in account-parity PR #7.
   adoption clears through the explicit hook, or the existing destructive read
   for legacy contexts lacking that hook. No failure-path cleanup was added.
 
-## Hosted validation
+## Latest handback head
+
+- Docs/spec/research: `9898d01049d14c47363a9df579c0f481472a275c`, raw push
+  [48037667140](https://github.com/azurekiln2333/azurekiln-gateway-checkin/actions/runs/48037667140),
+  **121/120/1 per OS**, only the preserved R05 dependency.
+- Stronger A08 synthetic retry: `d0b0f0a5492ff05489f26c74dcba690227be084a`, raw push
+  [48038373005](https://github.com/azurekiln2333/azurekiln-gateway-checkin/actions/runs/48038373005),
+  **121/120/1 per OS**, R05 only. Both initial-inline cases now cross a fixed
+  30-second clock step, assert a different current OTP and retain the same
+  cookie jar/temp token/deadline; no manual code is stored. Product adapters
+  remain identical to `bb7b216`.
+- The latest PR is **CONFLICTING / DIRTY** against updated main; there is no
+  new-head PR run. The earlier green `bb7b216` merge-ref below is not a current
+  merge gate. Coordinator p9 owns the integration window and must require
+  latest-head PR/push CI after resolving conflicts. p5 has not merged/rebased.
+
+## Hosted validation history
 
 Latest **product** head: `bb7b21631b4ac6b7fda71a83649114b86b2d1332`.
 

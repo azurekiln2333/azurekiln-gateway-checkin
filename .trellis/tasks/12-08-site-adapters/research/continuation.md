@@ -1,6 +1,26 @@
 # Long-context continuation — p5 / site adapters
 
-## Current checkpoint — 2026-12-08 18:10 +08
+## Current handback — 2026-12-08 18:23 +08
+
+- Pushed docs/spec/research **`9898d01049d14c47363a9df579c0f481472a275c`**.
+  Raw push `48037667140`: 121/120/1 per OS, R05 only.
+- Pushed strengthened A08 tests
+  **`d0b0f0a5492ff05489f26c74dcba690227be084a`**. Raw push `48038373005`:
+  121/120/1 per OS, R05 only; all eleven continuation/cleanup cases pass,
+  including fixed clock + next-step TOTP and same cookie jar/temp/deadline.
+  Product adapters are unchanged from `bb7b216`.
+- New PR head is **CONFLICTING / DIRTY** against updated base. No latest-head
+  PR workflow exists. Earlier `bb7b216` merge-ref success below is historical,
+  not a latest-head gate. p9 has been told exact SHA/run/count/conflict state.
+- The authorized independent work is ready for coordinator handback. p5 will
+  not merge/rebase or touch canonical without p9's explicit #5 integration
+  window; all owned WIP is committed. Preexisting `pr-body.md` remains unchanged
+  with blob hash `ba9f157e70de148a338604393946197e72f2425c`.
+- Remote PR #5 description now comes from tracked `research/pr-summary.md`,
+  correcting historical Agent Router evidence and internal mark projection.
+  Keep future CI statements exact: raw push and PR merge-ref can differ.
+
+## Prior product checkpoint — 2026-12-08 18:10 +08
 
 This section supersedes the historical status below. Model environment confirms
 `newapi/gpt-6.1-sol`, thinking `max`; network `/new` recovery is complete. Full
@@ -182,10 +202,10 @@ Evidence sent to p3/p9 and persisted:
 - A07, A08 and legacy success cleanup are pushed and verified. Preserve the
   complete matrix in `research/verification.md`; no further product repair is
   outstanding at `bb7b216` within adapter ownership.
-- Finish independent docs/spec/task evidence commit(s), retaining all WIP and
-  unchanged preexisting `pr-body.md`. Publish an accurate owned PR summary with
-  historical-script and real-browser distinctions; inspect latest PR/push CI
-  after each push and send exact SHA/run evidence to p9/p3. No task approval loop.
+- Independent docs/spec/task evidence is committed at `9898d01`, A08 retry
+  strengthening at `d0b0f0a`. Preserve all files and unchanged preexisting
+  `pr-body.md`. Latest raw push evidence and conflict state are above; hand back
+  to p9 for the explicit baseline integration window. No task approval loop.
 - Keep #5 pending integration until p9 supplies the explicit #3/#4 → #5 update
   window. Do not fix base R05 here. Require latest integrated node + browser +
   Docker + package jobs green before handback; the successful `bb7b216` merge-ref
