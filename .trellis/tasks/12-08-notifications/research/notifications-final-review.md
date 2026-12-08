@@ -38,3 +38,27 @@ Scope clarification from existing base semantics: `7ca5f13:server/engine.js` alr
 - `web/src/components/SettingsDialog.vue:16-29` preserves the dialog-open timezone baseline and does not emit a timezone write for notification-only changes after polling.
 
 This report is read-only. No product files, tests, commits, branches, PRs, or worktrees were changed by the review.
+
+## N04-C1 follow-up — 0721a62
+
+Reviewed the fixed commit `0721a626c366d4d680382a1f882d23113ffc3695` with `git show`, excluding p4's subsequent uncommitted N05 work. N04-C1 is fixed within the approved scope.
+
+- `server/scheduler.js:100,148,166` adds `runningDates`, captures the actual occurrence before calling Engine, and clears it in `finally` alongside the running marker.
+- `server/notifications.js:308-309` checks the active occurrence date before consulting disabled state or the mutable future plan. Known D work waits for D's completion even when the live plan becomes D+1. A genuinely active D+1 occurrence still passes the old-D readiness check.
+- `test/notifications.test.js:497-565` blocks the actual synthetic upstream, uses the real `PUT /api/settings` route to replace the plan while the prior occurrence is running, checks that neither HTTP nor a sent receipt appears early, then verifies the final D success is summarized once across restart. The following test at line 566 exercises genuinely active next-day work, not just a manually inserted busy flag, and keeps old-D summary delivery eligible. Existing overlapping-tick cleanup now checks `runningDates` is empty.
+- Exact-head PR run `48028251146` and push run `48028238548` both completed with `success`: Ubuntu/Windows verification and builds, browser E2E, Docker smoke and runnable packaging succeeded; non-tag publication was skipped.
+
+N05-C1 remains a separately owned in-progress repair pending its fixed commit and hosted evidence. This follow-up does not certify integration with the later base/parity/adapters branches.
+
+## N05-C1 follow-up — 333117f
+
+Reviewed fixed source `333117f7a14fce62428d11d5021b26858ea57de6`, including the complete existing `research/review-followups.md`, retained original review and the full affected Store/service/Engine paths. N05-C1 is fixed in the notification branch; no new actionable source finding was identified within this fixed-head review. Both N04-C1 and N05-C1 are now cleared for the coordinator's baseline integration.
+
+- `server/notifications.js:201-216` captures a safe detached `{date,accountId,record}` and does not mutate the live daily map.
+- `server/engine.js:315-317` passes that candidate to the same original awaited account save, then enqueues only after the save succeeds. It does not add whole-account rollback or change existing live result/history/rotated-credential semantics.
+- `server/store.js:35-73` clones the candidate at call time, merges only its nominated date/account into execution-time live state on the existing recovering FIFO, performs write/rename, then publishes that one record into the existing notification/daily objects. Config/receipt candidates and ordinary saves retain their execution-time snapshots and existing identity. Failure throws before candidate publication.
+- `server/notifications.js:219-240` distinguishes an Engine-provided committed outcome from a direct enqueue call: direct scheduled enqueues durably commit their own daily candidate before delivery; committed Engine outcomes are not recaptured into the queue.
+- `test/notifications.test.js:821-870` covers candidate input detachment, multiple queued account records, ordinary/config/receipt interleaving, retained unrelated state and notification/daily/sent object identity. `:872-942` forces actual rename failure with and without a prior committed daily record, checks the temp snapshot and live state at rename, then ordinary save -> reload -> summary tick -> second restart. It also explicitly preserves the base Engine's live account result and synthetic rotated credential. `:944-969` retains ordering/rejection/no-enqueue coverage, and `:792-818` retains blocked-transport result durability.
+- Exact-head PR run `48029660116` and push run `48029653430` both completed with **success**. PR logs confirm Ubuntu and Windows each **35 tests / 35 pass / 0 fail**, browser **18 passed**, and all applicable build/server smoke/Docker/package jobs succeeded. Non-tag publication was skipped.
+
+The branch's shared Store boundary is structurally compatible with the agreed base `commitAccounts` direction: retain one FIFO, execute against latest unrelated notification state, preserve same-ID account identities and publish supplied notification fields only after rename. The actual merged base/parity/adapters/notifications revision still needs its own source reconciliation and full hosted CI before main integration. This is approval of the reviewed notification repairs, not a claim that an unconstructed merged revision is verified or that real CAPTCHA flows passed.
