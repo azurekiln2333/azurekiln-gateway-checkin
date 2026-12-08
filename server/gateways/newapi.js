@@ -484,7 +484,8 @@ export const newapi = {
       }
     }
     adopt(ctx, data);
-    ctx.clearPending?.();
+    if (ctx.clearPending) ctx.clearPending();
+    else ctx.takePending(); // Legacy contexts consume on read and have no clear hook.
     ctx.note("login", true, "账号密码登录成功");
     return data;
   },
