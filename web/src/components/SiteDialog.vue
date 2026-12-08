@@ -147,7 +147,8 @@ async function remove() {
           <span class="pill accent">{{ GATEWAY_LABEL[detected.gateway] }}</span>
           <span v-if="detected.info?.turnstile" class="pill warn">开启人机验证</span>
           <span v-if="detected.info?.encryption" class="pill">密码加密登录</span>
-          <span v-if="detected.info?.checkin?.variant" class="pill ok">签到接口：{{ detected.info.checkin.variant }}</span>
+          <span v-if="detected.info?.checkin" class="pill ok">支持签到</span>
+          <span v-if="detected.info?.checkin?.variant" class="pill accent">签到接口：{{ detected.info.checkin.variant }}</span>
           <span v-if="detected.info?.checkin === null || detected.gateway === 'newapi' && detected.info?.checkinEnabled === false && !detected.info?.loginCheckin" class="pill danger">未发现签到接口</span>
           <span v-if="detected.info?.loginCheckin" class="pill warn">登录即签到</span>
           <span v-if="detected.info?.powEnabled" class="pill warn">工作量证明</span>
