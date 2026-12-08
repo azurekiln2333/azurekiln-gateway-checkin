@@ -336,11 +336,11 @@ export function createApp(options = {}) {
     } else {
       const cookies = parseCookies(req.headers.cookie);
       let token = cookies.gc_ephemeral;
-      if (!/^[A-Za-z0-9_-]{43}$/.test(token || "")) {
-        token = crypto.randomBytes(32).toString("base64url");
-        const secure = req.socket?.encrypted ? "; Secure" : "";
-        res.setHeader("Set-Cookie", `gc_ephemeral=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=300${secure}`);
-      }
+      if (!/^[A-Za-z0-9_-]{43}$/.test(token || "")) token = crypto.randomBytes(32).toString("base64url");
+      const secure = req.socket?.encrypted ? "; Secure" : "";
+      // Refresh only the browser binding's lifetime, not the absolute server
+      // context deadline. A newer context must not inherit an expiring cookie.
+      res.setHeader("Set-Cookie", `gc_ephemeral=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=300${secure}`);
       actor = `browser:${token}`;
     }
     const secrets = store.secrets(account);
@@ -348,13 +348,6 @@ export function createApp(options = {}) {
       actor, site.gateway, site.baseUrl, account.authMode, account.username || "", account.userId || "",
       secrets.password, secrets.totp, secrets.accessToken, secrets.refreshToken,
     ]);
-  }
-
-  function clearEphemeralCookie(req, res) {
-    if (!authRequired) {
-      const secure = req.socket?.encrypted ? "; Secure" : "";
-      res.setHeader("Set-Cookie", `gc_ephemeral=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`);
-    }
   }
 
   function sanitizeEphemeral(value, ctx) {
@@ -559,15 +552,16 @@ export function createApp(options = {}) {
       }
     });
     const seen = new Set();
-    const namesWithoutId = new Set();
+    const names = new Map();
     for (const entry of entries) {
       const identity = JSON.stringify([entry.provider, entry.baseUrl, entry.userId || entry.transferId]);
       const name = JSON.stringify([entry.provider, entry.baseUrl, entry.username]);
-      if (seen.has(identity) || (entry.username && !entry.userId && namesWithoutId.has(name))) {
+      const prior = names.get(name);
+      if (seen.has(identity) || (entry.username && prior && (!entry.userId || prior.some((id) => !id)))) {
         throw bad("导入文件包含重复的账号身份（提供方 + 站点 + ID），未导入任何账号");
       }
       seen.add(identity);
-      if (entry.username && !entry.userId) namesWithoutId.add(name);
+      if (entry.username) names.set(name, [...(prior || []), entry.userId]);
     }
     return entries;
   }
@@ -600,7 +594,8 @@ export function createApp(options = {}) {
       const site = sites.find((item) => item.gateway === gateway && item.baseUrl === entry.baseUrl);
       const position = accounts.findIndex((account) => {
         if (!site || account.siteId !== site.id) return false;
-        const ownId = String(account.identity?.userId || account.userId || "");
+        const id = String(account.identity?.userId || account.userId || "");
+        const ownId = /^\d{1,20}$/.test(id) ? id : "";
         // Conflicting known upstream IDs are distinct even if names coincide.
         if (entry.userId && ownId) return entry.userId === ownId;
         if (account.id === entry.transferId) return true;
@@ -828,10 +823,7 @@ export function createApp(options = {}) {
           } catch (error) {
             message = ctx.safeMessage(error.message);
             engine.setAttention(account, error, ctx);
-            if (!account.needCode && !account.needTurnstile) {
-              discard();
-              clearEphemeralCookie(req, res);
-            }
+            if (!account.needCode && !account.needTurnstile) discard();
             return redactPreview(previewView(account, false, message), ctx);
           }
         });
@@ -858,12 +850,10 @@ export function createApp(options = {}) {
               message = "今天已签到";
               rewardText = before.todayRewardText || null;
               discard();
-              clearEphemeralCookie(req, res);
             } else if (!before.canCheckin) {
               ok = false;
               message = before.message || "当前不可签到";
               discard();
-              clearEphemeralCookie(req, res);
             } else {
               try {
                 const done = await engine.authed(ctx, adapter, () => adapter.checkin(ctx));
@@ -876,7 +866,6 @@ export function createApp(options = {}) {
                   : { ...before, checkedIn: true, canCheckin: false, checkedInAt };
                 account.status.checkedInAt ||= checkedInAt;
                 discard();
-                clearEphemeralCookie(req, res);
               } catch (error) {
                 if (error.kind === "already") {
                   message = "今天已签到";
@@ -884,7 +873,6 @@ export function createApp(options = {}) {
                   const after = await engine.readStatus(account, ctx, adapter).catch(() => null);
                   account.status = after?.checkedIn ? after : { ...before, checkedIn: true, canCheckin: false };
                   discard();
-                  clearEphemeralCookie(req, res);
                 } else if (error.kind === "transient") {
                   const after = await engine.readStatus(account, ctx, adapter).catch(() => null);
                   if (after?.checkedIn) {
@@ -893,7 +881,6 @@ export function createApp(options = {}) {
                     checkedInAt = after.checkedInAt || new Date().toISOString();
                     message = "签到请求超时，但状态确认已签到";
                     discard();
-                    clearEphemeralCookie(req, res);
                   } else {
                     throw error;
                   }
@@ -907,10 +894,7 @@ export function createApp(options = {}) {
             ok = false;
             message = ctx.safeMessage(error.message);
             engine.setAttention(account, error, ctx);
-            if (!account.needCode && !account.needTurnstile) {
-              discard();
-              clearEphemeralCookie(req, res);
-            }
+            if (!account.needCode && !account.needTurnstile) discard();
           }
           return redactPreview({
             ...previewView(account, ok, message), rewardText, checkedInAt,

@@ -325,7 +325,7 @@ test("unsaved 2FA retries keep the caller-bound challenge without Store writes",
     assert.equal(saves, 0);
     assert.equal(fs.readFileSync(path.join(dataDir, "state.json"), "utf8"), before);
     assert.equal(JSON.stringify(done.data).includes("flow-1"), false);
-    assert.equal(done.response.headers.getSetCookie().some((cookie) => /gc_ephemeral=;/.test(cookie)), true);
+    assert.equal(done.response.headers.getSetCookie().some((cookie) => /gc_ephemeral=[A-Za-z0-9_-]+;/.test(cookie)), true);
     const next = await http.call("POST", "/api/accounts/preview", body);
     assert.equal(next.data.needCode, true);
     assert.equal(site.state.logins, 2, "completed one-off contexts are discarded");
@@ -356,6 +356,37 @@ test("unsaved challenges do not cross browser or credential identity", async () 
     assert.equal(app.store.accounts.length, 0);
   } finally {
     await firstBrowser.close();
+  }
+});
+
+test("finishing one unsaved operation preserves another credential binding in the same browser", async () => {
+  const site = recoverySite();
+  const { fetchImpl } = fakeFetch(site.routes);
+  const { app } = tempApp(fetchImpl);
+  const created = { id: "browser-bindings", gateway: "newapi", baseUrl: "https://recovery.example.invalid", info: {} };
+  app.store.sites.push(created);
+  await app.store.save();
+  const http = await listen(app);
+  try {
+    const first = { siteId: created.id, authMode: "password", username: "dana", password: "first-password" };
+    const second = { ...first, password: "second-password" };
+    const firstChallenge = await http.call("POST", "/api/accounts/preview", first);
+    const secondChallenge = await http.call("POST", "/api/accounts/preview", second);
+    assert.equal(firstChallenge.data.needCode, true);
+    assert.equal(secondChallenge.data.needCode, true);
+    const bindingCookie = (result) => result.response.headers.getSetCookie().find((value) => value.startsWith("gc_ephemeral="))?.split(";")[0];
+    assert.equal(bindingCookie(firstChallenge), bindingCookie(secondChallenge));
+    const done = await http.call("POST", "/api/accounts/checkin-once", { ...first, code: "ABCD-EF12" });
+    assert.equal(done.data.ok, true, done.data.message);
+    assert.equal(bindingCookie(done), bindingCookie(firstChallenge), "one completion must not clear the shared browser identity");
+    const other = await http.call("POST", "/api/accounts/preview", { ...second, code: "ABCD-EF12" });
+    assert.equal(other.data.ok, true, other.data.message);
+    assert.equal(site.state.logins, 2, "the second credential binding's existing pending flow was reused");
+    assert.equal(app.store.accounts.length, 0);
+    assert.equal(app.engine.pending.size, 0);
+    assert.equal(app.store.state.activity.length, 0);
+  } finally {
+    await http.close();
   }
 });
 

@@ -93,6 +93,33 @@ test("same username with conflicting known IDs remains distinct across auth mode
   assert.equal(app.store.accounts.length, 2);
 });
 
+test("an unverified legacy local ID falls back to username on its own round-trip", async (t) => {
+  const { app, account, record, importAccounts } = await fixture(t);
+  account.identity = null;
+  account.userId = "old-local-id";
+  account.username = "dana";
+  const result = await importAccounts([record({ id: "legacy-export-local-id" })], "replace");
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.equal(result.data.updated, 1);
+  assert.equal(result.data.added, 0);
+  assert.equal(app.store.account(account.id), account);
+});
+
+test("ambiguous imported username identities reject before any publication", async (t) => {
+  const { app, record, importAccounts, disk } = await fixture(t);
+  const before = JSON.stringify(app.store.state);
+  const beforeDisk = disk();
+  for (const accounts of [
+    [record({ id: "unknown-local-id" }), record({ id: "8" })],
+    [record({ id: "8" }), record({ id: "unknown-local-id" })],
+  ]) {
+    const result = await importAccounts(accounts);
+    assert.equal(result.status, 400);
+    assert.equal(JSON.stringify(app.store.state), before);
+    assert.equal(disk(), beforeDisk);
+  }
+});
+
 test("candidate rejection leaves live arrays, objects, pending state and disk unchanged", async (t) => {
   const { app, account, record, importAccounts, disk } = await fixture(t);
   const accounts = app.store.accounts;
@@ -146,8 +173,9 @@ test("an import waiting on an account cannot lose a concurrent account creation"
   });
   release.resolve();
   await busy;
-  assert.equal((await imported).status, 200);
-  assert.equal((await created).status, 200);
+  const [importedResult, createdResult] = await Promise.all([imported, created]);
+  assert.equal(importedResult.status, 200);
+  assert.equal(createdResult.status, 200);
   assert.equal(app.store.accounts.length, 2);
   assert.equal(app.store.accounts.some((item) => item.userId === "9"), true);
 });
@@ -170,7 +198,8 @@ test("a queued delete removes the surviving imported object without resurrection
   const deleted = call("DELETE", `/api/accounts/${account.id}`);
   release.resolve();
   await busy;
-  assert.equal((await imported).status, 200);
-  assert.equal((await deleted).status, 200);
+  const [importedResult, deletedResult] = await Promise.all([imported, deleted]);
+  assert.equal(importedResult.status, 200);
+  assert.equal(deletedResult.status, 200);
   assert.equal(app.store.account(account.id), null);
 });

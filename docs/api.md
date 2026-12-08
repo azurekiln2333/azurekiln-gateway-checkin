@@ -119,7 +119,9 @@ process-local session for at most five minutes (64 slots) to continue 2FA and
 separate login/check-in human challenges. The binding includes authenticated
 caller, gateway, normalized site and original credentials; without a management
 password an HttpOnly SameSite=Strict `gc_ephemeral` browser cookie separates
-callers. Transient code/turnstile values are excluded from the binding. Reuse the
+caller. The cookie is refreshed per request without extending a context's absolute
+five-minute lifetime; completing one credential-bound operation does not erase
+another context's browser identity. Transient code/turnstile values are excluded from the binding. Reuse the
 same original credential body to continue; wrong codes may retry the pending
 challenge without re-submitting the password. Successful preview can feed the
 one-off check-in. A completed one-off check-in discards its context; expiration,
