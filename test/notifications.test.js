@@ -1,0 +1,331 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createApp } from "../server/index.js";
+
+// Synthetic credentials accepted only by the injected transport.
+const WEBHOOK = "https://notify.example.test/receive?key=synthetic-webhook-key";
+const TOKEN = "123456:synthetic_bot_token";
+const DEVICE = "synthetic-device-key";
+const HEADER = "synthetic-header-secret";
+const CHAT = "-10012345";
+const SIX_HOURS = 6 * 3600000;
+const quiet = { log() {}, warn() {}, error() {} };
+const json = (status, data) => new Response(JSON.stringify(data), {
+  status, headers: { "Content-Type": "application/json" },
+});
+
+function harness({ dataDir, clock = () => Date.now(), adminPassword = "" } = {}) {
+  dataDir ||= fs.mkdtempSync(path.join(os.tmpdir(), "gc-notify-"));
+  const deliveries = [];
+  const mode = { result: "failed", reason: "站点维护", delivery: "ok", twoFactor: false, captcha: false };
+  const fetchImpl = async (input, init) => {
+    const url = new URL(input);
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    if (url.hostname !== "gateway.example.test") {
+      deliveries.push({ url: url.href, init, body });
+      if (mode.delivery === "throw") throw new Error(`${TOKEN} ${DEVICE} ${HEADER}`);
+      if (mode.delivery === "redirect") return new Response("", { status: 302, headers: { Location: "https://evil.example.test" } });
+      if (mode.delivery === "reject") return json(200, { ok: false, code: 400, description: TOKEN, message: DEVICE });
+      if (url.hostname === "api.telegram.org") return json(200, { ok: true });
+      if (url.pathname.endsWith("/push")) return json(200, { code: 200 });
+      return json(200, { ok: true });
+    }
+    if (url.pathname === "/api/v1/auth/login") {
+      if (mode.captcha) return json(403, { code: 403, message: "Turnstile 人机验证" });
+      return json(200, { code: 0, data: { requires_2fa: true, temp_token: "mock-challenge" } });
+    }
+    if (url.pathname === "/api/checkin/status") {
+      if (mode.result === "failed") return json(503, { code: 503, message: mode.reason });
+      return json(200, { code: 0, data: { can_checkin: mode.result !== "already", checked_in: mode.result === "already" } });
+    }
+    if (url.pathname === "/api/checkin") return json(200, { code: 0, data: { amount: 5 } });
+    return json(404, { message: "not found" });
+  };
+  const config = { dataDir, webDir: path.join(dataDir, "web"), adminPassword, secretKey: "",
+    host: "127.0.0.1", port: 0, timezone: "Asia/Shanghai", renewAheadMinutes: 30,
+    renewIntervalMinutes: 10, requestTimeoutMs: 5000 };
+  const app = createApp({ config, fetchImpl, notificationNow: clock, log: quiet });
+  return { app, dataDir, deliveries, mode, clock };
+}
+
+function account(app, id = "acct_one") {
+  if (!app.store.site("site_test")) app.store.sites.push({ id: "site_test", gateway: "sub2api",
+    name: "测试站", baseUrl: "https://gateway.example.test", info: {} });
+  const entry = { id, siteId: "site_test", label: id, enabled: true, authMode: "token",
+    schedule: { enabled: true, time: "08:00", jitter: 0 }, nextRunAt: null, history: [] };
+  app.store.setSecrets(entry, { accessToken: "synthetic-access" });
+  app.store.accounts.push(entry);
+  return entry;
+}
+
+async function listen(app) {
+  await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  return { base, close: () => new Promise((resolve) => app.server.close(resolve)),
+    call: async (method, route, body, headers = {}) => {
+      const res = await fetch(base + route, { method, headers: { "Content-Type": "application/json", ...headers },
+        body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: res.status, data: await res.json() };
+    } };
+}
+
+const allChannels = () => ({ channels: {
+  webhook: { enabled: true, url: WEBHOOK, headers: { "X-Notify-Secret": HEADER } },
+  telegram: { enabled: true, botToken: TOKEN, chatId: CHAT },
+  bark: { enabled: true, serverUrl: "https://bark.example.test/base", deviceKey: DEVICE },
+}, events: { failure: true, attention: true, dailySummary: false, summaryTime: "20:00" } });
+const webhookOnly = () => ({ channels: { webhook: { enabled: true, url: WEBHOOK } },
+  events: { failure: true, attention: true } });
+
+function assertNoSecrets(value) {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  for (const secret of [WEBHOOK, TOKEN, DEVICE, HEADER, CHAT]) assert.ok(!text.includes(secret), "secret must not be disclosed");
+}
+
+test("notification API encrypts secrets, exposes only presence and preserves partial patches", async () => {
+  const { app, dataDir } = harness();
+  const api = await listen(app);
+  try {
+    const saved = await api.call("PUT", "/api/notifications", allChannels());
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.data.channels.webhook, { enabled: true, hasUrl: true, hasHeaders: true });
+    assert.deepEqual(saved.data.channels.telegram, { enabled: true, hasBotToken: true, hasChatId: true });
+    assert.equal(saved.data.channels.bark.hasDeviceKey, true);
+    assertNoSecrets(saved.data);
+    assertNoSecrets((await api.call("GET", "/api/notifications")).data);
+    const state = (await api.call("GET", "/api/state")).data;
+    assertNoSecrets(state);
+    assert.ok(!JSON.stringify(state).includes("enc:v1:"));
+    const disk = fs.readFileSync(path.join(dataDir, "state.json"), "utf8");
+    assertNoSecrets(disk);
+    assert.match(disk, /enc:v1:/);
+    const reloaded = harness({ dataDir }).app;
+    assert.equal(reloaded.notifications.view().channels.telegram.hasBotToken, true);
+    await api.call("PUT", "/api/notifications", { channels: { telegram: { botToken: "", enabled: false } }, events: { dailySummary: true } });
+    let view = (await api.call("GET", "/api/notifications")).data;
+    assert.equal(view.channels.telegram.hasBotToken, true);
+    assert.equal(view.channels.webhook.enabled, true);
+    assert.equal(view.events.failure, true);
+    assert.equal(view.events.dailySummary, true);
+    await api.call("PUT", "/api/notifications", { channels: { telegram: { botToken: null } } });
+    view = (await api.call("GET", "/api/notifications")).data;
+    assert.equal(view.channels.telegram.hasBotToken, false);
+  } finally { await api.close(); }
+});
+
+test("Webhook, Telegram and Bark use bounded JSON POST with correct addresses and bodies", async () => {
+  const { app, deliveries } = harness();
+  const api = await listen(app);
+  try {
+    assert.equal((await api.call("PUT", "/api/notifications", allChannels())).status, 200);
+    for (const channel of ["webhook", "telegram", "bark"]) {
+      const res = await api.call("POST", "/api/notifications/test", { channel });
+      assert.equal(res.status, 200);
+      assert.equal(res.data.ok, true);
+      assert.equal(res.data.channel, channel);
+      assertNoSecrets(res.data);
+    }
+    assert.equal(deliveries.length, 3);
+    const [webhook, telegram, bark] = deliveries;
+    assert.equal(webhook.url, WEBHOOK);
+    assert.equal(webhook.init.headers["X-Notify-Secret"], HEADER);
+    assert.deepEqual({ ...webhook.body, at: "ISO" }, {
+      event: "test", title: "网关签到 · 测试通知", message: "这是一条测试通知", at: "ISO",
+    });
+    assert.ok(Number.isFinite(Date.parse(webhook.body.at)));
+    assert.equal(telegram.url, `https://api.telegram.org/bot${TOKEN}/sendMessage`);
+    assert.deepEqual(telegram.body, { chat_id: CHAT, text: "网关签到 · 测试通知\n这是一条测试通知" });
+    assert.equal(bark.url, "https://bark.example.test/base/push");
+    assert.deepEqual(bark.body, { device_key: DEVICE, title: "网关签到 · 测试通知", body: "这是一条测试通知" });
+    for (const { init } of deliveries) {
+      assert.equal(init.method, "POST");
+      assert.equal(init.redirect, "manual");
+      assert.equal(init.headers["Content-Type"], "application/json");
+      assert.ok(init.signal instanceof AbortSignal);
+      assert.equal(init.dispatcher, undefined, "no TLS bypass dispatcher");
+    }
+    // Explicit tests use saved configuration even if automatic delivery is disabled.
+    await api.call("PUT", "/api/notifications", { channels: { webhook: { enabled: false } } });
+    assert.equal((await api.call("POST", "/api/notifications/test", { channel: "webhook" })).data.ok, true);
+  } finally { await api.close(); }
+});
+
+test("notification input is validated atomically and routes enforce auth and origin", async () => {
+  const { app } = harness({ adminPassword: "synthetic-admin" });
+  const api = await listen(app);
+  try {
+    for (const [method, body] of [["GET", undefined], ["PUT", {}]]) {
+      assert.equal((await api.call(method, "/api/notifications", body)).status, 401);
+    }
+    assert.equal((await api.call("POST", "/api/notifications/test", { channel: "webhook" })).status, 401);
+    const login = await fetch(api.base + "/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: "synthetic-admin" }) });
+    const headers = { Cookie: login.headers.getSetCookie()[0].split(";")[0] };
+    assert.equal((await api.call("PUT", "/api/notifications", webhookOnly(), headers)).status, 200);
+    const before = JSON.stringify(app.notifications.view());
+    for (const patch of [
+      { events: { summaryTime: "24:00" }, channels: { webhook: { enabled: false } } },
+      { channels: { webhook: { url: "http://public.example.test/hook" } } },
+      { channels: { webhook: { url: "https://user:pw@example.test" } } },
+      { channels: { webhook: { headers: { Host: "elsewhere.example.test" } } } },
+      { channels: { webhook: { headers: { "X-Test": "line\r\nbreak" } } } },
+      { channels: { telegram: { botToken: "../wrong", chatId: CHAT } } },
+      { channels: { bark: { serverUrl: "https://bark.example.test/?secret=bad" } } },
+      { channels: { email: { enabled: true } } },
+      { events: { failure: "true" } },
+    ]) {
+      assert.equal((await api.call("PUT", "/api/notifications", patch, headers)).status, 400);
+      assert.equal(JSON.stringify(app.notifications.view()), before);
+    }
+    assert.equal((await api.call("POST", "/api/notifications/test", { channel: "email" }, headers)).status, 400);
+    assert.equal((await api.call("PUT", "/api/notifications", {}, { ...headers, Origin: "https://foreign.example.test" })).status, 403);
+  } finally { await api.close(); }
+});
+
+test("failed check-in alerts deduplicate account/reason for six hours across restart", async () => {
+  let now = Date.now();
+  const h = harness({ clock: () => now });
+  await h.app.notifications.update(webhookOnly());
+  const entry = account(h.app);
+  const first = await h.app.engine.checkin(entry.id, "schedule");
+  assert.equal(first, entry);
+  assert.equal(first.lastRun.result, "failed");
+  await h.app.notifications.flush();
+  assert.equal(h.deliveries.length, 1);
+  assert.equal(h.deliveries[0].body.event, "failure");
+  assert.equal(h.deliveries[0].body.account.id, entry.id);
+  assert.match(h.deliveries[0].body.message, /站点维护/);
+  now += SIX_HOURS - 1;
+  await h.app.engine.checkin(entry.id);
+  await h.app.notifications.flush();
+  assert.equal(h.deliveries.length, 1);
+  const restarted = harness({ dataDir: h.dataDir, clock: () => now });
+  await restarted.app.engine.checkin(entry.id);
+  await restarted.app.notifications.flush();
+  assert.equal(restarted.deliveries.length, 0);
+  now += 1;
+  await restarted.app.engine.checkin(entry.id);
+  await restarted.app.notifications.flush();
+  assert.equal(restarted.deliveries.length, 1);
+  restarted.mode.reason = "另一种失败";
+  await restarted.app.engine.checkin(entry.id);
+  await restarted.app.notifications.flush();
+  assert.equal(restarted.deliveries.length, 2);
+  const second = account(restarted.app, "acct_other");
+  await restarted.app.engine.checkin(second.id);
+  await restarted.app.notifications.flush();
+  assert.equal(restarted.deliveries.length, 3);
+});
+
+test("2FA, CAPTCHA and nonrenewable credentials notify attention without changing errors", async () => {
+  for (const scenario of ["2fa", "captcha", "expired"]) {
+    const { app, deliveries, mode } = harness();
+    await app.notifications.update(webhookOnly());
+    const entry = account(app);
+    app.store.setSecrets(entry, { accessToken: null });
+    if (scenario !== "expired") {
+      entry.authMode = "password";
+      entry.username = "synthetic@example.test";
+      app.store.setSecrets(entry, { password: "synthetic-password" });
+      mode.captcha = scenario === "captcha";
+    }
+    await assert.rejects(app.engine.renew(entry.id), (error) => error.kind === "attention");
+    await app.notifications.flush();
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].body.event, "attention");
+    assert.equal(entry.attention, scenario === "expired" ? "令牌已失效且无法续期：请重新填写令牌，或改用账号密码方式" : entry.attention);
+    const updated = await app.engine.checkin(entry.id, "schedule");
+    assert.equal(updated.lastRun.result, "attention");
+    await app.notifications.flush();
+    assert.equal(deliveries.length, 1, "renew and check-in share account/reason deduplication");
+  }
+});
+
+test("delivery failure is isolated, sanitized, and other enabled channels still send", async () => {
+  const h = harness();
+  await h.app.notifications.update(allChannels());
+  h.mode.delivery = "throw";
+  const api = await listen(h.app);
+  try {
+    let res = await api.call("POST", "/api/notifications/test", { channel: "telegram" });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.ok, false);
+    assertNoSecrets(res.data);
+    h.mode.delivery = "reject";
+    for (const channel of ["telegram", "bark"]) {
+      res = await api.call("POST", "/api/notifications/test", { channel });
+      assert.equal(res.data.ok, false);
+      assertNoSecrets(res.data);
+    }
+    h.mode.delivery = "redirect";
+    res = await api.call("POST", "/api/notifications/test", { channel: "webhook" });
+    assert.equal(res.data.ok, false);
+    const entry = account(h.app);
+    assert.equal((await h.app.engine.checkin(entry.id)).lastRun.result, "failed");
+    await h.app.notifications.flush();
+    assert.equal(h.deliveries.length, 7, "every channel gets an attempt despite transport failures");
+    assertNoSecrets((await api.call("GET", "/api/state")).data);
+  } finally { await api.close(); }
+});
+
+test("daily summary keeps latest scheduled counts/reasons, waits for work and sends once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T11:59:00Z") }); // 19:59 Shanghai
+  const h = harness();
+  await h.app.notifications.update({ ...webhookOnly(), events: {
+    failure: false, attention: false, dailySummary: true, summaryTime: "20:00",
+  } });
+  const a = account(h.app, "acct_success");
+  const b = account(h.app, "acct_already");
+  const c = account(h.app, "acct_retry");
+  const d = account(h.app, "acct_attention");
+  h.mode.result = "success";
+  await h.app.engine.checkin(a.id, "schedule");
+  h.mode.result = "already";
+  await h.app.engine.checkin(b.id, "schedule");
+  h.mode.result = "failed";
+  await h.app.engine.checkin(c.id, "schedule");
+  h.mode.result = "success";
+  await h.app.engine.checkin(c.id, "schedule");
+  h.app.store.setSecrets(d, { accessToken: null });
+  await h.app.engine.checkin(d.id, "schedule");
+  // A manual failure must not overwrite the scheduled summary's successful result.
+  h.mode.result = "failed";
+  await h.app.engine.checkin(a.id, "manual");
+  h.app.store.state.activity = []; // Summary is not derived from a truncated activity feed.
+  await h.app.notifications.tick(Date.now());
+  await h.app.notifications.flush();
+  assert.equal(h.deliveries.length, 0);
+  t.mock.timers.tick(60000);
+  c.nextRunAt = new Date(Date.now() + 60000).toISOString();
+  c.retry = 1;
+  await h.app.notifications.tick(Date.now());
+  assert.equal(h.deliveries.length, 0, "wait for today's scheduled retries");
+  c.nextRunAt = null;
+  c.retry = 0;
+  h.app.scheduler.running.add(a.id);
+  await h.app.notifications.tick(Date.now());
+  assert.equal(h.deliveries.length, 0, "wait for a scheduled run in progress");
+  h.app.scheduler.running.clear();
+  // Scheduler must invoke the daily-summary hook after its existing check-in/sweep work.
+  h.app.scheduler.lastSweep = Date.now();
+  await h.app.scheduler.tick();
+  await h.app.notifications.flush();
+  assert.equal(h.deliveries.length, 1);
+  const payload = h.deliveries[0].body;
+  assert.equal(payload.event, "dailySummary");
+  assert.deepEqual({ ...payload.summary, failures: [] }, { date: "2026-12-08", success: 2, already: 1, failed: 1, failures: [] });
+  assert.equal(payload.summary.failures[0].accountId, d.id);
+  assert.match(payload.summary.failures[0].reason, /无法续期/);
+  assert.match(payload.message, /成功 2/);
+  assert.match(payload.message, /已签 1/);
+  assert.match(payload.message, /失败 1/);
+  assert.match(payload.message, /无法续期/);
+  await h.app.notifications.tick(Date.now());
+  assert.equal(h.deliveries.length, 1);
+  const restarted = harness({ dataDir: h.dataDir });
+  await restarted.app.notifications.tick(Date.now());
+  await restarted.app.notifications.flush();
+  assert.equal(restarted.deliveries.length, 0, "no duplicate daily summary after restart");
+});
