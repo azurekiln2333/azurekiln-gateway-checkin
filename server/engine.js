@@ -8,6 +8,8 @@ export const GATEWAYS = { sub2api, newapi };
 export const hasGateway = (id) => typeof id === "string" && Object.hasOwn(GATEWAYS, id);
 
 const CHECKIN_WINDOW_DAYS = 30;
+const BATCH_DELAY_MS = 3000;
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const RESULT_TEXT = {
   success: "签到成功",
@@ -23,11 +25,12 @@ const RESULT_TEXT = {
  * never used twice concurrently, and the resulting session is persisted at once.
  */
 export class Engine {
-  constructor({ store, config, fetchImpl = globalThis.fetch, log = console }) {
+  constructor({ store, config, fetchImpl = globalThis.fetch, log = console, sleep = defaultSleep }) {
     this.store = store;
     this.config = config;
     this.fetchImpl = fetchImpl;
     this.log = log;
+    this.sleep = sleep;
     this.locks = new Map();
     this.pending = new Map();
     this.batch = { running: false, total: 0, done: 0, startedAt: null, finishedAt: null, results: [] };
@@ -313,6 +316,8 @@ export class Engine {
   }
 
   confirmCheckin(account, at, rewardText) {
+    this.rememberCheckin(account, { checkedIn: true, nextResetAt: account.status?.nextResetAt,
+      todayRewardText: rewardText ?? account.status?.todayRewardText }, at);
     const timezone = this.store.settings.timezone;
     const day = dayKey(Date.parse(at) || Date.now(), timezone);
     const newest = account.checkins?.[0];
@@ -330,7 +335,45 @@ export class Engine {
     const status = await this.authed(ctx, adapter, () => adapter.status(ctx), { code });
     account.status = ctx.safeValue(status);
     account.statusAt = new Date().toISOString();
+    // persist() publishes this session identity after the read. Bind the same
+    // projection now so a fresh confirmation survives that publication, while
+    // a later renewal into another identity cannot reuse its cached check-in.
+    const identity = ctx.safeValue({ userId: ctx.session.userId || "", email: ctx.session.email || "", username: ctx.session.username || "" });
+    this.rememberCheckin(account, account.status, account.statusAt, identity);
     return account.status;
+  }
+
+  checkinBinding(account, identity = account.identity) {
+    const site = this.store.site(account.siteId);
+    if (!site) return null;
+    return JSON.stringify([account.siteId, site.gateway, site.baseUrl, Boolean(site.info?.loginCheckin),
+      account.authMode, account.username || "", account.userId || "",
+      identity?.userId || "", identity?.email || "", identity?.username || ""]);
+  }
+
+  rememberCheckin(account, status, at, identity = account.identity) {
+    account.checkinCache = { at, checkedIn: status.checkedIn === true,
+      nextResetAt: status.nextResetAt || null, rewardText: status.todayRewardText || null,
+      binding: this.checkinBinding(account, identity) };
+  }
+
+  /** Background suppression follows the configured scheduling day, not an inferred site clock. */
+  checkedInForBackground(account, now = Date.now()) {
+    // Existing installations already have confirmed status/statusAt. Bind that
+    // saved fact once instead of issuing a migration-time upstream query.
+    const cached = account.checkinCache || (account.status?.checkedIn === true ? {
+      at: account.statusAt, checkedIn: true, nextResetAt: account.status.nextResetAt,
+      rewardText: account.status.todayRewardText || null, binding: this.checkinBinding(account),
+    } : null);
+    const readAt = Date.parse(cached?.at || "");
+    if (!cached?.checkedIn || !account.status || !Number.isFinite(readAt) || readAt > now
+      || !cached.binding || cached.binding !== this.checkinBinding(account)) return false;
+    const resetAt = Date.parse(cached.nextResetAt || "");
+    if (cached.nextResetAt && !Number.isFinite(resetAt)) return false;
+    const valid = Number.isFinite(resetAt) ? readAt < resetAt && now < resetAt
+      : dayKey(readAt, this.store.settings.timezone) === dayKey(now, this.store.settings.timezone);
+    if (valid && !account.checkinCache) account.checkinCache = cached;
+    return valid;
   }
 
   async status(accountId) {
@@ -356,12 +399,12 @@ export class Engine {
   }
 
   /** Query, check in only when eligible, then confirm. Never repeats an uncertain POST. */
-  async checkin(accountId, source = "manual", { turnstile = "" } = {}) {
+  async checkin(accountId, source = "manual", { turnstile = "", beforeAttempt } = {}) {
     // A reschedule while waiting on the lock must not relabel this occurrence.
     const scheduleRunDate = source === "schedule" ? this.store.account(accountId)?.scheduleRunDate ?? null : null;
     return this.exclusive(accountId, async () => {
       const account = this.require(accountId);
-      const at = new Date().toISOString();
+      let at = new Date().toISOString();
       let result = "failed";
       let message = "";
       let rewardText = null;
@@ -369,51 +412,59 @@ export class Engine {
       let confirmedAt = "";
       try {
         try {
-          ctx = this.context(account);
-          ctx.creds.turnstile = turnstile;
-          ctx.rememberSecrets(turnstile);
-          const adapter = this.adapter(ctx.site);
-          const before = await this.readStatus(account, ctx, adapter);
-          if (before.checkedIn) {
+          if ((source === "batch" || source === "schedule") && this.checkedInForBackground(account)) {
             result = "already";
-            rewardText = before.todayRewardText;
-            message = rewardText ? `今天已签到（${rewardText}）` : "今天已签到";
-          } else if (!before.canCheckin) {
-            result = "unavailable";
-            message = before.message || "当前不可签到";
+            rewardText = account.checkinCache.rewardText;
+            message = "今天已签到，已跳过上游请求";
           } else {
-            try {
-              const done = await this.authed(ctx, adapter, () => adapter.checkin(ctx), { retryAuth: false });
-              result = "success";
-              rewardText = ctx.safeMessage(done.rewardText);
-              message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
-              confirmedAt = at;
-            } catch (error) {
-              if (error.kind === "already") {
-                result = "already";
-                message = "今天已签到";
+            await beforeAttempt?.();
+            at = new Date().toISOString();
+            ctx = this.context(account);
+            ctx.creds.turnstile = turnstile;
+            ctx.rememberSecrets(turnstile);
+            const adapter = this.adapter(ctx.site);
+            const before = await this.readStatus(account, ctx, adapter);
+            if (before.checkedIn) {
+              result = "already";
+              rewardText = before.todayRewardText;
+              message = rewardText ? `今天已签到（${rewardText}）` : "今天已签到";
+            } else if (!before.canCheckin) {
+              result = "unavailable";
+              message = before.message || "当前不可签到";
+            } else {
+              try {
+                const done = await this.authed(ctx, adapter, () => adapter.checkin(ctx), { retryAuth: false });
+                result = "success";
+                rewardText = ctx.safeMessage(done.rewardText);
+                message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
                 confirmedAt = at;
-              } else if (error.kind === "transient") {
-                // Outcome unknown: confirm by reading status instead of posting again.
-                const after = await this.confirmStatus(account, ctx, adapter);
-                if (after?.checkedIn) {
-                  result = "success";
-                  rewardText = after.todayRewardText;
-                  message = "签到请求超时，但状态确认已签到";
+              } catch (error) {
+                if (error.kind === "already") {
+                  result = "already";
+                  message = "今天已签到";
                   confirmedAt = at;
+                } else if (error.kind === "transient") {
+                  // Outcome unknown: confirm by reading status instead of posting again.
+                  const after = await this.confirmStatus(account, ctx, adapter);
+                  if (after?.checkedIn) {
+                    result = "success";
+                    rewardText = after.todayRewardText;
+                    message = "签到请求超时，但状态确认已签到";
+                    confirmedAt = at;
+                  } else {
+                    throw error;
+                  }
                 } else {
                   throw error;
                 }
-              } else {
-                throw error;
+              }
+              if (result === "success") {
+                const after = await this.confirmStatus(account, ctx, adapter);
+                if (after?.todayRewardText && !rewardText) rewardText = after.todayRewardText;
               }
             }
-            if (result === "success") {
-              const after = await this.confirmStatus(account, ctx, adapter);
-              if (after?.todayRewardText && !rewardText) rewardText = after.todayRewardText;
-            }
+            this.clearAttention(account);
           }
-          this.clearAttention(account);
         } catch (error) {
           ctx?.safeError(error);
           if (error.code === "STORE_WRITE_FAILED") throw error;
@@ -582,10 +633,15 @@ export class Engine {
       startedAt: new Date().toISOString(), finishedAt: null, results: [],
     };
     void (async () => {
-      for (const account of targets) {
+      let attempted = false;
+      for (let index = 0; index < targets.length; index += 1) {
+        const account = targets[index];
         let updated = null;
         try {
-          updated = await this.checkin(account.id, "batch");
+          updated = await this.checkin(account.id, "batch", { beforeAttempt: async () => {
+            if (attempted) await this.sleep(BATCH_DELAY_MS);
+            attempted = true;
+          } });
         } catch (error) {
           this.log.error(`[batch] ${account.id}: ${error.message}`);
         }
