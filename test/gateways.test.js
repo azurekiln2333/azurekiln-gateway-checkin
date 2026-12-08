@@ -400,6 +400,38 @@ test("New API login-as-check-in: an unreadable balance cannot prove a reward", a
   }
 });
 
+test("New API login-as-check-in: credentials swapped to another user cannot inherit the old mark", async () => {
+  const state = { username: "alice", quota: 400000, granted: true };
+  const routes = {
+    "GET /api/status": () => json(200, { success: true, data: { system_name: "Agent Router", turnstile_check: false } }),
+    "GET /api/user/checkin": () => json(200, { success: false, message: "无权进行此操作，权限不足" }),
+    "POST /api/user/login": ({ body }) => {
+      state.username = body.username;
+      if (body.username !== "bob") return json(200, { success: true, data: { id: 1, username: "alice", quota: state.quota, checked_in: true } }, ["session=a"]);
+      // Bob has not been granted anything today.
+      state.granted = false;
+      return json(200, { success: true, data: { id: 2, username: "bob", quota: 100000, checked_in: false } }, ["session=b"]);
+    },
+    "GET /api/user/self": () => json(200, { success: true, data: { id: state.username === "bob" ? 2 : 1, username: state.username, quota: state.quota } }),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const { app } = tempApp(fetchImpl);
+  const http = await listen(app);
+  try {
+    const { data: { site } } = await http.call("POST", "/api/sites", { gateway: "newapi", baseUrl: "https://agentrouter.org" });
+    // Alice is saved first and her login earns today's credit.
+    let res = await http.call("POST", "/api/accounts", { siteId: site.id, username: "alice", password: "pw" });
+    const id = res.data.account.id;
+    assert.equal(res.data.account.status.checkedIn, true);
+    // The same account is repointed at Bob with fresh credentials.
+    res = await http.call("PUT", `/api/accounts/${id}`, { username: "bob", password: "pw2" });
+    assert.equal(res.status, 200);
+    assert.notEqual(res.data.account.status?.checkedIn, true, `Bob must not inherit Alice's grant (${JSON.stringify(res.data.account.status)})`);
+  } finally {
+    await http.close();
+  }
+});
+
 function rawRequest(port, { method = "GET", path: pathname = "/", headers = {} }) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port, method, path: pathname, headers }, (res) => {

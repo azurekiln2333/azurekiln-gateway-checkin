@@ -221,7 +221,11 @@ function adopt(ctx, data) {
       // The grant is today-only: stamp the day so a later status read reports the account
       // as already checked in instead of offering another reward login.
       if (user.checked_in === true) {
-        ctx.mark.day = dayKey(ctx.timezone, nowMs(ctx));
+        const day = dayKey(ctx.timezone, nowMs(ctx));
+        // A previous day's reward amount must never survive into today's mark: only a value
+        // measured for this grant may be shown.
+        if (ctx.mark.day !== day) ctx.mark.rewardText = null;
+        ctx.mark.day = day;
         ctx.mark.at = new Date().toISOString();
       }
     }

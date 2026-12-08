@@ -29,7 +29,7 @@ function fakeFetch(routes) {
   return { fetchImpl, calls };
 }
 
-function adapterContext(site, { fetch, creds = {}, session = {}, mark = {}, timezone = "Asia/Shanghai", now } = {}) {
+function adapterContext(site, { fetch, creds = {}, session = {}, mark = {}, timezone = "Asia/Shanghai", now, checkpoint } = {}) {
   return {
     site,
     timezone,
@@ -42,6 +42,8 @@ function adapterContext(site, { fetch, creds = {}, session = {}, mark = {}, time
       issuedAt: 0, sessionId: "", userId: "", email: "", username: "", ...session,
     },
     mark,
+    // Optional contract seam: engine flushes the adopted session here before follow-ups.
+    ...(checkpoint ? { checkpoint } : {}),
     note() {},
     setPending() {},
     takePending() {
@@ -468,6 +470,56 @@ test("New API reports a missing Turnstile result as a human step, not a failure"
     () => newapi.checkin(context),
     (error) => error.kind === "attention" && error.needTurnstile === true && error.turnstileKind === "checkin",
   );
+});
+
+test("New API login-as-check-in keeps a new grant's reward independent of yesterday's mark", async () => {
+  const routes = {
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 9, quota: 500000 } }),
+    "GET /api/user/login/encryption-key": () => json(404, null),
+    // The site confirms today's grant but publishes no fresh amount.
+    "POST /api/user/login": () => json(200, { success: true, data: { id: 9, quota: 500000, checked_in: true } }, ["session=x"]),
+  };
+  const { fetchImpl } = fakeFetch(routes);
+  const site = { baseUrl: "https://agentrouter.org", info: { loginCheckin: true, quotaPerUnit: 500000 } };
+  const mark = { day: "2020-01-01", at: "2020-01-01T00:00:00.000Z", rewardText: "+$2.5" };
+  const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw" }, mark });
+  await newapi.checkin(context);
+  assert.equal(mark.rewardText, null, "yesterday's amount must not survive into today's mark");
+  assert.notEqual(mark.day, "2020-01-01");
+});
+
+test("New API login-as-check-in checkpoints before the follow-up profile read", async () => {
+  const routes = {
+    "GET /api/user/login/encryption-key": () => json(404, null),
+    "POST /api/user/login": () => json(200, { success: true, data: { id: 9, quota: 250000, checked_in: true } }, ["session=x"]),
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 9, quota: 500000 } }),
+  };
+  const { fetchImpl, calls } = fakeFetch(routes);
+  const site = { baseUrl: "https://agentrouter.org", info: { loginCheckin: true } };
+  let profileReadsAtCheckpoint = null;
+  const checkpoint = async () => {
+    profileReadsAtCheckpoint = calls.filter((call) => call.key === "GET /api/user/self").length;
+  };
+  const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw" }, checkpoint });
+  await newapi.checkin(context);
+  // The upfront quota read happens before login; nothing may follow it before the flush.
+  assert.equal(profileReadsAtCheckpoint, 1, "the adopted session must be durable before follow-up reads");
+});
+
+test("New API login-as-check-in stops when the checkpoint rejects", async () => {
+  const routes = {
+    "GET /api/user/login/encryption-key": () => json(404, null),
+    "POST /api/user/login": () => json(200, { success: true, data: { id: 9, quota: 250000, checked_in: true } }, ["session=x"]),
+    "GET /api/user/self": () => json(200, { success: true, data: { id: 9, quota: 500000 } }),
+  };
+  const { fetchImpl, calls } = fakeFetch(routes);
+  const site = { baseUrl: "https://agentrouter.org", info: { loginCheckin: true } };
+  const checkpoint = async () => {
+    throw new Error("disk full");
+  };
+  const context = adapterContext(site, { fetch: fetchImpl, creds: { username: "u", password: "pw" }, checkpoint });
+  await assert.rejects(() => newapi.checkin(context), /disk full/);
+  assert.equal(calls.filter((call) => call.key === "GET /api/user/self").length, 1, "no downstream read after a failed flush");
 });
 
 test("New API login-as-check-in forwards the Turnstile result through the fresh login", async () => {
