@@ -176,13 +176,17 @@ export function createApp(options = {}) {
 
   function applyAccountInput(account, body, options) {
     const draft = structuredClone(account);
-    applyAccountDraft(draft, body, options);
+    const changes = applyAccountDraft(draft, body, options);
     Object.assign(account, draft);
+    if (changes.identityChanged) engine.pending.delete(account.id);
+    return changes;
   }
 
   /** Validate the complete edit on detached state before touching a live account. */
   function applyAccountDraft(account, body, { creating }) {
     const site = store.site(account.siteId);
+    const previousSecrets = store.secrets(account);
+    const previousAuthMode = account.authMode || "password";
     const label = text(body.label, 40, "备注");
     if (label !== undefined) account.label = label;
     if (body.enabled !== undefined) account.enabled = body.enabled !== false;
@@ -191,16 +195,21 @@ export function createApp(options = {}) {
       account.authMode = body.authMode;
     }
     account.authMode ||= "password";
-    let credentialsChanged = false;
+    let identityChanged = account.authMode !== previousAuthMode;
+    let verificationChanged = identityChanged;
     const username = text(body.username, 254, site?.gateway === "sub2api" ? "邮箱" : "用户名");
     if (username !== undefined && username !== account.username) {
       account.username = username;
-      credentialsChanged = true;
+      identityChanged = true;
+      verificationChanged = true;
     }
     if (body.userId !== undefined && body.userId !== null && body.userId !== "") {
       const userId = String(body.userId).trim();
       if (!/^\d{1,20}$/.test(userId)) throw bad("用户 ID 应为数字");
-      if (userId !== account.userId) credentialsChanged = true;
+      if (userId !== account.userId) {
+        identityChanged = true;
+        verificationChanged = true;
+      }
       account.userId = userId;
     }
     const patch = {};
@@ -208,7 +217,10 @@ export function createApp(options = {}) {
     else if (typeof body.password === "string" && body.password !== "") {
       if (body.password.length > 1024) throw bad("密码过长");
       patch.password = body.password;
-      credentialsChanged = true;
+    }
+    if (patch.password !== undefined && (patch.password || "") !== (previousSecrets.password || "")) {
+      identityChanged = true;
+      verificationChanged = true;
     }
     if (body.totp === null) patch.totp = null;
     else if (typeof body.totp === "string" && body.totp.trim()) {
@@ -220,11 +232,18 @@ export function createApp(options = {}) {
     }
     const access = tokenValue(body.accessToken, site?.gateway === "newapi" ? "系统访问令牌" : "Access Token");
     const refresh = tokenValue(body.refreshToken, "Refresh Token");
-    if (access !== undefined) {
-      patch.accessToken = access;
-      credentialsChanged = true;
-    }
+    if (access !== undefined) patch.accessToken = access;
     if (refresh !== undefined) patch.refreshToken = refresh;
+    if (access !== undefined && (access || "") !== (previousSecrets.accessToken || "")) {
+      identityChanged = true;
+      verificationChanged = true;
+    }
+    // A null refreshToken explicitly clears only that field. A non-empty replacement
+    // starts a new identity boundary; an omitted/empty value preserves the pair.
+    if (refresh !== undefined && (refresh || "") !== (previousSecrets.refreshToken || "")) {
+      verificationChanged = true;
+      if (refresh) identityChanged = true;
+    }
     if (body.schedule !== undefined) {
       if (!body.schedule || typeof body.schedule !== "object" || Array.isArray(body.schedule)) throw bad("签到计划格式不正确");
       const schedule = { ...(account.schedule || { enabled: false, time: "08:00", jitter: 0 }) };
@@ -241,12 +260,23 @@ export function createApp(options = {}) {
       account.schedule = schedule;
     }
     account.schedule ||= { enabled: false, time: "08:00", jitter: 0 };
-    if (credentialsChanged && !creating) {
-      // New credentials invalidate the old session; the next call logs in fresh.
-      store.setSecrets(account, { cookies: null, ...(access === undefined ? { accessToken: null } : {}) });
-      account.session = { ...(account.session || {}), expiresAt: null, sessionId: "" };
+    if (identityChanged && !creating) {
+      // A new identity must not inherit another account's refresh chain or grant.
+      store.setSecrets(account, {
+        cookies: null,
+        ...(access === undefined ? { accessToken: null } : {}),
+        ...(refresh === undefined ? { refreshToken: null } : {}),
+        sessionId: null,
+      });
+      account.session = { expiresAt: null, issuedAt: null, sessionId: "" };
       account.identity = null;
       account.status = null;
+      account.statusAt = null;
+      account.attention = null;
+      account.attentionAt = null;
+      account.needCode = false;
+      // The validated draft is assigned onto the live object; deletion would not apply.
+      account.mark = null;
     }
     store.setSecrets(account, patch);
     if (account.authMode === "password" && creating) {
@@ -262,6 +292,7 @@ export function createApp(options = {}) {
         throw bad("请至少填写 Access Token 或 Refresh Token");
       }
     }
+    return { identityChanged: identityChanged && !creating, verificationChanged: verificationChanged && !creating };
   }
 
   const routes = [
@@ -381,12 +412,10 @@ export function createApp(options = {}) {
     ["PUT", /^\/api\/accounts\/([\w-]+)$/, async (req, res, body, [, id]) => engine.exclusive(id, async () => {
       const account = store.account(id);
       if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      const before = JSON.stringify([account.username, account.userId, account.secrets?.password, account.secrets?.accessToken, account.secrets?.refreshToken, account.authMode]);
-      applyAccountInput(account, body, { creating: false });
+      const changes = applyAccountInput(account, body, { creating: false });
       scheduler.reschedule(account, { save: false });
       await store.save();
-      const after = JSON.stringify([account.username, account.userId, account.secrets?.password, account.secrets?.accessToken, account.secrets?.refreshToken, account.authMode]);
-      const verify = body.verify === true || (body.verify !== false && before !== after) ? await engine.verifyUnlocked(account.id) : null;
+      const verify = body.verify === true || (body.verify !== false && changes.verificationChanged) ? await engine.verifyUnlocked(account.id) : null;
       return { account: engine.view(account), verify };
     })],
     ["DELETE", /^\/api\/accounts\/([\w-]+)$/, async (req, res, body, [, id]) => {

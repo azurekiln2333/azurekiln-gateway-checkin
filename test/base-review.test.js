@@ -168,16 +168,69 @@ test("R05 replacing access credentials detaches the previous refresh identity", 
     "POST /api/v1/auth/refresh": () => json(200, { code: 0, data: { access_token: "access-a", refresh_token: "refresh-a2", expires_in: 3600 } }),
   });
   const app = await fixture(t, upstream);
-  const account = await seed(app);
+  const account = await seed(app, { mark: { day: "2026-12-08", rewardText: "+1" } });
+  app.engine.pending.set(account.id, { expiresAt: Date.now() + 60000, token: "pending-old" });
   const unchanged = await app.call("PUT", `/api/accounts/${account.id}`, { accessToken: "access-old", verify: false });
   assert.equal(unchanged.status, 200);
   assert.equal(app.store.secrets(account).refreshToken, "refresh-old", "no-op edits preserve a usable pair");
+  assert.deepEqual(account.mark, { day: "2026-12-08", rewardText: "+1" });
+  assert.ok(app.engine.pending.has(account.id), "same credentials preserve a pending challenge");
   const edited = await app.call("PUT", `/api/accounts/${account.id}`, { accessToken: "access-b" });
   assert.equal(edited.data.verify.ok, true);
   assert.equal(app.store.secrets(account).refreshToken, "", "an old refresh chain cannot follow another access identity");
+  assert.equal(account.mark, null, "a new identity clears the old check-in mark");
+  assert.equal(app.engine.pending.has(account.id), false, "a new identity clears the old pending challenge");
   revoked = true;
   await app.call("POST", `/api/accounts/${account.id}/checkin`);
   assert.equal(upstream.calls.filter((entry) => entry.key === "POST /api/v1/auth/refresh").length, 0);
+});
+
+test("R05 clearing refresh keeps the active access session and mark", async (t) => {
+  const app = await fixture(t);
+  const account = await seed(app, {
+    session: { expiresAt: "2099-01-01T00:00:00Z", issuedAt: "2026-12-08T00:00:00Z", sessionId: "sid-active" },
+    mark: { day: "2026-12-08", rewardText: "+1" },
+  });
+  const result = await app.call("PUT", `/api/accounts/${account.id}`, { refreshToken: null, verify: false });
+  assert.equal(result.status, 200);
+  assert.equal(app.store.secrets(account).accessToken, "access-old");
+  assert.equal(app.store.secrets(account).refreshToken, "");
+  assert.deepEqual(account.session, { expiresAt: "2099-01-01T00:00:00Z", issuedAt: "2026-12-08T00:00:00Z", sessionId: "sid-active" });
+  assert.deepEqual(account.mark, { day: "2026-12-08", rewardText: "+1" });
+});
+
+test("R05 replacing an access identity without verification clears old grants", async (t) => {
+  const app = await fixture(t);
+  const account = await seed(app, {
+    secrets: { accessToken: "access-old", refreshToken: "refresh-old", cookies: { session: "cookie-old" } },
+    session: { expiresAt: "2099-01-01T00:00:00Z", issuedAt: "2026-12-08T00:00:00Z", sessionId: "sid-legacy" },
+    status: { checkedIn: true }, statusAt: "2026-12-08T00:00:00Z",
+    mark: { day: "2026-12-08", rewardText: "+1" }, attention: "old attention", needCode: true,
+  });
+  app.engine.pending.set(account.id, { token: "pending-old", expiresAt: Date.now() + 300000 });
+  const res = await app.call("PUT", `/api/accounts/${account.id}`, { accessToken: "access-b", verify: false });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.verify, null);
+  assert.equal(app.store.secrets(account).accessToken, "access-b");
+  assert.equal(app.store.secrets(account).refreshToken, "");
+  assert.equal(account.session.sessionId, "");
+  assert.deepEqual(app.store.secrets(account).cookies, {});
+  assert.equal(account.session.expiresAt, null);
+  assert.equal(account.session.issuedAt, null);
+  assert.equal(account.identity, null);
+  assert.equal(account.status, null);
+  assert.equal(account.mark, null);
+  assert.equal(account.attention, null);
+  assert.equal(account.needCode, false);
+  assert.equal(app.engine.pending.has(account.id), false);
+  const restored = new Store(app.config.dataDir, app.store.box);
+  assert.equal(restored.secrets(restored.account(account.id)).refreshToken, "");
+  const pair = await app.call("PUT", `/api/accounts/${account.id}`, {
+    accessToken: "access-c", refreshToken: "refresh-c", verify: false,
+  });
+  assert.equal(pair.status, 200);
+  assert.equal(app.store.secrets(account).accessToken, "access-c");
+  assert.equal(app.store.secrets(account).refreshToken, "refresh-c");
 });
 
 test("R06 rotated refresh credentials are durable before the next upstream read", async (t) => {
