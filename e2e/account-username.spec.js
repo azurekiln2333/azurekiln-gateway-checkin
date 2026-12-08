@@ -18,7 +18,7 @@ for (const [name, username] of [["spaces", "   "], ["padded", "  legacy user  "]
     });
     await transfer.getByRole("button", { name: "导入账号", exact: true }).click();
     await expect(transfer).toContainText("导入完成：新增 1");
-    await transfer.getByRole("button", { name: "关闭", exact: true }).click();
+    await transfer.getByLabel("关闭", { exact: true }).click();
 
     const card = accountCard(page, original.name);
     await openAccountMenu(card);

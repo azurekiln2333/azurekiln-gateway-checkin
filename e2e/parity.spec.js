@@ -63,7 +63,7 @@ test("preserves the original v1 browser document as a byte-identical rollback ba
   const dialog = page.getByRole("dialog", { name: "导入与导出", exact: true });
   await dialog.getByRole("button", { name: /导入这 1 个旧账号/ }).click();
   await expect(dialog).toContainText("v1 原值保留为备份");
-  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await dialog.getByLabel("关闭", { exact: true }).click();
   expect(await page.evaluate(() => window.localStorage.getItem("chatflows-checkin.accounts.v1"))).toBe(original);
   await expect(accountCard(page, "备份账号")).toBeVisible();
 });
@@ -87,7 +87,6 @@ test("旧浏览器账号导入失败时保留本地副本", async ({ page }) => 
 // Credentials can be checked and checked in before anything is written to disk.
 test("仅查询不保存时账号不会出现在列表里", async ({ page }) => {
   await addSite(page, "newapi");
-  await page.getByRole("button", { name: "添加账号", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "添加账号", exact: true });
   await dialog.getByLabel("用户名").fill("bob");
   await dialog.locator("#acc-pass").fill(PASSWORD);
@@ -102,7 +101,6 @@ test("仅查询不保存时账号不会出现在列表里", async ({ page }) => 
 // The legacy page also allowed a single check-in without storing the account.
 test("临时签到一次后账号仍不会出现在列表里", async ({ page }) => {
   await addSite(page, "newapi");
-  await page.getByRole("button", { name: "添加账号", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "添加账号", exact: true });
   await dialog.getByLabel("用户名").fill("alice");
   await dialog.locator("#acc-pass").fill(PASSWORD);
