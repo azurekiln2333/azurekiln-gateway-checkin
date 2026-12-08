@@ -146,8 +146,11 @@ for (const source of ["explicit code", "saved TOTP"]) {
 }
 
 for (const source of ["explicit code", "saved TOTP"]) {
-  test(`Sub2API initial inline ${source} rejection resumes the same temp token without another login`, async () => {
+  test(`Sub2API initial inline ${source} rejection resumes the same temp token without another login`, async (t) => {
+    let now = Date.parse("2026-12-08T12:00:01Z");
+    t.mock.method(Date, "now", () => now);
     const tempToken = "synthetic-inline-temp-token";
+    const cookies = new CookieJar({ pending: "synthetic-retained-context-cookie" });
     let pending = null;
     let loginCount = 0;
     let factorCount = 0;
@@ -160,7 +163,7 @@ for (const source of ["explicit code", "saved TOTP"]) {
         username: "synthetic@example.test", password: "synthetic-password", totp: source === "saved TOTP" ? SEED : "",
         turnstile: A,
       },
-      session: { accessToken: "", refreshToken: "", cookies: new CookieJar() },
+      session: { accessToken: "", refreshToken: "", cookies },
       timeoutMs: 5000, note() {}, rememberSecrets() {},
       setPending(value) { pending = value; saved.push(value); },
       takePending() { return pending; },
@@ -202,8 +205,16 @@ for (const source of ["explicit code", "saved TOTP"]) {
     if (source === "explicit code") assert.equal(calls[1].body.totp_code, "000000");
     else assert.ok([-30000, 0, 30000].some((offset) => calls[1].body.totp_code === totp(SEED, Date.now() + offset)));
     assert.equal(Object.hasOwn(retained, "code"), false, "never persist a manual code in pending state");
+    assert.deepEqual(Object.keys(retained).sort(), ["expiresAt", "token"]);
+    assert.equal(ctx.session.cookies, cookies);
+    assert.equal(cookies.get("pending"), "synthetic-retained-context-cookie");
 
+    now += 30000; // A later request must calculate this step's OTP, not retain the rejected one.
     await sub2api.login(ctx, { code: retryCode });
+    assert.equal(calls[2].body.totp_code, source === "explicit code" ? CODE : totp(SEED, now));
+    assert.notEqual(calls[2].body.totp_code, calls[1].body.totp_code, "retry submits a new code");
+    assert.equal(ctx.session.cookies, cookies, "preserve the original context cookie jar on retry");
+    assert.equal(cookies.get("pending"), "synthetic-retained-context-cookie");
     assert.equal(loginCount, 1, "corrected code must not send another password login");
     assert.equal(factorCount, 2);
     assert.equal(saved.length, 1, "retry must retain the same pending deadline");
