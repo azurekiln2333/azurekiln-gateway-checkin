@@ -9,7 +9,7 @@
 - Authenticated `GET /api/notifications` -> `{ channels, events }`.
 - Authenticated `PUT /api/notifications` with a partial `{ channels?, events? }` -> the public projection.
 - Authenticated `POST /api/notifications/test` with `{ channel: "webhook" | "telegram" | "bark" }` -> `{ ok, channel, message }`.
-- `enqueueResult(account, result, source, { message, safeMessage })` observes completed engine work. `safeMessage` consumes the existing operation-context secret registry; do not change `ctx.note(kind, ok, message)`.
+- `captureResult(account, result, source, { message, safeMessage })` synchronously sanitizes the outcome and updates private scheduled aggregates before the existing awaited account save. `enqueueResult(account, result, source, { outcome, message, safeMessage })` queues only outbound work, reusing that capture. `safeMessage` consumes the operation-context secret registry; do not change `ctx.note(kind, ok, message)`.
 - `await notifications.tick(now)` follows scheduler work. `await notifications.flush()` observes the isolated queue in tests.
 
 ## 3. Contracts
@@ -20,6 +20,7 @@
 - Outbound JSON POST uses `requestJson`, the configured timeout, manual redirects and normal HTTPS verification. Telegram origin is fixed. No raw upstream failure body/URL/stack reaches API messages or notification logs.
 - Private deduplication keys are SHA-256 of channel/account/safe reason. `Store.save({ notificationReceipt: { kind: "dedup" | "sent", key, at } })` writes a local detached reservation and publishes it only after rename, retaining the notification object and all other fields. A failed reservation starts no HTTP and leaves no in-memory/disk suppression. A durable reservation suppresses the same reason for six hours (daily sent: once/date), including restart and uncertain network failure.
 - Automatic alert and summary delivery calls `prepareChannel(channel)` before any reservation. Missing Webhook URL, either Telegram token/chat ID, or Bark server/device key leaves both receipt maps untouched and starts no HTTP. Keep the prepared configuration for the subsequent request, even across the awaited durable reservation; a request that actually starts retains its reservation on rejection/timeout/network failure.
+- Record the scheduled aggregate before `await store.save()`; enqueue delivery only after that save succeeds. The aggregate is durable with the account result, independently of any earlier blocked HTTP. Keep the account save outside notification isolation catches: `STORE_WRITE_FAILED` still rejects the operation and never starts delivery for that outcome.
 - Daily aggregates retain the latest **scheduled** result per account/local date, independent of activity/history caps. Manual/batch runs cannot replace them. Attention/unavailable count as failed. Wait for scheduled work, same-day next runs and pending retries, then attempt one summary per channel/date after HH:MM in `settings.timezone`. Retain eight dates.
 
 ## 4. Validation / error matrix

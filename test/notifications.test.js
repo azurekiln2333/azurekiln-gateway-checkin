@@ -17,7 +17,7 @@ const json = (status, data) => new Response(JSON.stringify(data), {
   status, headers: { "Content-Type": "application/json" },
 });
 
-function harness({ dataDir, clock = () => Date.now(), adminPassword = "" } = {}) {
+function harness({ dataDir, clock = () => Date.now(), adminPassword = "", deliveryGate } = {}) {
   dataDir ||= fs.mkdtempSync(path.join(os.tmpdir(), "gc-notify-"));
   const deliveries = [];
   const mode = { result: "failed", reason: "站点维护", delivery: "ok", twoFactor: false, captcha: false };
@@ -26,6 +26,7 @@ function harness({ dataDir, clock = () => Date.now(), adminPassword = "" } = {})
     const body = init.body ? JSON.parse(init.body) : undefined;
     if (url.hostname !== "gateway.example.test") {
       deliveries.push({ url: url.href, init, body });
+      if (deliveryGate) await deliveryGate;
       if (mode.delivery === "throw") throw new Error(`${TOKEN} ${DEVICE} ${HEADER}`);
       if (mode.delivery === "redirect") return new Response("", { status: 302, headers: { Location: "https://evil.example.test" } });
       if (mode.delivery === "reject") return json(200, { ok: false, code: 400, description: TOKEN, message: DEVICE });
@@ -526,4 +527,57 @@ test("failed daily reservation remains eligible and config commits retain receip
   const again = harness({ dataDir: h.dataDir });
   await again.app.notifications.tick();
   assert.equal(again.deliveries.length, 0);
+});
+
+test("scheduled outcomes persist before a blocked notification transport can drain", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T12:00:00Z") });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const h = harness({ deliveryGate: gate });
+  try {
+    await h.app.notifications.update({ ...webhookOnly(), events: { dailySummary: true, summaryTime: "20:00" } });
+    const a = account(h.app, "acct_blocking");
+    const b = account(h.app, "acct_completed");
+    await h.app.engine.checkin(a.id, "schedule");
+    for (let turn = 0; !h.deliveries.length && turn < 10; turn += 1) await Promise.resolve();
+    assert.equal(h.deliveries.length, 1);
+    h.mode.result = "success";
+    const finished = await h.app.engine.checkin(b.id, "schedule");
+    assert.equal(finished, b, "channel HTTP never becomes part of check-in completion");
+    assert.equal(finished.lastRun.result, "success");
+    // The account's own completed save includes the daily record: no flush or
+    // shutdown-only extra save is needed to survive restart.
+    const disk = JSON.parse(fs.readFileSync(h.app.store.file, "utf8"));
+    assert.equal(disk.notifications.daily["2026-12-08"][b.id].result, "success");
+    const restarted = harness({ dataDir: h.dataDir });
+    await restarted.app.notifications.tick();
+    assert.equal(restarted.deliveries.length, 1);
+    assert.equal(restarted.deliveries[0].body.summary.success, 1);
+    assert.equal(restarted.deliveries[0].body.summary.failed, 1);
+    assert.equal(h.deliveries.length, 1, "original transport is still blocked");
+  } finally { release(); await h.app.notifications.flush(); }
+});
+
+test("outcome capture precedes the account save without hiding save failure", async (t) => {
+  const h = harness({ clock: () => Date.parse("2026-12-08T12:00:00Z") });
+  await h.app.notifications.update(webhookOnly());
+  const entry = account(h.app);
+  h.mode.result = "success";
+  const order = [];
+  const capture = h.app.notifications.captureResult.bind(h.app.notifications);
+  t.mock.method(h.app.notifications, "captureResult", (...args) => {
+    order.push("capture");
+    return capture(...args);
+  });
+  t.mock.method(h.app.notifications, "enqueueResult", () => { order.push("enqueue"); });
+  t.mock.method(h.app.store, "save", async () => {
+    order.push("save");
+    assert.equal(h.app.notifications.state.daily["2026-12-08"][entry.id].result, "success");
+    throw Object.assign(new Error("synthetic disk failure"), { code: "STORE_WRITE_FAILED" });
+  });
+  await assert.rejects(h.app.engine.checkin(entry.id, "schedule"), { code: "STORE_WRITE_FAILED" });
+  assert.deepEqual(order, ["capture", "save"], "failed account save never enqueues delivery or returns success");
+  assert.equal(h.deliveries.length, 0);
+  const disk = JSON.parse(fs.readFileSync(h.app.store.file, "utf8"));
+  assert.equal(disk.notifications.daily["2026-12-08"], undefined);
 });

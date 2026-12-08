@@ -184,11 +184,23 @@ export class Engine {
     }
   }
 
+  captureNotification(account, result, source, ctx, message) {
+    try {
+      return this.notifications?.captureResult(account, result, source, {
+        message,
+        safeMessage: ctx?.safeMessage ? (value) => ctx.safeMessage(value) : undefined,
+      });
+    } catch {
+      this.log.warn?.("[notifications] 通知处理失败");
+      return null;
+    }
+  }
+
   /** Notifications observe safe outcomes and cannot change operation results. */
-  notifyResult(account, result, source, ctx, message) {
+  notifyResult(account, result, source, ctx, message, outcome) {
     try {
       this.notifications?.enqueueResult(account, result, source, {
-        message,
+        message, outcome,
         safeMessage: ctx?.safeMessage ? (value) => ctx.safeMessage(value) : undefined,
       });
     } catch {
@@ -298,8 +310,9 @@ export class Engine {
       const sourceText = source === "schedule" ? "定时" : source === "batch" ? "批量" : "手动";
       this.store.record(account, "checkin", result === "success" || result === "already",
         `${sourceText}：${message || RESULT_TEXT[result]}`);
+      const outcome = this.captureNotification(account, result, source, ctx, account.lastRun.message);
       await this.store.save();
-      this.notifyResult(account, result, source, ctx, account.lastRun.message);
+      this.notifyResult(account, result, source, ctx, account.lastRun.message, outcome);
       return account;
     });
   }

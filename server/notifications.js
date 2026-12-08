@@ -198,7 +198,7 @@ export class NotificationService {
     return { ok: result.ok, channel, message: result.ok ? "测试通知已发送" : result.message };
   }
 
-  enqueueResult(account, result, source = "manual", { message, safeMessage } = {}) {
+  captureResult(account, result, source = "manual", { message, safeMessage } = {}) {
     const at = this.now();
     const safe = (value) => this.safeText(value, safeMessage);
     const reason = safe(message || (result === "attention" ? account.attention : account.lastRun?.message) || "签到失败");
@@ -208,14 +208,19 @@ export class NotificationService {
     const event = result === "attention" ? "attention" : result === "failed" ? "failure" : null;
     const payload = { event, title: event === "attention" ? "网关签到 · 需要处理" : "网关签到 · 签到失败", message: reason,
       at: new Date(at).toISOString(), account: accountInfo };
+    if (source === "schedule") {
+      this.state.daily[date] ||= {};
+      this.state.daily[date][account.id] = {
+        result: ["success", "already"].includes(result) ? result : "failed",
+        reason: ["success", "already"].includes(result) ? "" : reason, label: accountInfo.label, at,
+      };
+    }
+    return { at, event, payload };
+  }
+
+  enqueueResult(account, result, source = "manual", options = {}) {
+    const { at, event, payload } = options.outcome || this.captureResult(account, result, source, options);
     return this.enqueue(async () => {
-      if (source === "schedule") {
-        this.state.daily[date] ||= {};
-        this.state.daily[date][account.id] = {
-          result: ["success", "already"].includes(result) ? result : "failed",
-          reason: ["success", "already"].includes(result) ? "" : reason, label: accountInfo.label, at,
-        };
-      }
       if (event && this.state.events[event]) {
         for (const channel of CHANNELS) {
           const prepared = this.prepareChannel(channel);
