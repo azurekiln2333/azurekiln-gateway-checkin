@@ -262,8 +262,10 @@ export const sub2api = {
   async login(ctx, { code = "" } = {}) {
     const pending = ctx.takePending();
     let data;
-    if (code && pending?.token) {
-      data = await finishTwoFactor(ctx, pending.token, code);
+    if (pending?.token) {
+      const otp = code || (ctx.creds.totp ? totp(ctx.creds.totp) : "");
+      if (!otp) throw new GatewayError("attention", "该账号开启了两步验证：请输入一次验证码", { needCode: true });
+      data = await finishTwoFactor(ctx, pending.token, otp);
     } else {
       if (!this.canLogin(ctx)) throw new GatewayError("attention", "未保存邮箱和密码，无法自动登录");
       const input = ctx.creds.turnstile;
@@ -290,6 +292,7 @@ export const sub2api = {
       }
     }
     adopt(ctx, data);
+    ctx.clearPending?.();
     ctx.note("login", true, "账号密码登录成功");
   },
 

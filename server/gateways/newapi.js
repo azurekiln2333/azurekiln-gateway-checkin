@@ -137,6 +137,13 @@ function loginFailure(error) {
   return new GatewayError("attention", `登录失败：${error.message}`);
 }
 
+function factorFailure(ctx, error) {
+  const failure = loginFailure(error);
+  // Manual codes are never retained; a retry needs both the current code and B.
+  if (!ctx.creds.totp) failure.needCode = true;
+  return failure;
+}
+
 /** Sites whose daily credit comes from a fresh password login instead of /api/user/checkin. */
 function loginCheckin(ctx) {
   return ctx.site.info?.loginCheckin === true;
@@ -266,7 +273,7 @@ async function completeFlow(ctx, flowToken, code) {
   try {
     return unwrap(res, "两步验证失败");
   } catch (error) {
-    throw loginFailure(error);
+    throw factorFailure(ctx, error);
   }
 }
 
@@ -278,7 +285,7 @@ async function completeLegacy2fa(ctx, code) {
   try {
     return unwrap(res, "两步验证失败");
   } catch (error) {
-    throw loginFailure(error);
+    throw factorFailure(ctx, error);
   }
 }
 
@@ -428,11 +435,14 @@ export const newapi = {
 
   async login(ctx, { code = "" } = {}) {
     const pending = ctx.takePending();
+    const otp = () => code || (ctx.creds.totp ? totp(ctx.creds.totp) : "");
     let data;
-    if (code && pending?.type === "flow") {
-      data = await completeFlow(ctx, pending.token, code);
-    } else if (code && pending?.type === "legacy") {
-      data = await completeLegacy2fa(ctx, code);
+    if (pending?.type === "flow" || pending?.type === "legacy") {
+      const value = otp();
+      if (!value) throw new GatewayError("attention", "该账号开启了两步验证：请输入一次验证码", { needCode: true });
+      data = pending.type === "flow"
+        ? await completeFlow(ctx, pending.token, value)
+        : await completeLegacy2fa(ctx, value);
     } else {
       if (!this.canLogin(ctx)) throw new GatewayError("attention", "未保存用户名和密码，无法自动登录");
       const s = ctx.session;
@@ -451,7 +461,6 @@ export const newapi = {
       } catch (error) {
         throw loginFailure(error);
       }
-      const otp = () => code || (ctx.creds.totp ? totp(ctx.creds.totp) : "");
       if (data.require_verification === true) {
         const flow = typeof data.flow_token === "string" ? data.flow_token : "";
         const methods = Array.isArray(data.methods) ? data.methods : [];
@@ -475,6 +484,7 @@ export const newapi = {
       }
     }
     adopt(ctx, data);
+    ctx.clearPending?.();
     ctx.note("login", true, "账号密码登录成功");
     return data;
   },
