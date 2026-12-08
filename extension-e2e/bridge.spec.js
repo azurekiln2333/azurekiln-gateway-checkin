@@ -69,24 +69,27 @@ async function browserFixture() {
   const profile = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "gc-extension-chrome-"));
   const context = await chromium.launchPersistentContext(profile, {
     executablePath: process.env.CHROME_EXTENSION_EXECUTABLE, headless: false,
+    ignoreDefaultArgs: ["--disable-extensions"],
     args: ["--enable-unsafe-extension-debugging"],
   });
   const browser = context.browser();
   const cdp = await browser.newBrowserCDPSession();
+  console.log("Hosted extension fixture: loading unpacked production source");
   const { id } = await cdp.send("Extensions.loadUnpacked", { path: extensionPath });
-  const worker = context.serviceWorkers().find((value) => value.url().startsWith(`chrome-extension://${id}/`))
-    || await context.waitForEvent("serviceworker");
-  const manifest = await worker.evaluate(() => chrome.runtime.getManifest());
+  const { extensions } = await cdp.send("Extensions.getExtensions");
+  expect(extensions.find((item) => item.id === id)?.enabled).toBe(true);
+  const manifest = JSON.parse(fs.readFileSync(path.join(extensionPath, "manifest.json"), "utf8"));
   expect(manifest.permissions).toEqual(["activeTab", "scripting"]);
   expect(manifest.host_permissions).toBeUndefined();
   const toolbar = async (page) => {
     await page.bringToFront();
     const pageCdp = await context.newCDPSession(page);
     const { targetInfo } = await pageCdp.send("Target.getTargetInfo");
-    const popupPromise = context.waitForEvent("page");
+    const popupPromise = context.waitForEvent("page", { timeout: 10000 });
+    console.log("Hosted extension fixture: invoking the real toolbar action");
     await cdp.send("Extensions.triggerAction", { id, targetId: targetInfo.targetId });
     const popup = await popupPromise;
-    await popup.waitForURL(`chrome-extension://${id}/popup.html`);
+    await popup.waitForURL(`chrome-extension://${id}/popup.html`, { timeout: 10000 });
     await popup.waitForLoadState("domcontentloaded");
     return popup;
   };
