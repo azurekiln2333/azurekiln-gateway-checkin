@@ -406,7 +406,7 @@ test("R02 password errors retain diagnostics but redact actual short and Unicode
   await app.engine.sweep();
   const surfaces = [JSON.stringify(result), JSON.stringify((await app.call("GET", "/api/state")).data),
     fs.readFileSync(app.store.file, "utf8"), JSON.stringify(logs)];
-  for (const surface of surfaces) assert.ok(!surface.includes(password), "actual password must be redacted at every boundary");
+  surfaces.forEach((surface, index) => assert.ok(!surface.includes(password), `actual password leaked in surface ${index}`));
   assert.match(result.data.message, /account rejected/);
   assert.match(result.data.message, /contact support/);
 });
@@ -430,7 +430,9 @@ test("R02 one-time codes, pending tokens and cookies never escape the operation"
   });
   const result = await app.call("POST", `/api/accounts/${account.id}/login`, { code: "123456" });
   const surfaces = [JSON.stringify(result), JSON.stringify((await app.call("GET", "/api/state")).data), fs.readFileSync(app.store.file, "utf8")];
-  for (const secret of secrets) for (const surface of surfaces) assert.ok(!surface.includes(secret), "one-time and old credentials are private");
+  for (const [index, surface] of surfaces.entries()) {
+    for (const secret of secrets) assert.ok(!surface.includes(secret), `secret ${secrets.indexOf(secret)} leaked in surface ${index}`);
+  }
   assert.match(result.data.message, /verification rejected/);
 });
 
@@ -444,6 +446,8 @@ test("R02 a rotation does not forget the old or newly issued credentials", async
   const account = await seed(app, { session: { expiresAt: "2000-01-01T00:00:00Z" } });
   const result = await app.call("POST", `/api/accounts/${account.id}/status`);
   const surfaces = [JSON.stringify(result), JSON.stringify((await app.call("GET", "/api/state")).data), fs.readFileSync(app.store.file, "utf8")];
-  for (const value of values) for (const surface of surfaces) assert.ok(!surface.includes(value), "rotation cannot expose old or fresh credentials");
+  for (const [index, surface] of surfaces.entries()) {
+    for (const value of values) assert.ok(!surface.includes(value), `rotation value ${values.indexOf(value)} leaked in surface ${index}`);
+  }
   assert.match(result.data.message, /status rejected/);
 });

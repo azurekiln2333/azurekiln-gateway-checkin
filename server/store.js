@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { SecretScope } from "./http.js";
 
-const SECRET_FIELDS = ["password", "totp", "accessToken", "refreshToken", "cookies"];
+const SECRET_FIELDS = ["password", "totp", "accessToken", "refreshToken", "cookies", "sessionId"];
 const MAX_ACTIVITY = 200;
 const MAX_HISTORY = 30;
 
@@ -21,6 +22,7 @@ export class Store {
     fs.mkdirSync(dataDir, { recursive: true });
     this.state = this.#read(timezone);
     this.writing = Promise.resolve();
+    this.secretScopes = new WeakMap();
   }
 
   #read(timezone) {
@@ -28,24 +30,58 @@ export class Store {
     const parsed = JSON.parse(fs.readFileSync(this.file, "utf8"));
     const state = { ...emptyState(timezone), ...parsed };
     state.settings = { timezone, ...(parsed.settings || {}) };
+    for (const account of state.accounts) this.migrateSessionId(account);
     return state;
   }
 
-  /** Serialize writes; each one snapshots the whole state. */
-  save() {
-    const snapshot = JSON.stringify(this.state, null, 2);
-    const write = this.writing.then(() => {
-      const temp = `${this.file}.${process.pid}.tmp`;
-      try {
-        fs.writeFileSync(temp, snapshot, { mode: 0o600 });
-        fs.renameSync(temp, this.file);
-      } catch (cause) {
-        const error = new Error(`保存状态失败（${cause.code || "IO_ERROR"}）`);
-        error.code = "STORE_WRITE_FAILED";
-        throw error;
+  migrateSessionId(account) {
+    if (!account.session || !Object.hasOwn(account.session, "sessionId")) return;
+    if (account.session.sessionId && !account.secrets?.sessionId) {
+      account.secrets ||= {};
+      account.secrets.sessionId = this.box.seal(account.session.sessionId);
+    }
+    delete account.session.sessionId;
+  }
+
+  #snapshotState(state, sourceState = state) {
+    const snapshot = structuredClone(state);
+    const sourceAccounts = sourceState.accounts || [];
+    const scopes = new Map();
+    for (const account of snapshot.accounts || []) {
+      const source = sourceAccounts.find((item) => item.id === account.id);
+      let scope = source ? this.secretScopes.get(source) : null;
+      if (!scope) scope = new SecretScope();
+      if (source) scope.remember(this.secrets(source));
+      this.migrateSessionId(account);
+      scope.remember(this.secrets(account));
+      for (const key of ["attention", "status", "lastRun", "history", "identity", "mark"]) {
+        if (account[key] !== undefined) account[key] = scope.safeValue(account[key]);
       }
+      scopes.set(account.id, scope);
+    }
+    snapshot.activity = (snapshot.activity || []).map((item) => {
+      const scope = scopes.get(item.accountId) || new SecretScope();
+      return { ...item, message: scope.safeMessage(item.message) };
     });
-    // Recover the queue, not this caller's result: failure must reach awaiters.
+    return snapshot;
+  }
+
+  #writeSnapshot(snapshot) {
+    const text = JSON.stringify(snapshot, null, 2);
+    const temp = `${this.file}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(temp, text, { mode: 0o600 });
+      fs.renameSync(temp, this.file);
+    } catch (cause) {
+      const error = new Error(`保存状态失败（${cause.code || "IO_ERROR"}）`);
+      error.code = "STORE_WRITE_FAILED";
+      throw error;
+    }
+  }
+
+  /** Serialize writes; snapshot current state when the queue reaches this write. */
+  save() {
+    const write = this.writing.then(() => this.#writeSnapshot(this.#snapshotState(this.state)));
     this.writing = write.catch(() => {});
     return write;
   }
@@ -88,6 +124,7 @@ export class Store {
 
   /** Seal and store a partial secrets object. `null` clears a field. */
   setSecrets(account, patch) {
+    this.secretScopes?.get(account)?.remember(this.secrets(account));
     account.secrets ||= {};
     for (const field of SECRET_FIELDS) {
       if (!(field in patch)) continue;
@@ -104,7 +141,30 @@ export class Store {
     return Boolean(account.secrets?.[field]);
   }
 
+  /** An operation may know old/one-time values no longer in the current Store. */
+  protect(account, scope) {
+    this.secretScopes.set(account, scope);
+    return () => {
+      if (this.secretScopes.get(account) === scope) this.secretScopes.delete(account);
+    };
+  }
+
+  scrub(account, scope = this.secretScopes.get(account)) {
+    const active = scope || new SecretScope();
+    active.remember(this.secrets(account));
+    for (const key of ["attention", "status", "lastRun", "history", "identity", "mark"]) {
+      if (account[key] !== undefined) account[key] = active.safeValue(account[key]);
+    }
+    this.state.activity = this.state.activity.map((item) => item.accountId === account.id ? {
+      ...item, message: active.safeMessage(item.message),
+    } : item);
+    if (!scope) active.clear();
+  }
+
   record(account, kind, ok, message) {
+    const scope = this.secretScopes.get(account) || new SecretScope();
+    scope.remember(this.secrets(account));
+    message = scope.safeMessage(message);
     const at = new Date().toISOString();
     account.history = [{ at, kind, ok, message }, ...(account.history || [])].slice(0, MAX_HISTORY);
     this.state.activity = [
