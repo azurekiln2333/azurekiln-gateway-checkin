@@ -655,6 +655,7 @@ export function createApp(options = {}) {
         username: entry.username,
         userId: entry.userId,
         identity: null,
+        mark: null,
         secrets: {},
         session: { expiresAt: null, issuedAt: null, lastRefreshAt: null, lastLoginAt: null },
         status: null,

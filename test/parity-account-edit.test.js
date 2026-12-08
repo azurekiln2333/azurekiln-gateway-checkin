@@ -104,4 +104,127 @@ test("L01: New API raw usernames do not change Sub2API email trimming or its 254
   assert.equal(account.username, "mail@example.invalid");
 });
 
+function json(status, data, cookie) {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (cookie) headers.append("Set-Cookie", cookie);
+  return new Response(JSON.stringify(data), { status, headers });
+}
 
+async function loginGrantFixture(t) {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-08T12:00:00.000Z"));
+  const users = {
+    alice: { id: 1, username: "alice", quota: 400000, checked_in: true },
+    bob: { id: 2, username: "bob", quota: 100000, checked_in: false },
+    charlie: { id: 3, username: "charlie", quota: 600000, checked_in: true },
+  };
+  const logins = [];
+  const fixtureValue = await fixture(t, async (input, init = {}) => {
+    const route = `${init.method || "GET"} ${new URL(input).pathname}`;
+    if (route === "GET /api/status") return json(200, { success: true, data: { system_name: "Login grant site" } });
+    if (route === "GET /api/user/checkin") return json(200, { success: false, message: "无权进行此操作，权限不足" });
+    if (route === "GET /api/user/login/encryption-key") return json(404, { success: false, message: "not found" });
+    if (route === "POST /api/user/login") {
+      const body = JSON.parse(init.body);
+      const user = users[body.username];
+      if (!user || body.password !== `${body.username}-password`) return json(401, { success: false, message: "invalid login" });
+      logins.push(body.username);
+      return json(200, { success: true, data: user }, `session=grant-${body.username}; Path=/; HttpOnly`);
+    }
+    if (route === "GET /api/user/self") {
+      const cookies = new Headers(init.headers).get("cookie") || "";
+      const user = Object.values(users).find((value) => cookies.includes(`session=grant-${value.username}`));
+      return user ? json(200, { success: true, data: user }) : json(401, { success: false, message: "not logged in" });
+    }
+    return json(404, { success: false, message: "not found" });
+  });
+  const { app, call } = fixtureValue;
+  const added = await call("POST", "/api/sites", { gateway: "newapi", baseUrl: "https://login-grant.example.invalid" });
+  assert.equal(added.status, 200, JSON.stringify(added.data));
+  assert.equal(added.data.site.info.loginCheckin, true, "use real New API detection and login-grant projection");
+  const site = added.data.site;
+  const create = async (username) => {
+    const saved = await call("POST", "/api/accounts", { siteId: site.id, username, password: `${username}-password` });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+    assert.equal(saved.data.verify.ok, true, saved.data.verify.message);
+    assert.equal(saved.data.account.status.checkedIn, true, "the initial login actually earned a grant");
+    return app.store.account(saved.data.account.id);
+  };
+  const account = await create("alice");
+  const unrelated = await create("charlie");
+  account.schedule = { enabled: true, time: "08:05", jitter: 0 };
+  account.retry = 2;
+  account.nextRunAt = "2026-12-09T08:20:00.000Z";
+  account.scheduleRunDate = "2026-12-09";
+  await app.store.save();
+  // A portable local ID matches the existing panel account while replacing its
+  // upstream identity; a conflicting known numeric ID must remain distinct.
+  const replacement = {
+    provider: "newapi", site: site.baseUrl, id: account.id, name: "replacement",
+    auth_mode: "password", username: "bob", password: "bob-password",
+  };
+  return { ...fixtureValue, account, unrelated, replacement, logins };
+}
+
+test("L03/P10/R05: replace import clears the old identity grant before Bob logs in without a new grant", async (t) => {
+  const { app, call, importAccounts, account, unrelated, replacement, logins } = await loginGrantFixture(t);
+  const unrelatedBefore = structuredClone(unrelated);
+  const schedule = structuredClone(account.schedule);
+  const replaced = await importAccounts([replacement], "replace");
+  assert.equal(replaced.status, 200, JSON.stringify(replaced.data));
+  assert.deepEqual(replaced.data, { added: 0, updated: 1, skipped: 0, total: 2 });
+  assert.deepEqual(logins, ["alice", "charlie"], "import must not perform a reward login");
+  assert.equal(app.store.account(account.id), account, "same-ID live object survives the durable replacement");
+  assert.equal(account.identity, null);
+  assert.equal(account.status, null);
+  assert.equal(account.mark, null, "Alice's identity-owned grant must be cleared on the detached import candidate");
+  assert.deepEqual(account.schedule, schedule);
+  assert.equal(account.retry, 2);
+  assert.equal(account.nextRunAt, "2026-12-09T08:20:00.000Z");
+  assert.equal(account.scheduleRunDate, "2026-12-09");
+  assert.deepEqual(unrelated, unrelatedBefore, "unrelated identities and grants remain untouched");
+  const importedDisk = new Store(app.config.dataDir, app.store.box);
+  assert.equal(importedDisk.account(account.id).mark, null, "cleared grant is durable before verification");
+  assert.deepEqual(importedDisk.account(unrelated.id), unrelatedBefore);
+  const loggedIn = await call("POST", `/api/accounts/${account.id}/login`, {});
+  assert.equal(loggedIn.status, 200, JSON.stringify(loggedIn.data));
+  assert.equal(loggedIn.data.ok, true, loggedIn.data.message);
+  assert.deepEqual(logins, ["alice", "charlie", "bob"]);
+  assert.equal(loggedIn.data.account.identity.userId, "2");
+  assert.equal(loggedIn.data.account.status.checkedIn, false, "Bob has no grant; Alice's day must not make him checked in");
+  assert.equal(loggedIn.data.account.status.canCheckin, true);
+  assert.equal(loggedIn.data.account.status.todayRewardText, null);
+  assert.equal(loggedIn.data.account.status.periodKey, null);
+  assert.equal(account.mark?.day ?? null, null);
+  const reloaded = new Store(app.config.dataDir, app.store.box);
+  assert.equal(reloaded.account(account.id).status.checkedIn, false);
+  assert.equal(reloaded.account(account.id).mark?.day ?? null, null);
+  assert.deepEqual(unrelated, unrelatedBefore);
+});
+
+test("L03: skip import preserves the original login grant and unrelated identities", async (t) => {
+  const { app, call, importAccounts, account, unrelated, replacement, logins } = await loginGrantFixture(t);
+  const before = structuredClone(account);
+  const unrelatedBefore = structuredClone(unrelated);
+  const disk = fs.readFileSync(app.store.file, "utf8");
+  const skipped = await importAccounts([replacement], "skip");
+  assert.equal(skipped.status, 200, JSON.stringify(skipped.data));
+  assert.deepEqual(skipped.data, { added: 0, updated: 0, skipped: 1, total: 2 });
+  assert.equal(app.store.account(account.id), account);
+  assert.deepEqual(account, before);
+  assert.deepEqual(unrelated, unrelatedBefore);
+  assert.equal(fs.readFileSync(app.store.file, "utf8"), disk);
+  const status = await call("POST", `/api/accounts/${account.id}/status`, {});
+  assert.equal(status.status, 200, JSON.stringify(status.data));
+  assert.equal(status.data.ok, true, status.data.message);
+  assert.equal(status.data.account.status.checkedIn, true);
+  assert.equal(status.data.account.status.canCheckin, false);
+  assert.equal(account.mark.day, before.mark.day);
+  assert.equal(account.mark.at, before.mark.at);
+  assert.equal(account.retry, before.retry);
+  assert.equal(account.nextRunAt, before.nextRunAt);
+  assert.deepEqual(logins, ["alice", "charlie"], "skip/status must not consume another login");
+  assert.deepEqual(unrelated, unrelatedBefore);
+  const reloaded = new Store(app.config.dataDir, app.store.box);
+  assert.equal(reloaded.account(account.id).mark.day, before.mark.day);
+  assert.equal(reloaded.account(account.id).status.checkedIn, true);
+});
