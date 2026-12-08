@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { createApp } from "../server/index.js";
+import { GatewayError } from "../server/gateways/common.js";
 import { Scheduler, nextRunAt, zonedToUtc } from "../server/scheduler.js";
 
 // Synthetic credentials accepted only by the injected transport.
@@ -288,10 +290,95 @@ test("2FA, CAPTCHA and nonrenewable credentials notify attention without changin
     assert.equal(deliveries.length, 1);
     assert.equal(deliveries[0].body.event, "attention");
     assert.equal(entry.attention, scenario === "expired" ? "令牌已失效且无法续期：请重新填写令牌，或改用账号密码方式" : entry.attention);
+    const reason = entry.attention;
     const updated = await app.engine.checkin(entry.id, "schedule");
     assert.equal(updated.lastRun.result, "attention");
+    if (scenario === "2fa") {
+      assert.match(reason, /填写 2FA 密钥/);
+      assert.match(updated.lastRun.message, /请输入一次验证码/);
+      assert.notEqual(updated.lastRun.message, reason, "initial and pending hints describe the same manual-code requirement");
+    }
     await app.notifications.flush();
     assert.equal(deliveries.length, 1, "renew and check-in share account/reason deduplication");
+    await assert.rejects(app.engine.renew(entry.id), (error) => error.kind === "attention");
+    await app.notifications.flush();
+    assert.equal(deliveries.length, 1, "re-entering the original challenge also remains suppressed");
+  }
+});
+
+test("manual-code prompt aliases deduplicate without merging other attention reasons", async (t) => {
+  let now = Date.parse("2026-12-08T12:00:00Z");
+  const h = harness({ clock: () => now });
+  await h.app.notifications.update(webhookOnly());
+  const entry = account(h.app);
+  let failure;
+  t.mock.method(h.app.engine, "readStatus", async () => { throw failure; });
+  const prompts = [
+    "该账号开启了两步验证：填写 2FA 密钥可全自动登录，或输入一次验证码",
+    "该账号开启了两步验证：请输入一次验证码",
+    "该账号开启了两步验证：请输入验证码",
+  ];
+  const cases = [
+    ...prompts.map((message) => ({ message, extra: { needCode: true }, count: 1 })),
+    { message: "两步验证码错误", extra: { needCode: true }, count: 2 },
+    { message: "两步验证码错误", extra: { needCode: true }, count: 2 },
+    { message: "Turnstile 登录验证失败", extra: { needCode: true, needTurnstile: true, turnstileKind: "login" }, count: 3 },
+    { message: "登录凭据已失效", extra: {}, count: 4 },
+    { message: "两步验证已过期", extra: { needCode: true, code: "UPSTREAM_FACTOR_EXPIRED" }, count: 5 },
+    { message: "两步验证服务拒绝请求", extra: { needCode: true, code: "UPSTREAM_FACTOR_REJECTED" }, count: 6 },
+    { message: prompts[2], extra: {}, count: 7 },
+  ];
+  for (const { message, extra, count } of cases) {
+    failure = new GatewayError("attention", message, extra);
+    await assert.rejects(h.app.engine.status(entry.id), (error) => error === failure);
+    await h.app.notifications.flush();
+    assert.equal(h.deliveries.length, count, message);
+    assert.equal(entry.attention, message, "notification classification never rewrites the original attention");
+  }
+  assert.equal(h.deliveries[0].body.message, prompts[0]);
+  assert.equal(Object.hasOwn(h.deliveries[0].body, "dedupReason"), false);
+  now += SIX_HOURS - 1;
+  const restarted = harness({ dataDir: h.dataDir, clock: () => now });
+  const restored = restarted.app.store.account(entry.id);
+  restored.needCode = true;
+  restarted.app.notifications.enqueueResult(restored, "attention", "renew", { message: prompts[2] });
+  await restarted.app.notifications.flush();
+  assert.equal(restarted.deliveries.length, 0, "stable receipts survive restart until six hours");
+  now += 1;
+  restarted.app.notifications.enqueueResult(restored, "attention", "renew", { message: prompts[1] });
+  await restarted.app.notifications.flush();
+  assert.equal(restarted.deliveries.length, 1, "the same manual-code reason becomes eligible at six hours");
+});
+
+test("legacy manual-code message receipts suppress every alias across restart", async () => {
+  const prompts = [
+    "该账号开启了两步验证：填写 2FA 密钥可全自动登录，或输入一次验证码",
+    "该账号开启了两步验证：请输入一次验证码",
+    "该账号开启了两步验证：请输入验证码",
+  ];
+  for (const previous of prompts) {
+    let now = Date.parse("2026-12-08T12:00:00Z");
+    const h = harness({ clock: () => now });
+    await h.app.notifications.update(webhookOnly());
+    const entry = account(h.app);
+    entry.needCode = true;
+    const key = createHash("sha256").update(JSON.stringify(["webhook", entry.id, previous])).digest("hex");
+    await h.app.store.save({ notificationReceipt: { kind: "dedup", key, at: now } });
+    now += SIX_HOURS - 1;
+    const restarted = harness({ dataDir: h.dataDir, clock: () => now });
+    const restored = restarted.app.store.account(entry.id);
+    for (const message of prompts) restarted.app.notifications.enqueueResult(restored, "attention", "status", { message });
+    await restarted.app.notifications.flush();
+    assert.equal(restarted.deliveries.length, 0, "old message hashes keep all synonymous prompts suppressed");
+    assert.equal(restarted.app.notifications.state.dedup[key], now - SIX_HOURS + 1, "existing receipts are retained, not rewritten");
+    now += 1;
+    restarted.app.notifications.enqueueResult(restored, "attention", "status", { message: prompts[1] });
+    await restarted.app.notifications.flush();
+    assert.equal(restarted.deliveries.length, 1);
+    const again = harness({ dataDir: h.dataDir, clock: () => now });
+    again.app.notifications.enqueueResult(again.app.store.account(entry.id), "attention", "status", { message: prompts[0] });
+    await again.app.notifications.flush();
+    assert.equal(again.deliveries.length, 0, "the new stable receipt suppresses all aliases after another restart");
   }
 });
 

@@ -6,6 +6,13 @@ const SIX_HOURS = 6 * 60 * 60 * 1000;
 const CHANNELS = ["webhook", "telegram", "bark"];
 const SECRET_FIELDS = { webhook: ["url", "headers"], telegram: ["botToken", "chatId"], bark: ["deviceKey"] };
 const DEFAULT_EVENTS = { failure: true, attention: true, dailySummary: false, summaryTime: "20:00" };
+// Only the built-in missing-code hints share a reason. Rejected codes and
+// combined Turnstile requirements keep their own safe message/receipt.
+const TWO_FACTOR_PROMPTS = [
+  "该账号开启了两步验证：填写 2FA 密钥可全自动登录，或输入一次验证码",
+  "该账号开启了两步验证：请输入一次验证码",
+  "该账号开启了两步验证：请输入验证码",
+];
 
 function defaults() {
   return {
@@ -213,12 +220,17 @@ export class NotificationService {
       result: ["success", "already"].includes(result) ? result : "failed",
       reason: ["success", "already"].includes(result) ? "" : reason, label: accountInfo.label, at,
     } } : null;
-    return { at, event, payload, daily };
+    // The exact built-in missing-code hints share a semantic reason; all other
+    // diagnostics keep message-based keys. No mutable account crosses the queue.
+    const prompts = TWO_FACTOR_PROMPTS.map(safe);
+    const missingCode = event === "attention" && account.needCode && prompts.includes(reason);
+    const dedupReason = missingCode ? ["attention", "two-factor-code-required"] : reason;
+    return { at, event, payload, daily, dedupReason, legacyReasons: missingCode ? prompts : [] };
   }
 
   enqueueResult(account, result, source = "manual", options = {}) {
     const outcome = options.outcome || this.captureResult(account, result, source, options);
-    const { at, event, payload } = outcome;
+    const { at, event, payload, dedupReason, legacyReasons = [] } = outcome;
     const daily = options.outcome ? null : outcome.daily;
     return this.enqueue(async () => {
       // Engine-provided outcomes are already committed with the account save.
@@ -227,9 +239,10 @@ export class NotificationService {
         for (const channel of CHANNELS) {
           const prepared = this.prepareChannel(channel);
           if (!prepared) continue;
-          const key = createHash("sha256").update(JSON.stringify([channel, payload.account.id, payload.message])).digest("hex");
-          const last = this.state.dedup[key];
-          if (last !== undefined && at - last < SIX_HOURS) continue;
+          const keys = [dedupReason ?? payload.message, ...legacyReasons].map((reason) =>
+            createHash("sha256").update(JSON.stringify([channel, payload.account.id, reason])).digest("hex"));
+          const [key] = keys;
+          if (keys.some((item) => this.state.dedup[item] !== undefined && at - this.state.dedup[item] < SIX_HOURS)) continue;
           // Persist before sending: an uncertain delivery must not be repeated.
           await this.store.save({ notificationReceipt: { kind: "dedup", key, at } });
           await this.sendChannel(channel, payload, { prepared });
