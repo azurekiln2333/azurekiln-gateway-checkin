@@ -367,7 +367,8 @@ export const sub2api = {
       const reason = typeof data.reason === "string" ? data.reason : "";
       if (DUPLICATE.test(reason)) throw new GatewayError("already", "今天已经签到过了");
       if (reason && reason !== "OK" && data.claimed_today !== true) {
-        throw new GatewayError("upstream", `签到未生效：${cleanMessage(reason.slice(0, 80))}`);
+        const safeReason = ctx.safeMessage?.(reason) ?? reason;
+        throw new GatewayError("upstream", `签到未生效：${cleanMessage(safeReason).slice(0, 80)}`);
       }
     }
     return { rewardText };
