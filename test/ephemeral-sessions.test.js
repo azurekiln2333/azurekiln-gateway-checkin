@@ -148,6 +148,47 @@ test("failed context creation leaves room for a later request", async (t) => {
   assert.equal(await sessions.run(binding("operator-b"), empty, read), undefined);
 });
 
+test("disposal retains the same accumulator across retries and clears it once on each terminal path", async (t) => {
+  for (const terminal of ["discard", "expiry", "close"]) {
+    let now = 0;
+    const disposed = [];
+    const sessions = new EphemeralSessions({ now: () => now, dispose: (value) => disposed.push(value) });
+    t.after(() => sessions.close());
+    const value = { ctx: { accumulator: new Set(["first-secret"]) } };
+    await sessions.run(binding(), () => value, () => {});
+    await sessions.run(binding(), empty, (retained) => {
+      assert.equal(retained, value);
+      assert.deepEqual([...retained.ctx.accumulator], ["first-secret"]);
+    });
+    assert.equal(disposed.length, 0, "ordinary request completion cannot dispose continuation secrets");
+    if (terminal === "discard") await sessions.run(binding(), empty, (_, { discard }) => discard());
+    else if (terminal === "close") sessions.close();
+    else { now = 300000; await sessions.run(binding(), empty, () => {}); }
+    assert.equal(disposed.filter((item) => item === value).length, 1);
+    sessions.close();
+    assert.equal(disposed.filter((item) => item === value).length, 1, "one owner is disposed once");
+  }
+});
+
+test("expiry or shutdown cannot clear a secret accumulator while its request is active", async () => {
+  for (const terminal of ["expiry", "close"]) {
+    let now = 0;
+    let disposals = 0;
+    const sessions = new EphemeralSessions({ now: () => now, dispose: () => { disposals++; } });
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const active = sessions.run(binding(), empty, async () => { entered.resolve(); await release.promise; assert.equal(disposals, 0); });
+    await entered.promise;
+    if (terminal === "expiry") now = 300000;
+    else sessions.close();
+    assert.equal(disposals, 0);
+    release.resolve();
+    await active;
+    assert.equal(disposals, 1);
+    sessions.close();
+  }
+});
+
 test("closing rejects queued and new work", async (t) => {
   const sessions = new EphemeralSessions();
   const entered = Promise.withResolvers();

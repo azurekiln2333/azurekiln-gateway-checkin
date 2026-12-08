@@ -147,7 +147,7 @@ export function createApp(options = {}) {
   const store = new Store(config.dataDir, box, { timezone: config.timezone });
   const engine = new Engine({ store, config, fetchImpl: options.fetchImpl, log });
   const scheduler = new Scheduler({ engine, store, config, log });
-  const ephemeralSessions = new EphemeralSessions({ ttlMs: 300000, maxEntries: 64 });
+  const ephemeralSessions = new EphemeralSessions({ ttlMs: 300000, maxEntries: 64, dispose: ({ ctx }) => ctx.clearSecrets() });
   engine.scheduler = scheduler;
   const structureLock = Symbol("account-structure");
   const structuralWrite = (work) => engine.exclusive(structureLock, work);
@@ -428,7 +428,6 @@ export function createApp(options = {}) {
         rememberEphemeralSession(ctx);
         ctx.creds.turnstile = "";
         ctx.notes.length = 0;
-        ctx.clearSecrets();
       }
     });
   }

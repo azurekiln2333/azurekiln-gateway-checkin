@@ -12,15 +12,17 @@ export class EphemeralSessions {
   #ttlMs;
   #maxEntries;
   #now;
+  #dispose;
 
-  constructor({ ttlMs = 300000, maxEntries = 64, now = Date.now } = {}) {
+  constructor({ ttlMs = 300000, maxEntries = 64, now = Date.now, dispose = () => {} } = {}) {
     if (!Number.isInteger(ttlMs) || ttlMs <= 0 || ttlMs > 2147483647) {
       throw new RangeError("Invalid ephemeral session lifetime");
     }
     if (!Number.isSafeInteger(maxEntries) || maxEntries <= 0) {
       throw new RangeError("Invalid ephemeral session capacity");
     }
-    if (typeof now !== "function") throw new TypeError("Clock must be a function");
+    if (typeof now !== "function" || typeof dispose !== "function") throw new TypeError("Clock and disposer must be functions");
+    this.#dispose = dispose;
     this.#ttlMs = ttlMs;
     this.#maxEntries = maxEntries;
     this.#now = now;
@@ -45,7 +47,7 @@ export class EphemeralSessions {
       if (this.#entries.size >= this.#maxEntries) {
         throw sessionError("EPHEMERAL_CAPACITY", "临时会话已满，请稍后重试");
       }
-      entry = { pending: 0, tail: Promise.resolve(), value: undefined, expiresAt: 0, timer: null };
+      entry = { pending: 0, active: false, tail: Promise.resolve(), value: undefined, expiresAt: 0, timer: null };
       this.#entries.set(key, entry);
     }
 
@@ -62,10 +64,12 @@ export class EphemeralSessions {
           entry.timer = setTimeout(() => this.#clear(key, entry), this.#ttlMs);
           entry.timer.unref();
         }
+        entry.active = true;
         return await work(entry.value, { discard: () => { discarded = true; } });
       } finally {
+        entry.active = false;
         entry.pending -= 1;
-        if (discarded || entry.value === undefined || entry.expiresAt <= this.#now()) {
+        if (this.#closed || discarded || entry.value === undefined || entry.expiresAt <= this.#now()) {
           this.#clear(key, entry);
         }
       }
@@ -96,9 +100,14 @@ export class EphemeralSessions {
   #clear(key, entry) {
     clearTimeout(entry.timer);
     entry.timer = null;
-    entry.value = undefined;
     entry.expiresAt = 0;
-    // Keep the slot and queue until active work finishes, even after expiry.
+    // Active work still owns its secret accumulator. Expiry/close makes it
+    // unavailable to the next request, but disposal waits for this owner to exit.
+    if (!entry.active && entry.value !== undefined) {
+      const value = entry.value;
+      entry.value = undefined;
+      this.#dispose(value);
+    }
     if (!entry.pending) this.#entries.delete(key);
   }
 }
