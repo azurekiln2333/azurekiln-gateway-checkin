@@ -70,6 +70,13 @@ export class Engine {
     return this.locks.has(accountId);
   }
 
+  livePending(accountId) {
+    const pending = this.pending.get(accountId);
+    if (pending && pending.expiresAt > Date.now()) return pending;
+    this.pending.delete(accountId);
+    return null;
+  }
+
   context(account) {
     const site = this.store.site(account.siteId);
     if (!site) throw new GatewayError("attention", "账号所属站点已被删除");
@@ -102,9 +109,9 @@ export class Engine {
       note: (kind, ok, message) => notes.push({ kind, ok, message }),
       setPending: (value) => this.pending.set(account.id, value),
       takePending: () => {
-        const value = this.pending.get(account.id);
+        const value = this.livePending(account.id);
         this.pending.delete(account.id);
-        return value && value.expiresAt > Date.now() ? value : null;
+        return value;
       },
     };
     ctx.checkpoint = async () => {
@@ -489,7 +496,7 @@ export class Engine {
       statusAt: account.statusAt || null,
       lastRun: account.lastRun || null,
       attention: account.attention || null,
-      needCode: Boolean(account.needCode) && this.pending.has(account.id),
+      needCode: Boolean(account.needCode) && Boolean(this.livePending(account.id)),
       busy: this.isBusy(account.id),
       history: account.history || [],
     };
