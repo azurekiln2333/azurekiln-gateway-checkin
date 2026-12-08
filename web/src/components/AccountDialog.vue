@@ -61,7 +61,7 @@ function payload() {
   };
   if (!editing.value) body.siteId = form.siteId;
   if (form.authMode === "password") {
-    body.username = form.username.trim();
+    body.username = gateway.value === "newapi" ? form.username : form.username.trim();
     if (form.password) body.password = form.password;
     if (form.totp.trim()) body.totp = form.totp.trim();
   } else if (gateway.value === "newapi") {
