@@ -157,7 +157,11 @@ test("Sub2API: password + 2FA secret login, check-in, rotation and automatic re-
   }
 });
 
-test("Sub2API: 2FA without stored secret asks for a one-time code", async () => {
+test("Sub2API: 2FA without stored secret asks for a one-time code", async (t) => {
+  // Keep the manual code and the synthetic upstream on the same 30-second step
+  // across the real HTTP await; do not relax the exact-code assertion.
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
   const site = sub2apiSite();
   const { fetchImpl } = fakeFetch(site.routes);
   const { app } = tempApp(fetchImpl);
