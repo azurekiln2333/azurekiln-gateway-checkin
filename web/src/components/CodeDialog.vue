@@ -11,14 +11,15 @@ const emit = defineEmits(["close", "edit"]);
 const code = ref("");
 const busy = ref(false);
 const error = ref("");
-const valid = computed(() => /^\d{6,8}$/.test(code.value));
+// 6–8 digits, or an alphanumeric recovery code such as `ABCD-EF12`.
+const valid = computed(() => /^(?:\d{6,8}|[A-Za-z0-9][A-Za-z0-9-]{3,62})$/.test(code.value.trim()));
 
 async function submit() {
   if (!valid.value || busy.value) return;
   busy.value = true;
   error.value = "";
   try {
-    const result = await post(`/api/accounts/${props.account.id}/login`, { code: code.value });
+    const result = await post(`/api/accounts/${props.account.id}/login`, { code: code.value.trim() });
     replaceAccount(result.account);
     if (result.ok) {
       toast("两步验证通过，已登录", "success");
@@ -51,13 +52,15 @@ async function restart() {
 </script>
 
 <template>
-  <BaseModal title="两步验证" subtitle="输入验证器 App 里的 6 位验证码，完成这一次登录" narrow @close="emit('close')">
+  <BaseModal title="两步验证" subtitle="输入验证器 App 里的 6 位验证码，或账户里的一次性恢复码，完成这一次登录" narrow @close="emit('close')">
     <input
       v-model="code"
       class="code-input"
-      inputmode="numeric"
+      inputmode="text"
       autocomplete="one-time-code"
-      maxlength="8"
+      autocapitalize="characters"
+      spellcheck="false"
+      maxlength="64"
       placeholder="······"
       autofocus
       @keydown.enter.prevent="submit"

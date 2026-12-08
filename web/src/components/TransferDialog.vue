@@ -15,6 +15,38 @@ const messageKind = ref("");
 
 const canExport = computed(() => state.accounts.length > 0);
 
+// The previous page kept accounts in this browser only. Those keys are read
+// once, offered for import, and left untouched until the import succeeds.
+const LEGACY_KEYS = ["gateway-checkin.accounts.v2", "chatflows-checkin.accounts.v1"];
+
+function readLegacy() {
+  for (const key of LEGACY_KEYS) {
+    let text = "";
+    try {
+      text = window.localStorage.getItem(key) || "";
+    } catch {
+      return null;
+    }
+    if (!text) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { key, error: "旧版账号数据不是有效的 JSON，已跳过。" };
+    }
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.accounts) ? parsed.accounts : null;
+    if (!list || !list.length) continue;
+    return { key, accounts: list };
+  }
+  return null;
+}
+
+const legacy = ref(null);
+legacy.value = readLegacy();
+const legacyDocument = computed(() => (legacy.value?.accounts
+  ? JSON.stringify({ format: "gateway-checkin-accounts", version: 2, accounts: legacy.value.accounts })
+  : ""));
+
 function notify(text, kind = "") {
   message.value = text;
   messageKind.value = kind;
@@ -52,6 +84,30 @@ function choose(event) {
   if (file.value) notify("已选择账号文件，点击「导入账号」后先完整校验再写入。");
 }
 
+async function migrateLegacy() {
+  if (busy.value || !legacyDocument.value) return;
+  busy.value = "legacy";
+  notify("正在导入旧浏览器里的账号…");
+  try {
+    const result = await post("/api/import", { file: legacyDocument.value, policy: policy.value });
+    await refresh();
+    // Only a successful import removes the browser copy, so a failure can retry.
+    try {
+      window.localStorage.removeItem(legacy.value.key);
+    } catch {
+      // A blocked storage write is harmless: the accounts already exist server-side.
+    }
+    legacy.value = readLegacy();
+    notify(`旧账号已导入：新增 ${result.added}，替换 ${result.updated}，跳过重复 ${result.skipped}。`
+      + "该浏览器里的旧副本已清除，之后以服务端保存的账号为准。", "success");
+    toast(`已导入浏览器中的旧账号：新增 ${result.added}`, "success");
+  } catch (error) {
+    notify(`导入失败，旧浏览器数据未改动：${error.message}`, "error");
+  } finally {
+    busy.value = "";
+  }
+}
+
 async function upload() {
   if (busy.value || !file.value) return;
   busy.value = "import";
@@ -77,6 +133,20 @@ async function upload() {
     subtitle="导出的 JSON 保留供应商、站点、账号 ID、备注和凭据；文件包含账号密码和令牌，请只保存在自己控制的位置。"
     @close="emit('close')"
   >
+    <section v-if="legacy" class="form-section">
+      <div class="section-title"><Icon name="history" />这个浏览器里的旧账号</div>
+      <p v-if="legacy.error" class="small muted">{{ legacy.error }}</p>
+      <template v-else>
+        <p class="small muted">
+          旧版页面在此浏览器保存了 {{ legacy.accounts.length }} 个账号（<code>{{ legacy.key }}</code>）。
+          导入后统一由服务端加密保存，导入成功才会清除浏览器副本。
+        </p>
+        <button class="btn primary" type="button" :disabled="!!busy" @click="migrateLegacy">
+          <Icon :name="busy === 'legacy' ? 'loader' : 'check'" />导入这 {{ legacy.accounts.length }} 个旧账号
+        </button>
+      </template>
+    </section>
+
     <section class="form-section">
       <div class="section-title"><Icon name="shieldCheck" />导出</div>
       <p class="small muted">导出文件含账号密码、令牌和 2FA 密钥（如有）。拿到文件的人可以直接登录这些账号。</p>

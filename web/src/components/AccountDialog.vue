@@ -101,6 +101,60 @@ async function save() {
   }
 }
 
+async function queryOnce() {
+  if (saving.value || editing.value) return;
+  if (!form.siteId) {
+    toast("请先选择站点", "warning");
+    return;
+  }
+  saving.value = true;
+  result.value = null;
+  try {
+    const preview = await post("/api/accounts/preview", payload());
+    result.value = previewResult(preview, "临时查询");
+  } catch (error) {
+    result.value = { ok: false, message: `临时查询失败：${error.message}` };
+  } finally {
+    saving.value = false;
+  }
+}
+
+/** One-off manual check-in on credentials that are never stored. */
+async function checkinOnce() {
+  if (saving.value || editing.value) return;
+  if (!form.siteId) {
+    toast("请先选择站点", "warning");
+    return;
+  }
+  saving.value = true;
+  result.value = null;
+  try {
+    const done = await post("/api/accounts/checkin-once", payload());
+    result.value = { ...previewResult(done, "临时签到"), checkedInAt: done.checkedInAt };
+  } catch (error) {
+    result.value = { ok: false, message: `临时签到失败：${error.message}` };
+  } finally {
+    saving.value = false;
+  }
+}
+
+function previewResult(preview, label) {
+  if (!preview.ok) {
+    return {
+      ok: false,
+      message: `${label}未完成（未保存任何内容）：${preview.message}`,
+      account: { needTurnstile: preview.needTurnstile, turnstileKind: preview.turnstileKind, needCode: preview.needCode },
+    };
+  }
+  const status = preview.status || {};
+  const lines = [
+    status.checkedIn ? "今日已签到" : status.canCheckin ? "可以签到" : "暂不可签到",
+    status.balanceText ? `余额 ${status.balanceText}` : "",
+    status.todayRewardText || status.rewardRangeText || "",
+  ].filter(Boolean).join(" · ");
+  return { ok: true, message: `${label}成功（未保存任何内容）：${lines || "无更多信息"}` };
+}
+
 async function removeTotp() {
   if (!editing.value) return;
   const response = await put(`/api/accounts/${current.value.id}`, { totp: null, verify: false });
@@ -246,17 +300,26 @@ async function removeTotp() {
         <input id="acc-label" v-model="form.label" class="input" maxlength="40" placeholder="例如：主号、小号" />
       </div>
 
-      <div v-if="result" class="alert" :class="result.unsaved ? 'danger' : ''">
-        <Icon name="alert" />
+      <div v-if="result" class="alert" :class="result.unsaved ? 'danger' : result.ok ? 'success' : ''">
+        <Icon :name="result.ok ? 'checkCircle' : 'alert'" />
         <span class="grow">
-          {{ result.unsaved ? `未保存：${result.message}` : `账号已保存，但验证没有通过：${result.message}` }}
+          <template v-if="result.unsaved">未保存：{{ result.message }}</template>
+          <template v-else-if="result.ok">{{ result.message }}</template>
+          <template v-else>账号已保存，但验证没有通过：{{ result.message }}</template>
           <template v-if="result.account?.needTurnstile">在账号详情里粘贴站点返回的人机验证结果即可继续。</template>
         </span>
       </div>
     </template>
 
     <template v-if="state.sites.length" #footer>
-      <button v-if="result && !result.unsaved" class="btn left" type="button" @click="emit('close')">稍后处理</button>
+      <button v-if="result && !result.unsaved && !result.ok" class="btn left" type="button" @click="emit('close')">稍后处理</button>
+      <!-- The legacy page could check and check in before storing credentials. -->
+      <button v-if="!editing" class="btn left" type="button" :disabled="saving" @click="queryOnce">
+        <Icon :name="saving ? 'loader' : 'search'" />仅查询，不保存
+      </button>
+      <button v-if="!editing" class="btn left" type="button" :disabled="saving" @click="checkinOnce">
+        <Icon :name="saving ? 'loader' : 'gift'" />签到一次，不保存
+      </button>
       <button class="btn" type="button" @click="emit('close')">取消</button>
       <button class="btn primary" type="button" :disabled="saving" @click="save">
         <Icon :name="saving ? 'loader' : 'check'" />{{ saving ? "登录验证中…" : editing ? "保存" : "保存并验证" }}

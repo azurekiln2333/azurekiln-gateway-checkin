@@ -100,23 +100,35 @@ export function siteOf(account) {
   return state.sites.find((site) => site.id === account.siteId) || null;
 }
 
-/** Status is stale once its reset time passed or it was read on an earlier day. */
+/**
+ * Status is stale once its reset time passed. Without an upstream reset time the
+ * upstream's own calendar decides freshness: `lastCheckinDate` / `periodKey` are
+ * the site's day keys, so a panel time zone ahead of or behind the site cannot
+ * keep a stale “already checked in” alive until local midnight.
+ */
 export function freshStatus(account) {
   const status = account.status;
   if (!status || !account.statusAt) return null;
   const tz = state.settings.timezone;
-  if (status.nextResetAt && Date.now() >= Date.parse(status.nextResetAt)) return null;
-  if (!status.nextResetAt && dayKey(Date.parse(account.statusAt), tz) !== dayKey(Date.now(), tz)) return null;
-  return status;
+  if (status.nextResetAt) return Date.now() >= Date.parse(status.nextResetAt) ? null : status;
+  const upstreamDay = status.lastCheckinDate || status.periodKey || "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(upstreamDay)) {
+    // The site keys its own day; a status that never had a check-in in that day
+    // is only fresh while the panel still sees the same local day.
+    const readDay = dayKey(Date.parse(account.statusAt), tz);
+    const today = dayKey(Date.now(), tz);
+    if (readDay !== today) return null;
+    return status.checkedIn && upstreamDay === readDay ? status : null;
+  }
+  return dayKey(Date.parse(account.statusAt), tz) === dayKey(Date.now(), tz) ? status : null;
 }
 
 export function checkedToday(account) {
   const status = freshStatus(account);
-  if (status?.checkedIn) return true;
-  const run = account.lastRun;
-  if (!run || !["success", "already"].includes(run.result)) return false;
-  const tz = state.settings.timezone;
-  return dayKey(Date.parse(run.at), tz) === dayKey(Date.now(), tz) && !status;
+  if (status) return Boolean(status.checkedIn);
+  // Without a fresh status the local clock alone must not claim a done check-in:
+  // the site no longer confirms it, so the card offers the action again.
+  return false;
 }
 
 onUnauthorized(() => {
