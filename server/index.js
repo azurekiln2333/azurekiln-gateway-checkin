@@ -437,8 +437,15 @@ export function createApp(options = {}) {
         + "<p style='font:16px system-ui;padding:2rem'>前端尚未构建：请先运行 <code>npm run build</code>，或使用 Docker 镜像。</p>",
       { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'" });
     }
-    let file = path.normalize(path.join(config.webDir, decodeURIComponent(pathname)));
-    if (!file.startsWith(config.webDir)) return send(res, 403, { error: { code: "FORBIDDEN", message: "禁止访问" } });
+    const webRoot = fs.realpathSync(config.webDir);
+    const contained = (target) => {
+      const relative = path.relative(webRoot, target);
+      return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    };
+    let file = path.normalize(path.join(webRoot, decodeURIComponent(pathname)));
+    if (!contained(file) || (fs.existsSync(file) && !contained(fs.realpathSync(file)))) {
+      return send(res, 403, { error: { code: "FORBIDDEN", message: "禁止访问" } });
+    }
     if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = indexFile;
     const ext = path.extname(file);
     const immutable = file.includes(`${path.sep}assets${path.sep}`);
