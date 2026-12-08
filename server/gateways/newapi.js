@@ -404,6 +404,8 @@ export const newapi = {
     const info = {
       systemName: typeof d.system_name === "string" ? d.system_name.slice(0, 40) : "",
       turnstile: d.turnstile_check === true,
+      // A public identifier, not proof that this panel's hostname is authorized.
+      turnstileSiteKey: typeof d.turnstile_site_key === "string" ? d.turnstile_site_key.trim().slice(0, 256) : "",
       passwordLogin: d.password_login_enabled !== false,
       encryption: d.password_login_encryption_enabled === true,
       quotaPerUnit: finiteNumber(d.quota_per_unit),

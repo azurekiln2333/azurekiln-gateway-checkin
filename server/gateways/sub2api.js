@@ -76,7 +76,12 @@ function unwrap(res, fallback) {
 
 function loginFailure(error) {
   if (error.kind === "transient") return error;
-  if (/turnstile|captcha|人机|验证码校验/i.test(error.message)) {
+  if (/turnstile/i.test(error.message)) {
+    return new GatewayError("attention", "站点要求登录人机验证（Turnstile）：请完成验证后重试", {
+      needTurnstile: true, turnstileKind: "login",
+    });
+  }
+  if (/captcha|人机|验证码校验/i.test(error.message)) {
     return new GatewayError("attention", `站点要求人机验证，无法自动登录：${error.message}。请在站点网页登录后，用「令牌」方式添加账号`);
   }
   return new GatewayError("attention", `登录失败：${error.message}`);
@@ -247,6 +252,8 @@ export const sub2api = {
     const info = {
       systemName: name,
       turnstile: data.turnstile_enabled === true,
+      // A public identifier, not proof that this panel's hostname is authorized.
+      turnstileSiteKey: typeof data.turnstile_site_key === "string" ? data.turnstile_site_key.trim().slice(0, 256) : "",
       checkin: await detectCheckin(ctx),
     };
     return { name, info };
@@ -259,8 +266,12 @@ export const sub2api = {
       data = await finishTwoFactor(ctx, pending.token, code);
     } else {
       if (!this.canLogin(ctx)) throw new GatewayError("attention", "未保存邮箱和密码，无法自动登录");
+      const input = ctx.creds.turnstile;
+      const answer = typeof input === "string" ? input.trim() : "";
+      ctx.rememberSecrets?.(answer);
+      ctx.creds.turnstile = "";
       const res = await call(ctx, "POST", `${API}/auth/login`, {
-        body: { email: ctx.creds.username, password: ctx.creds.password },
+        body: { email: ctx.creds.username, password: ctx.creds.password, ...(answer ? { turnstile_token: answer } : {}) },
       });
       try {
         data = unwrap(res, "登录失败");
