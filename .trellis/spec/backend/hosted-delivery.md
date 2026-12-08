@@ -26,6 +26,7 @@ Inspect hosted evidence locally using `gh run list --commit <sha>`, `gh run view
 
 ## 3. Contracts
 
+- Compose publishes `127.0.0.1:21831` by default (`GATEWAY_PORT`), forwarding to container port `8765` (`PORT`). Pull and build modes share this mapping; explicit host/port overrides remain supported. `scripts/ci-compose-contract.sh` checks both defaults and overrides on hosted runners.
 - `cloud-guard` requires `GITHUB_ACTIONS=true`, `CI=true`, `RUNNER_ENVIRONMENT=github-hosted`, and nonempty run/SHA identifiers.
 - `verify` uses Node 24 on Ubuntu 24.04 and Windows 2025. It checks server syntax, runs node:test and builds the frontend. The Linux process smoke test probes health, the built UI and unauthenticated state using temporary hosted `DATA_DIR` and `PORT` values.
 - `docker` depends on verification, probes health and the UI, and checks the container is non-root and `/data` is writable.

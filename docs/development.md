@@ -61,7 +61,7 @@ gh run view <run-id> --repo azurekiln2333/azurekiln-gateway-checkin --log-failed
 docker compose up -d --build
 ```
 
-应用容器默认监听 `0.0.0.0:8765`，将宿主机的本地 `127.0.0.1:8765` 映射到容器。`/data` 由非 root 用户写入；不要把 `data/`、`secret.key` 或 `state.json` 加入 Git。HTTPS 上游证书校验保持开启，适配器拒绝跟随重定向。
+应用容器默认监听 `0.0.0.0:8765`，将宿主机的本地 `127.0.0.1:21831` 映射到容器。`/data` 由非 root 用户写入；不要把 `data/`、`secret.key` 或 `state.json` 加入 Git。HTTPS 上游证书校验保持开启，适配器拒绝跟随重定向。
 
 ## 签名和发布
 

@@ -1,6 +1,6 @@
 # Docker 部署、更新与数据保护
 
-本项目只需要一个 Node.js 应用和持久数据卷，不需要外部数据库。两种部署方式共用 `gateway-data:/data`，保留默认 `127.0.0.1:8765` 和 `TZ_DEFAULT=Asia/Shanghai`。
+本项目只需要一个 Node.js 应用和持久数据卷，不需要外部数据库。两种部署方式共用 `gateway-data:/data`，保留默认 `127.0.0.1:21831` 和 `TZ_DEFAULT=Asia/Shanghai`。
 
 ## 拉取镜像部署
 
@@ -14,7 +14,7 @@ docker compose up -d
 docker compose logs -f gateway-checkin
 ```
 
-只有 `docker-compose.yml` 时，`docker compose up -d` 会按需拉取并启动应用和 Watchtower；显式 `pull` 可在创建容器前检查镜像可用性。打开 `http://127.0.0.1:8765`。应用以非 root 用户运行，状态与自动生成的加密密钥保存在 `/data`。
+只有 `docker-compose.yml` 时，`docker compose up -d` 会按需拉取并启动应用和 Watchtower；显式 `pull` 可在创建容器前检查镜像可用性。打开 `http://127.0.0.1:21831`。应用以非 root 用户运行，状态与自动生成的加密密钥保存在 `/data`。
 
 ### 为拉取版安装人机验证扩展
 
@@ -71,7 +71,7 @@ Compose 从部署目录的 `.env` 或 shell 读取插值；应用另外通过可
 ADMIN_PASSWORD=replace-with-your-own-strong-password
 ALLOWED_HOSTS=checkin.example.com
 GATEWAY_BIND_HOST=127.0.0.1
-GATEWAY_PORT=8765
+GATEWAY_PORT=21831
 ```
 
 | 变量 | 默认值 | 用途 |
@@ -80,7 +80,7 @@ GATEWAY_PORT=8765
 | `GATEWAY_BUILD_IMAGE` | `gateway-checkin:local` | 构建版镜像名 |
 | `GATEWAY_CONTAINER_NAME` | `gateway-checkin` | 应用容器名；同一 Docker 主机的实例需不同名称 |
 | `GATEWAY_BIND_HOST` | `127.0.0.1` | 宿主机绑定地址 |
-| `GATEWAY_PORT` | `8765` | 宿主机端口 |
+| `GATEWAY_PORT` | `21831` | 宿主机端口 |
 | `PORT` | `8765` | 容器监听端口；端口映射目标与健康检查同步跟随 |
 | `GATEWAY_RESTART` | `unless-stopped` | 应用重启策略 |
 | `TZ_DEFAULT` | `Asia/Shanghai` | 新数据默认时区；已有数据仍用面板中保存的时区 |

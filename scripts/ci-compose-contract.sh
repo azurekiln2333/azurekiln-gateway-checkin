@@ -18,7 +18,7 @@ jq -e '
   $app.restart == "unless-stopped" and
   $app.environment.HOST == "0.0.0.0" and $app.environment.PORT == "8765" and
   $app.environment.DATA_DIR == "/data" and $app.environment.TZ_DEFAULT == "Asia/Shanghai" and
-  $app.ports[0].host_ip == "127.0.0.1" and $app.ports[0].published == "8765" and $app.ports[0].target == 8765 and
+  $app.ports[0].host_ip == "127.0.0.1" and $app.ports[0].published == "21831" and $app.ports[0].target == 8765 and
   any($app.volumes[]; .type == "volume" and .source == "gateway-data" and .target == "/data") and
   (.volumes | has("gateway-data")) and
   $app.labels["com.centurylinklabs.watchtower.enable"] == "true" and
@@ -41,7 +41,7 @@ jq -e --arg root "$GITHUB_WORKSPACE" '
   (($app.profiles // []) | length == 0) and
   $app.environment.DATA_DIR == "/data" and $app.environment.TZ_DEFAULT == "Asia/Shanghai" and
   any($app.volumes[]; .type == "volume" and .source == "gateway-data" and .target == "/data") and
-  $app.ports[0].host_ip == "127.0.0.1" and $app.ports[0].published == "8765" and $app.ports[0].target == 8765
+  $app.ports[0].host_ip == "127.0.0.1" and $app.ports[0].published == "21831" and $app.ports[0].target == 8765
 ' "$build" > /dev/null
 jq -e --arg root "$GITHUB_WORKSPACE" '
   .services["gateway-checkin"] as $app | .services.watchtower as $wt |
@@ -54,7 +54,7 @@ jq -e --arg root "$GITHUB_WORKSPACE" '
   $app.labels["com.centurylinklabs.watchtower.scope"] == $wt.environment.WATCHTOWER_SCOPE and
   $app.environment.DATA_DIR == "/data" and $app.environment.TZ_DEFAULT == "Asia/Shanghai" and
   any($app.volumes[]; .type == "volume" and .source == "gateway-data" and .target == "/data") and
-  $app.ports[0].host_ip == "127.0.0.1" and $app.ports[0].published == "8765" and $app.ports[0].target == 8765
+  $app.ports[0].host_ip == "127.0.0.1" and $app.ports[0].published == "21831" and $app.ports[0].target == 8765
 ' "$build_enabled" > /dev/null
 for mode in pull build; do
   files=(-f docker-compose.yml)
