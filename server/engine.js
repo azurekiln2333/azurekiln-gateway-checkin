@@ -28,6 +28,7 @@ export class Engine {
     this.pending = new Map();
     this.batch = { running: false, total: 0, done: 0, startedAt: null, finishedAt: null, results: [] };
     this.scheduler = null;
+    this.notifications = null;
   }
 
   adapter(site) {
@@ -183,6 +184,18 @@ export class Engine {
     }
   }
 
+  /** Notifications observe safe outcomes and cannot change operation results. */
+  notifyResult(account, result, source, ctx, message) {
+    try {
+      this.notifications?.enqueueResult(account, result, source, {
+        message,
+        safeMessage: ctx?.safeMessage ? (value) => ctx.safeMessage(value) : undefined,
+      });
+    } catch {
+      this.log.warn?.("[notifications] 通知处理失败");
+    }
+  }
+
   setAttention(account, error) {
     const attention = error.kind === "attention";
     account.attention = attention ? error.message : null;
@@ -218,6 +231,7 @@ export class Engine {
       } finally {
         this.persist(account, ctx);
         await this.store.save();
+        if (account.attention) this.notifyResult(account, "attention", "status", ctx, account.attention);
       }
       return account;
     });
@@ -285,6 +299,7 @@ export class Engine {
       this.store.record(account, "checkin", result === "success" || result === "already",
         `${sourceText}：${message || RESULT_TEXT[result]}`);
       await this.store.save();
+      this.notifyResult(account, result, source, ctx, account.lastRun.message);
       return account;
     });
   }
@@ -312,6 +327,7 @@ export class Engine {
       } finally {
         this.persist(account, ctx);
         await this.store.save();
+        if (account.attention) this.notifyResult(account, "attention", "login", ctx, account.attention);
       }
       return account;
     });
@@ -333,6 +349,7 @@ export class Engine {
       } finally {
         this.persist(account, ctx);
         await this.store.save();
+        if (account.attention) this.notifyResult(account, "attention", "renew", ctx, account.attention);
       }
       return account;
     });
@@ -362,6 +379,7 @@ export class Engine {
       } finally {
         if (ctx) this.persist(account, ctx);
         await this.store.save();
+        if (account.attention) this.notifyResult(account, "attention", "verify", ctx, account.attention);
       }
     });
   }

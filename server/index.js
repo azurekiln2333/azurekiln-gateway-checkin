@@ -11,6 +11,7 @@ import { Scheduler, isValidTimeZone, parseClock } from "./scheduler.js";
 import { normalizeBaseUrl, CookieJar } from "./http.js";
 import { normalizeTotpSecret } from "./totp.js";
 import { GatewayError } from "./gateways/common.js";
+import { NotificationService } from "./notifications.js";
 
 const VERSION = "2.0.0";
 const MAX_BODY = 64 * 1024;
@@ -116,9 +117,14 @@ export function createApp(options = {}) {
   const log = options.log || console;
   const box = SecretBox.load(config.dataDir, config.secretKey);
   const store = new Store(config.dataDir, box, { timezone: config.timezone });
+  const notifications = new NotificationService({
+    store, config, fetchImpl: options.fetchImpl, now: options.notificationNow, log,
+  });
   const engine = new Engine({ store, config, fetchImpl: options.fetchImpl, log });
   const scheduler = new Scheduler({ engine, store, config, log });
   engine.scheduler = scheduler;
+  engine.notifications = notifications;
+  notifications.scheduler = scheduler;
   const sessions = new Set();
   const allowedHosts = new Set([...LOOPBACK, ...(process.env.ALLOWED_HOSTS || "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean)]);
 
@@ -283,6 +289,23 @@ export function createApp(options = {}) {
       }
       store.save();
       return { settings: { ...store.settings } };
+    }],
+    ["GET", /^\/api\/notifications$/, () => notifications.view()],
+    ["PUT", /^\/api\/notifications$/, async (req, res, body) => {
+      try {
+        return await notifications.update(body);
+      } catch (error) {
+        if (error instanceof TypeError) throw bad(error.message);
+        throw error;
+      }
+    }],
+    ["POST", /^\/api\/notifications\/test$/, async (req, res, body) => {
+      try {
+        return await notifications.test(body.channel);
+      } catch (error) {
+        if (error instanceof TypeError) throw bad(error.message);
+        throw error;
+      }
     }],
     ["POST", /^\/api\/sites\/probe$/, async (req, res, body) => {
       const gateway = body.gateway === "auto" ? "auto" : body.gateway;
@@ -502,7 +525,7 @@ export function createApp(options = {}) {
     });
   });
 
-  return { server, store, engine, scheduler, config };
+  return { server, store, engine, scheduler, notifications, config };
 }
 
 async function main() {

@@ -64,11 +64,29 @@ Activity event: `{ id, at, accountId, siteId, kind, ok, message }` (newest first
 | POST | /api/accounts/:id/login | – | `{ account }` (password re-login; token mode refreshes) |
 | POST | /api/accounts/:id/refresh | – | `{ account }` |
 | POST | /api/checkin-all | – | `202 { batch }` (runs in background) |
+| GET | /api/notifications | – | `{ channels, events }` (secret fields are only `has*` booleans) |
+| PUT | /api/notifications | `{ channels?, events? }` | `{ channels, events }`; secret fields are write-only, omitted or empty values preserve them, `null` clears them |
+| POST | /api/notifications/test | `{ channel: "webhook" | "telegram" | "bark" }` | `{ ok, channel, message }`; sends a test using the saved channel configuration |
 
 `meta = { version, now, timezone, authRequired, authed }`. When `authRequired && !authed`,
 every other endpoint answers 401 `AUTH_REQUIRED` and `/api/state` returns only `{ meta }`.
 
 `settings = { timezone }` (IANA name, default `Asia/Shanghai`).
+
+`notifications.channels` supports `webhook`, `telegram`, and `bark`. A partial PUT accepts `webhook: { enabled?, url?, headers? }`, `telegram: { enabled?, botToken?, chatId? }`, and `bark: { enabled?, serverUrl?, deviceKey? }`. Webhook `headers` is an optional string-to-string JSON object (including Authorization when needed); routing, cookie and connection-control headers are rejected. URLs require HTTPS (HTTP loopback is accepted for synthetic testing), reject embedded credentials and fragments, and only Webhook accepts a query. Telegram always uses `https://api.telegram.org`. All secret fields, including the Webhook URL, headers, Bot Token, Chat ID and Device Key, are encrypted in `state.json` and never returned. Omitted or empty secret values preserve them; `null` clears them. The public response is:
+
+```json
+{
+  "channels": {
+    "webhook": { "enabled": false, "hasUrl": false, "hasHeaders": false },
+    "telegram": { "enabled": false, "hasBotToken": false, "hasChatId": false },
+    "bark": { "enabled": false, "serverUrl": "", "hasDeviceKey": false }
+  },
+  "events": { "failure": true, "attention": true, "dailySummary": false, "summaryTime": "20:00" }
+}
+```
+
+`events.failure` notifies check-in failures and `events.attention` notifies accounts requiring human action during check-in, status, verification, login or renewal. The same account and safe reason are deduplicated per channel for six hours across restart. Delivery attempts are persisted before sending; an uncertain or rejected attempt is not retried within the window. `events.dailySummary` enables one summary per channel/local date after `summaryTime` in `settings.timezone` and after pending scheduled runs/retries. The summary uses each account's latest scheduled result (not manual/batch runs or truncated activity), counts attention/unavailable as failed, and includes failure reasons. Private aggregates/receipts retain eight local dates. Tests work with saved configurations even when their automatic-delivery toggle is off and return `{ ok: false, channel, message }` on delivery failure. Validation errors return 400 without partially applying the patch. Automatic delivery cannot change account operation results. All delivery uses the existing bounded JSON client: redirects are rejected and HTTPS certificate verification remains enabled.
 
 `batch = { running: bool, total, done, startedAt, finishedAt, results: [{ accountId, result, message }] }`.
 

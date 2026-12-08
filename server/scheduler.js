@@ -153,5 +153,6 @@ export class Scheduler {
       this.lastSweep = now;
       await this.engine.sweep().catch((error) => this.log.error(`[renew] ${error.message}`));
     }
+    await this.engine.notifications?.tick(now);
   }
 }

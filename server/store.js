@@ -6,7 +6,7 @@ const MAX_ACTIVITY = 200;
 const MAX_HISTORY = 30;
 
 function emptyState(timezone) {
-  return { version: 1, settings: { timezone }, sites: [], accounts: [], activity: [] };
+  return { version: 1, settings: { timezone }, sites: [], accounts: [], activity: [], notifications: {} };
 }
 
 /**
