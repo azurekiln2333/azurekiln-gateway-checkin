@@ -58,18 +58,21 @@ export function parseClock(value) {
 
 /**
  * Next run strictly after `now`: today's HH:MM (plus a random delay of
- * 0..jitter minutes) if still ahead, otherwise tomorrow's.
+ * 0..jitter minutes) if still ahead, otherwise tomorrow's. After a run, skip
+ * nominal times at or before its due time, including runs delayed past midnight.
  */
-export function nextRunAt(clock, timeZone, now = Date.now(), jitterMinutes = 0, random = Math.random) {
+export function nextRunAt(clock, timeZone, now = Date.now(), jitterMinutes = 0, random = Math.random, { previousRunAt = -Infinity } = {}) {
   const time = parseClock(clock);
   if (!time) return null;
   const jitterMs = Math.floor(random() * (Math.max(0, jitterMinutes) + 1)) * 60000;
   const today = zonedParts(now, timeZone);
   for (let add = 0; add < 3; add += 1) {
     const date = new Date(Date.UTC(today.year, today.month - 1, today.day + add));
-    const at = zonedToUtc({
+    const scheduledAt = zonedToUtc({
       year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), ...time,
-    }, timeZone) + jitterMs;
+    }, timeZone);
+    if (scheduledAt <= previousRunAt) continue;
+    const at = scheduledAt + jitterMs;
     if (at > now) return at;
   }
   return null;
@@ -108,11 +111,12 @@ export class Scheduler {
     this.timers = [];
   }
 
-  reschedule(account, { save = true, after = Date.now() } = {}) {
+  reschedule(account, { save = true, after = Date.now(), previousRunAt } = {}) {
     if (!account.schedule?.enabled || account.enabled === false) {
       account.nextRunAt = null;
     } else {
-      const at = nextRunAt(account.schedule.time, this.store.settings.timezone, after, account.schedule.jitter || 0);
+      const at = nextRunAt(account.schedule.time, this.store.settings.timezone, after,
+        account.schedule.jitter || 0, Math.random, { previousRunAt });
       account.nextRunAt = at ? new Date(at).toISOString() : null;
     }
     account.retry = 0;
@@ -126,10 +130,11 @@ export class Scheduler {
 
   async tick() {
     const now = Date.now();
-    const due = this.store.accounts.filter((account) => account.enabled !== false
-      && account.schedule?.enabled && account.nextRunAt && Date.parse(account.nextRunAt) <= now
-      && !this.running.has(account.id));
-    for (const account of due) {
+    for (const account of [...this.store.accounts]) {
+      // Another tick can advance this account while this tick awaits an earlier one.
+      const previousRunAt = Date.parse(account.nextRunAt);
+      if (account.enabled === false || !account.schedule?.enabled
+          || !(previousRunAt <= now) || this.running.has(account.id)) continue;
       this.running.add(account.id);
       try {
         const updated = await this.engine.checkin(account.id, "schedule");
@@ -140,12 +145,12 @@ export class Scheduler {
           account.retry = retry + 1;
           await this.store.save();
         } else {
-          await this.reschedule(account);
+          await this.reschedule(account, { previousRunAt });
         }
       } catch (error) {
         this.log.error(`[scheduler] ${account.id}: ${error.message}`);
         if (error.code === "STORE_WRITE_FAILED") throw error;
-        await this.reschedule(account);
+        await this.reschedule(account, { previousRunAt });
       } finally {
         this.running.delete(account.id);
       }
