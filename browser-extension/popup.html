@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>网关签到验证批准</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+  <h1>网关签到 · 人机验证</h1>
+  <p id="status" role="status">正在检查当前页面…</p>
+  <dl id="binding" hidden>
+    <dt>面板</dt><dd id="panel"></dd>
+    <dt>上游</dt><dd id="site"></dd>
+    <dt>账号绑定</dt><dd id="account"></dd>
+    <dt>原操作 / 验证</dt><dd id="operation"></dd>
+    <dt>单次请求</dt><dd id="nonce"></dd>
+  </dl>
+  <p>仅批准这里显示的文档和一次操作。不会读取上游密码、Cookie 或原验证结果，也不会提交上游页面表单。</p>
+  <button id="approve" type="button" hidden></button>
+  <button id="cancel" type="button" hidden>取消本次验证</button>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
