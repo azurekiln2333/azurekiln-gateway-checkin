@@ -1,6 +1,5 @@
 import { reactive } from "vue";
 import { api, onUnauthorized } from "./api.js";
-import { dayKey } from "./format.js";
 
 export const state = reactive({
   ready: false,
@@ -100,23 +99,24 @@ export function siteOf(account) {
   return state.sites.find((site) => site.id === account.siteId) || null;
 }
 
-/** Status is stale once its reset time passed or it was read on an earlier day. */
-export function freshStatus(account) {
+/** A real upstream reset is authoritative; unknown site clocks use a short cache. */
+export function freshStatus(account, now = Date.now()) {
   const status = account.status;
-  if (!status || !account.statusAt) return null;
-  const tz = state.settings.timezone;
-  if (status.nextResetAt && Date.now() >= Date.parse(status.nextResetAt)) return null;
-  if (!status.nextResetAt && dayKey(Date.parse(account.statusAt), tz) !== dayKey(Date.now(), tz)) return null;
-  return status;
+  const readAt = Date.parse(account.statusAt || "");
+  if (!status || !Number.isFinite(readAt) || now < readAt) return null;
+  const resetAt = Date.parse(status.nextResetAt || "");
+  if (Number.isFinite(resetAt)) return now < resetAt ? status : null;
+  // Day keys are history, not timezone declarations. Comparing them to panel
+  // midnight either extends stale check-ins or invalidates a fresh site result.
+  return now - readAt < 60000 ? status : null;
 }
 
 export function checkedToday(account) {
   const status = freshStatus(account);
-  if (status?.checkedIn) return true;
-  const run = account.lastRun;
-  if (!run || !["success", "already"].includes(run.result)) return false;
-  const tz = state.settings.timezone;
-  return dayKey(Date.parse(run.at), tz) === dayKey(Date.now(), tz) && !status;
+  if (status) return Boolean(status.checkedIn);
+  // Without a fresh status the local clock alone must not claim a done check-in:
+  // the site no longer confirms it, so the card offers the action again.
+  return false;
 }
 
 onUnauthorized(() => {

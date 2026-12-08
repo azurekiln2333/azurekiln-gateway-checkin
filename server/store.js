@@ -5,6 +5,7 @@ import { SecretScope } from "./http.js";
 const SECRET_FIELDS = ["password", "totp", "accessToken", "refreshToken", "cookies", "sessionId"];
 const MAX_ACTIVITY = 200;
 const MAX_HISTORY = 30;
+const MAX_CHECKINS = 60;
 
 function emptyState(timezone) {
   return { version: 1, settings: { timezone }, sites: [], accounts: [], activity: [] };
@@ -230,6 +231,18 @@ export class Store {
       { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at, accountId: account.id, siteId: account.siteId, kind, ok, message },
       ...this.state.activity,
     ].slice(0, MAX_ACTIVITY);
+  }
+
+  /**
+   * Confirmed check-in timeline, independent of the rolling history buffer.
+   * Only successes are appended, so the drawer can draw a calendar from it.
+   */
+  markCheckin(account, { at, periodKey = "", rewardText = null }) {
+    account.checkins = [
+      { at, ok: true, periodKey: String(periodKey || "").slice(0, 32), rewardText },
+      ...(account.checkins || []),
+    ].slice(0, MAX_CHECKINS);
+    account.lastCheckedInAt = at;
   }
 }
 

@@ -8,7 +8,7 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 
 服务只有两个网关：`sub2api` 和 `newapi`。数据层级固定为 **网关 → 站点 → 账号**：`Site.gateway` 归属网关，`Account.siteId` 归属站点。站点地址、会话和账号秘密按站点隔离。
 
-密码、TOTP 密钥、Access Token、Refresh Token 和 Cookie 是只写秘密：API 永远不返回明文，只返回 `account.has.*` 布尔值。
+密码、TOTP 密钥、Access Token、Refresh Token 和 Cookie 是只写秘密：普通 API 不返回明文，只返回 `account.has.*` 布尔值；只有用户明确请求的 `GET /api/export` 返回可移植凭据文件。
 
 ## 公共类型
 
@@ -38,6 +38,7 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
     // New API
     checkinEnabled?: boolean,
     powEnabled?: boolean,
+    powMode?: "replace" | "supplement" | "fallback" | "",
     loginCheckin?: boolean
   }
 }
@@ -220,10 +221,10 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 ```text
 {
   siteId?: string,              // 创建时必填；更新时不能改变账号所属站点
-  label?: string,               // 最多 40 个字符
+  label?: string,               // 最多 60 个字符
   enabled?: boolean,
   authMode?: "password" | "token",
-  username?: string,             // Sub2API 为邮箱，New API 为用户名；最多 254 个字符
+  username?: string,             // Sub2API 邮箱 trim/254；New API 原样 1–8192（含空白）
   userId?: string | number,      // 数字字符串，最多 20 位
   password?: string | null,      // 省略或空字符串保持；null 清除
   totp?: string | null,          // Base32 或 otpauth://；null 清除
@@ -234,6 +235,8 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
     time?: "HH:MM",
     jitter?: integer             // 0–120 分钟
   },
+  code?: string,                // 临时验证码或恢复码，不持久化
+  turnstile?: string,            // 单次验证答案，不持久化
   verify?: boolean
 }
 ```
@@ -258,7 +261,26 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 | `POST` | `/api/accounts/:id/refresh` | 无 | `{ account, ok, message }` |
 | `POST` | `/api/checkin-all` | 无 | HTTP `202`，`{ batch }`；后台按启用账号顺序执行 |
 
-`status`、`login` 和 `refresh` 的 HTTP 响应通常仍为 `200`，上游操作失败时通过响应中的 `ok: false` 和 `message` 表示，并返回最新 `account` 视图。`login.code` 只接受 6–8 位数字，用于完成暂存的两步验证流程；不传时执行新登录或强制续期逻辑。`checkin` 先读取状态，只在 `canCheckin` 时提交一次，并在成功后再次读取状态；已签到、不可签到和失败结果记录在 `account.lastRun`。临时错误不会盲目重复提交。
+`status`、`login` 和 `refresh` 的 HTTP 响应通常仍为 `200`，上游操作失败时通过响应中的 `ok: false` 和 `message` 表示，并返回最新 `account` 视图。`code` 接受验证器验证码或恢复码，trim 后匹配 `[A-Za-z0-9][A-Za-z0-9-]{3,62}`；非法输入在任何上游/持久化操作前返回 400。错误码保留未过期 pending，成功由适配器清除。`checkin` 先读取状态，只在 `canCheckin` 时提交一次，并在成功后再次读取状态；已签到、不可签到和失败结果记录在 `account.lastRun`。临时错误不会盲目重复提交。
+
+## 账号对齐：临时操作、明细和迁移
+
+所有保存、登录、续期、签到及临时操作只接受一个可选 `turnstile`（trim 后最多 4096 字符，不含空白或控制字符）。它只进入 `ctx.creds.turnstile`，受保护 POST 消费后不恢复；每次 login/2FA/checkin 要分别取得新答案。普通状态、活动和磁盘中不包含答案。
+
+| 方法 | 路径 | 请求 / 返回 |
+| --- | --- | --- |
+| POST | `/api/accounts/preview` | AccountInput + siteId；`{status,ok,message,needCode,needTurnstile,turnstileKind}` |
+| POST | `/api/accounts/checkin-once` | 同上；另含 `rewardText,checkedInAt` |
+| GET | `/api/export` | 显式下载含明文凭据的 v2 JSON |
+| POST | `/api/import` | `{file:JSON字符串,policy?:"skip"或"replace"}`；`{added,updated,skipped,total}` |
+
+临时操作不保存账号、活动、history 或 state.json。五分钟/64 槽的进程内续接绑定管理会话（无密码时为 HttpOnly SameSite=Strict 的 `gc_ephemeral` Cookie）+网关+规范站点+原凭据；`code/turnstile` 不属于绑定。保持原凭据继续错误码或新的单次验证；已完成的登录不为签到答案重跑。一次签到完成即丢弃该绑定，不清其他绑定。临时 site 是深拷贝，路由能力学习不更改 live/disk site。容量耗尽返回 `503 EPHEMERAL_CAPACITY`。
+
+Account 公共视图另含 `needTurnstile:boolean,turnstileKind:"login"|"checkin"|null`、`checkins:[{at,day,periodKey,rewardText}]`（最近30天）和 `lastCheckedInAt`。Status 另含站点月记录 `monthRecords:[{date,rewardText}]` 和 `lastCheckinDate`。本地只为观察到的成功填写缺失 `checkedInAt`；未知 period/reset 保留 null，不按面板午夜伪造。真实 reset 决定新鲜度，未知站点时钟使用60秒资格缓存；历史日历仍保留。Batch 每条另含 siteId/label/siteName/gateway/currentLabel/rewardText/at。
+
+导出结构为 `{format:"gateway-checkin-accounts",version:2,exportedAt,accounts:[{provider:"chatflows"|"newapi",site,id,name,email,username,auth_mode,user_id?,password?,token?,refresh_token?,totp?}]}`。保留两网关两种模式及所有配置的密码/TOTP/访问/刷新能力，不导出 Cookie/sessionId/pending。密码与 New API 用户名保留1–8192原字符（含空白），备注60；支持原始legacy v2字段。真实 v1 浏览器迁移保留 `chatflows-checkin.accounts.v1` 原值作为回滚备份；v2成功清理行为不变。
+
+导入整体校验后才取 structure→排序账号锁，按 live 身份重算重复匹配；1000账号/2MiB上限，任一非法不写。优先同站点已知上游ID，冲突ID不合并，其他用兼容用户名/local ID。skip 保持现有对象/重试/计划；replace 清 identity/session/mark/pending，保计划/重试；仅新增初始化计划。`Store.commitAccounts` FIFO durable rename 后才发布，保同ID引用；失败不发布或清pending，无swap-before-save fallback。POST/PUT/DELETE/site写与timezone重排共用structure锁；timezone不等待运行中账号锁。PUT用纯draft比较解密值，仅语义变化验证/重排，投影在本次exclusive释放后。
 
 ### 页面和静态资源
 
@@ -277,6 +299,12 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 
 上游 Turnstile 登录/签到拒绝映射为 `attention`，附带 `needTurnstile: true` 和 `turnstileKind: "login" | "checkin"`；Sub2API 的已验证接线仅用于登录，不猜测未发现的签到验证码字段。公共 `info.turnstileSiteKey` 来自上游公开 `turnstile_site_key`，非字符串返回空串；不含答案或上游私钥，也不代表 Cloudflare 授权当前面板 hostname。仅提供粘贴输入不能宣告真实验证窗口验收完成。
 
-真实验证窗口可采用上游授权的面板域名、原站支持的回传握手，或已获用户批准的原站轻量扩展辅助；公开 key、粘贴输入或 synthetic widget 均不是实际验收证明。扩展由账号对齐分支实现，使用现有浏览器、不打包浏览器内核，只回传绑定操作的新鲜答案，不读取账号、Cookie 或存储。Runanytime 原签到 callback 会立即执行 PoW/POST，扩展不得触发它；跨 IP/会话接受及 PoW 仍需真实用户完成或上游证据。
+真实验证窗口可采用上游授权的面板域名、原站支持的回传握手，或已获用户批准的原站轻量扩展辅助；公开 key、粘贴输入或 synthetic widget 均不是实际验收证明。当前采用轻量 MV3 扩展：仅 `activeTab` + `scripting`、无 `host_permissions`，使用现有浏览器、不打包浏览器内核。面板和 normal 原站窗口分别要求一次真实工具栏批准；原站 `/login` 仅渲染扩展自己的组件/回调，通过执行脚本 IPC 交回绑定操作的新鲜答案，不读取账号、Cookie 或存储，也不触发原表单、原签到 callback 或自动 PoW/POST。
 
-以上为适配器契约；将 route body 接到上下文和临时会话的 Engine/routes/UI 变更由账号对齐分支集成，本节不宣称本分支已有完整浏览器验证流程。适配器只将会话交给服务端内存和加密存储；前端和公共 API 不接收上游登录/刷新令牌或 Cookie。
+Web controller 的请求恰有九字段：`version,panelOrigin,pageNonce,requestNonce,accountId,action,kind,siteOrigin,siteKey`；保留精确 source/origin、document、账号/动作、nonce、公钥、120 秒绝对期限与消费后不可重放。`kind:checkin` 仅对 `https://runanytime.hxi.me` 的原操作 `checkin` / `checkin-once` 放行；Xingchi 签到及其他动作仍拒绝。取消只清验证意图，保留表单/已保存 ID；重试使用新 nonce、新答案，同一原操作续接而非重复创建或重新登录。
+
+New API 的 `powEnabled` 与已识别 `powMode` 决定是否获取 `GET /api/user/pow/challenge?action=checkin`。服务端在原 CookieJar/用户会话上取得新 `challenge_id,prefix,difficulty`，用有界 worker 计算 `SHA-256(TextEncoder(prefix + 八位小写十六进制nonce))` 前导零位证明，再向唯一签到 POST 附加 `pow_challenge` / `pow_nonce` 和当次可选 `turnstile`。本地操作期限从 challenge GET 前开始，不捏造上游 TTL；每个挑战最多一次 POST。签到 callback 的 auth 失败不强制重登录或自动重跑挑战/POST；不确定结果只查状态，下一次显式操作另取新挑战。
+
+`e2e/runanytime-checkin.spec.js` 的五个场景覆盖真实构建页面、面板 HTTP/Engine/适配器和真实有界 PoW worker，只有上游响应及扩展最终回传为 synthetic；独立 WebCrypto 校验实际 proof，断言初始请求、login A/checkin B、取消/新 C、Cookie 会话保持及临时操作零 Store.save/live/disk 变化。它们不证明已安装扩展或真实 Cloudflare 用户完成。安装版双批准测试另行验收；真实用户挑战与跨 IP/会话接受仍未验收。
+
+适配器只将会话交给服务端内存和加密存储；前端和公共 API 不接收上游登录/刷新令牌或 Cookie。
