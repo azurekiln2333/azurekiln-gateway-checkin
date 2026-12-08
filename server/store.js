@@ -32,14 +32,19 @@ export class Store {
   }
 
   /** Snapshot at execution so an older queued save cannot overwrite a commit. */
-  save({ notificationConfig } = {}) {
+  save({ notificationConfig, notificationReceipt } = {}) {
     const candidate = notificationConfig === undefined ? null : JSON.parse(JSON.stringify({
       channels: notificationConfig.channels, events: notificationConfig.events,
     }));
+    const receipt = notificationReceipt === undefined ? null : { ...notificationReceipt };
     const write = this.writing.then(() => {
-      const state = candidate ? {
+      const notifications = this.state.notifications;
+      const state = candidate || receipt ? {
         ...this.state,
-        notifications: { ...this.state.notifications, ...candidate },
+        notifications: {
+          ...notifications, ...candidate,
+          ...(receipt ? { [receipt.kind]: { ...notifications[receipt.kind], [receipt.key]: receipt.at } } : {}),
+        },
       } : this.state;
       const snapshot = JSON.stringify(state, null, 2);
       const temp = `${this.file}.${process.pid}.tmp`;
@@ -54,6 +59,7 @@ export class Store {
       // Only the explicitly committed fields publish after atomic replacement.
       // Keep the live notification object and its receipts/aggregates connected.
       if (candidate) Object.assign(this.state.notifications, candidate);
+      if (receipt) this.state.notifications[receipt.kind][receipt.key] = receipt.at;
     });
     this.writing = write.catch(() => {});
     return write;

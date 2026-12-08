@@ -214,8 +214,7 @@ export class NotificationService {
           const last = this.state.dedup[key];
           if (last !== undefined && at - last < SIX_HOURS) continue;
           // Persist before sending: an uncertain delivery must not be repeated.
-          this.state.dedup[key] = at;
-          await this.store.save();
+          await this.store.save({ notificationReceipt: { kind: "dedup", key, at } });
           await this.sendChannel(channel, payload);
         }
       }
@@ -276,8 +275,7 @@ export class NotificationService {
       const payload = { event: "dailySummary", title: "网关签到 · 每日汇总", message, at: new Date(now).toISOString(), summary };
       for (const channel of CHANNELS) {
         if (!this.state.channels[channel].enabled || this.state.sent[`${channel}:${date}`] !== undefined) continue;
-        this.state.sent[`${channel}:${date}`] = now;
-        await this.store.save();
+        await this.store.save({ notificationReceipt: { kind: "sent", key: `${channel}:${date}`, at: now } });
         await this.sendChannel(channel, payload);
       }
       this.prune(now);

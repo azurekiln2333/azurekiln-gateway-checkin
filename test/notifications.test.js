@@ -411,3 +411,69 @@ test("Store config candidate is detached and rename failure leaves committed sta
   assert.equal(h.app.notifications.view().events.summaryTime, "22:00");
   assert.equal(harness({ dataDir: h.dataDir }).app.notifications.view().events.summaryTime, "22:00");
 });
+
+test("failed durable alert reservation sends nothing and remains eligible after restart", async (t) => {
+  const h = harness();
+  await h.app.notifications.update(webhookOnly());
+  const entry = account(h.app);
+  entry.lastRun = { message: "synthetic failure" };
+  const original = h.app.store.save.bind(h.app.store);
+  let fail = true;
+  t.mock.method(h.app.store, "save", async (options) => {
+    if (options?.notificationReceipt && fail) {
+      fail = false;
+      throw Object.assign(new Error("synthetic disk failure"), { code: "STORE_WRITE_FAILED" });
+    }
+    return original(options);
+  });
+  h.app.notifications.enqueueResult(entry, "failed");
+  await h.app.notifications.flush();
+  assert.equal(h.deliveries.length, 0);
+  assert.deepEqual(h.app.notifications.state.dedup, {});
+  await h.app.store.save();
+  const restarted = harness({ dataDir: h.dataDir });
+  restarted.mode.delivery = "throw";
+  const restored = restarted.app.store.account(entry.id);
+  restarted.app.notifications.enqueueResult(restored, "failed");
+  restarted.app.notifications.enqueueResult(restored, "failed");
+  await restarted.app.notifications.flush();
+  assert.equal(restarted.deliveries.length, 1, "concurrent same reason gets one actual attempt");
+  const again = harness({ dataDir: h.dataDir });
+  again.app.notifications.enqueueResult(again.app.store.account(entry.id), "failed");
+  await again.app.notifications.flush();
+  assert.equal(again.deliveries.length, 0, "a network failure retains its durable suppression");
+});
+
+test("failed daily reservation remains eligible and config commits retain receipts", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T12:00:00Z") });
+  const h = harness();
+  await h.app.notifications.update({ ...webhookOnly(), events: { failure: false, dailySummary: true, summaryTime: "20:00" } });
+  const entry = account(h.app);
+  h.app.notifications.enqueueResult(entry, "success", "schedule");
+  await h.app.notifications.flush();
+  const rename = fs.renameSync;
+  let fail = true;
+  t.mock.method(fs, "renameSync", (...args) => {
+    if (args[1] === h.app.store.file && fail) {
+      fail = false;
+      throw Object.assign(new Error("synthetic disk failure"), { code: "EIO" });
+    }
+    return rename(...args);
+  });
+  await h.app.notifications.tick();
+  assert.equal(h.deliveries.length, 0);
+  assert.deepEqual(h.app.notifications.state.sent, {});
+  await h.app.store.save();
+  const restarted = harness({ dataDir: h.dataDir });
+  await Promise.all([
+    restarted.app.notifications.tick(),
+    restarted.app.notifications.update({ events: { attention: false } }),
+  ]);
+  assert.equal(restarted.deliveries.length, 1);
+  assert.equal(restarted.app.notifications.state.sent["webhook:2026-12-08"], Date.now());
+  assert.equal(restarted.app.notifications.view().events.attention, false);
+  assert.equal(restarted.app.notifications.state.daily["2026-12-08"][entry.id].result, "success");
+  const again = harness({ dataDir: h.dataDir });
+  await again.app.notifications.tick();
+  assert.equal(again.deliveries.length, 0);
+});
