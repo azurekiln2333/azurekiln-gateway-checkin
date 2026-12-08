@@ -17,10 +17,11 @@ function fakeFetch(routes) {
     const url = new URL(input);
     const key = `${init.method || "GET"} ${url.pathname}`;
     const body = init.body ? JSON.parse(init.body) : undefined;
+    const headers = Object.fromEntries(Object.entries(init.headers || {}).map(([name, value]) => [name.toLowerCase(), value]));
     calls.push({ key, body, url });
     const handler = routes[key];
     if (!handler) return json(404, { message: "not found" });
-    return handler({ url, body, headers: init.headers || {} });
+    return handler({ url, body, headers });
   };
   return { fetchImpl, calls };
 }
@@ -38,12 +39,22 @@ function tempApp(fetchImpl) {
 async function listen(app) {
   await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
   const { port } = app.server.address();
+  const cookies = new Map();
   const call = async (method, pathname, body) => {
+    const headers = body === undefined ? {} : { "Content-Type": "application/json" };
+    if (cookies.size) headers.Cookie = [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
     const response = await fetch(`http://127.0.0.1:${port}${pathname}`, {
       method,
-      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+    for (const cookie of response.headers.getSetCookie()) {
+      const [pair] = cookie.split(";");
+      const [name, ...parts] = pair.split("=");
+      const value = parts.join("=");
+      if (value) cookies.set(name, value);
+      else cookies.delete(name);
+    }
     return { response, status: response.status, data: await response.json() };
   };
   return { call, close: () => new Promise((resolve) => app.server.close(resolve)) };
@@ -129,8 +140,67 @@ test("preview rejects an incomplete credential set before calling upstream", asy
   }
 });
 
-test("one-off check-in signs in and checks in without saving anything", async () => {
-  const site = turnstileNewApi();
+/** New API site that requires Turnstile on login and check-in. */
+function turnstileSite() {
+  const state = { checkedIn: false, accepted: [], used: new Set(), loginTurnstile: "", checkinTurnstile: "" };
+  const user = { id: 21, username: "carol", email: "carol@example.invalid", quota: 1000000 };
+  const authed = (headers) => Boolean(headers.cookie?.includes("session=ts-1")) && headers["new-api-user"] === "21";
+  const month = () => {
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit" })
+      .formatToParts(new Date());
+    return `${parts.find((part) => part.type === "year").value}-${parts.find((part) => part.type === "month").value}`;
+  };
+  const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date());
+  const routes = {
+    "GET /api/status": () => json(200, {
+      success: true, data: { system_name: "Turnstile Site", quota_per_unit: 500000, turnstile_check: true },
+    }),
+    "GET /api/user/login/encryption-key": () => json(404, { success: false, message: "not found" }),
+    "POST /api/user/login": ({ url, body }) => {
+      const token = url.searchParams.get("turnstile") || "";
+      if (!token) return json(200, { success: false, message: "Turnstile token is empty" });
+      if (body.username !== "carol" || body.password !== "secret") {
+        return json(200, { success: false, message: "用户名或密码错误" });
+      }
+      if (state.used.has(token)) return json(200, { success: false, message: "Turnstile verification failed" });
+      state.loginTurnstile = token;
+      state.used.add(token);
+      state.accepted.push(token);
+      return json(200, { success: true, message: "", data: user }, ["session=ts-1; Path=/; HttpOnly; Max-Age=2592000"]);
+    },
+    "GET /api/user/self": ({ headers }) => (authed(headers)
+      ? json(200, { success: true, data: user })
+      : json(401, { success: false, message: "未登录" })),
+    "GET /api/user/checkin": ({ url, headers }) => {
+      if (!authed(headers)) return json(401, { success: false, message: "未登录" });
+      if (url.searchParams.get("month") !== month()) return json(400, { success: false, message: "month is required" });
+      return json(200, {
+        success: true,
+        data: {
+          enabled: true, min_quota: 100000, max_quota: 500000,
+          stats: { checked_in_today: state.checkedIn, records: state.checkedIn ? [{ checkin_date: today(), quota_awarded: 250000 }] : [] },
+        },
+      });
+    },
+    "POST /api/user/checkin": ({ url, headers }) => {
+      if (!authed(headers)) return json(401, { success: false, message: "未登录" });
+      const token = url.searchParams.get("turnstile") || "";
+      if (!token) return json(200, { success: false, message: "Turnstile token is empty" });
+      // The real middleware verifies each response once, so a value already used
+      // by a login is spent; only a fresh answer can pass.
+      if (state.used.has(token)) return json(200, { success: false, message: "Turnstile verification failed, please refresh and try again!" });
+      state.used.add(token);
+      state.checkinTurnstile = token;
+      state.accepted.push(token);
+      state.checkedIn = true;
+      return json(200, { success: true, message: "Check-in successful", data: { quota_awarded: 250000, checkin_date: today() } });
+    },
+  };
+  return { routes, state };
+}
+
+test("one-off check-in logs in and checks in without saving anything", async () => {
+  const site = turnstileSite();
   const { fetchImpl, calls } = fakeFetch(site.routes);
   const { app, dataDir } = tempApp(fetchImpl);
   const http = await listen(app);
@@ -140,18 +210,36 @@ test("one-off check-in signs in and checks in without saving anything", async ()
     });
     const before = fs.existsSync(path.join(dataDir, "state.json"))
       ? fs.readFileSync(path.join(dataDir, "state.json"), "utf8") : "";
+
+    // One human verification per upstream POST: the login answer is spent by the
+    // login call, so the check-in needs its own second answer.
+    const first = await http.call("POST", "/api/accounts/checkin-once", {
+      siteId: created.id, authMode: "password", username: "carol", password: "secret", turnstile: "once-login-only",
+    });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(first.data.ok, false, "a spent answer cannot also sign the check-in");
+    assert.equal(first.data.needTurnstile, true, "the caller is told a fresh human answer is required");
+    assert.equal(first.data.turnstileKind, "checkin");
+    const firstCheckins = calls.filter((call) => call.key === "POST /api/user/checkin");
+    assert.equal(firstCheckins.length, 1);
+    assert.equal(firstCheckins[0].url.searchParams.get("turnstile"), null, "the spent login answer is never reused");
+
+    // Continue the same bounded browser session: only a new check-in answer is
+    // supplied; the successful login and its cookie must not be replayed.
     const once = await http.call("POST", "/api/accounts/checkin-once", {
-      siteId: created.id, authMode: "password", username: "carol", password: "secret", turnstile: "once-token",
+      siteId: created.id, authMode: "password", username: "carol", password: "secret", turnstile: "checkin-2",
     });
     assert.equal(once.status, 200, JSON.stringify(once.data));
     assert.equal(once.data.ok, true, once.data.message);
     assert.equal(once.data.status.checkedIn, true);
     assert.ok(once.data.rewardText, "the reward is reported back");
     assert.ok(once.data.checkedInAt, "the confirmation time is reported back");
-    // The one-shot token reached the upstream check-in exactly once.
+    assert.equal(site.state.loginTurnstile, "once-login-only");
+    assert.equal(calls.filter((call) => call.key === "POST /api/user/login").length, 1);
+    assert.equal(site.state.checkinTurnstile, "checkin-2");
     const checkinCalls = calls.filter((call) => call.key === "POST /api/user/checkin");
-    assert.equal(checkinCalls.length, 1);
-    assert.equal(checkinCalls[0].url.searchParams.get("turnstile"), "once-token");
+    assert.equal(checkinCalls.length, 2);
+    assert.equal(checkinCalls[1].url.searchParams.get("turnstile"), "checkin-2");
 
     // Nothing persisted: no account, no activity, unchanged state.json.
     const state = (await http.call("GET", "/api/state")).data;

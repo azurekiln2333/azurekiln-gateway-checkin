@@ -56,9 +56,10 @@ async function listen(app) {
  * arrive as the documented `?turnstile=` query parameter.
  */
 function turnstileNewApi() {
-  const state = { checkedIn: false, accepted: [], loginTurnstile: "", checkinTurnstile: "" };
+  const state = { checkedIn: false, accepted: [], used: new Set(), loginTurnstile: "", checkinTurnstile: "" };
   const user = { id: 21, username: "carol", email: "carol@example.invalid", quota: 1000000 };
-  const authed = (headers) => Boolean(headers.cookie?.includes("session=ts-1")) && headers["new-api-user"] === "21";
+  const authed = (headers) => headers["new-api-user"] === "21"
+    && (Boolean(headers.cookie?.includes("session=ts-1")) || headers.authorization === "Bearer system-token-21");
   const month = () => {
     const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit" })
       .formatToParts(new Date());
@@ -73,7 +74,8 @@ function turnstileNewApi() {
     "POST /api/user/login": ({ url, body }) => {
       const token = url.searchParams.get("turnstile") || "";
       if (!token) return json(200, { success: false, message: "Turnstile token is empty" });
-      if (token === "reused-login") return json(200, { success: false, message: "Turnstile verification failed, please refresh and try again!" });
+      if (state.used.has(token) || token === "reused-login") return json(200, { success: false, message: "Turnstile verification failed, please refresh and try again!" });
+      state.used.add(token);
       if (body.username !== "carol" || body.password !== "secret") {
         return json(200, { success: false, message: "用户名或密码错误" });
       }
@@ -105,7 +107,8 @@ function turnstileNewApi() {
       if (!authed(headers)) return json(401, { success: false, message: "未登录" });
       const token = url.searchParams.get("turnstile") || "";
       if (!token) return json(200, { success: false, message: "Turnstile token is empty" });
-      if (token === "reused-checkin") return json(200, { success: false, message: "Turnstile verification failed, please refresh and try again!" });
+      if (state.used.has(token) || token === "reused-checkin") return json(200, { success: false, message: "Turnstile verification failed, please refresh and try again!" });
+      state.used.add(token);
       state.checkinTurnstile = token;
       state.accepted.push(token);
       state.checkedIn = true;
@@ -218,9 +221,8 @@ test("status carries the cycle, check-in time, next reset, month records and las
     assert.equal(after.status.checkedIn, true);
     assert.ok(after.status.periodKey);
     assert.ok(after.status.checkedInAt, "checked-in time must be recorded locally");
-    assert.ok(after.status.nextResetAt, "next reset comes from the local daily period");
+    assert.equal(after.status.nextResetAt, null, "an unknown upstream reset stays unknown");
     assert.equal(Date.parse(after.status.checkedInAt) <= Date.now(), true);
-    assert.equal(Date.parse(after.status.nextResetAt) > Date.now(), true);
     assert.equal(after.lastCheckedInAt, after.status.checkedInAt);
   } finally {
     await http.close();
