@@ -29,8 +29,14 @@ Account
   status: Status | null, statusAt: ISO|null,
   lastRun: { at, result: "success"|"already"|"unavailable"|"failed"|"attention",
              message, rewardText: string|null, source: "manual"|"schedule"|"batch" } | null,
-  attention: string | null,      // needs human action (2FA without secret, Turnstile, wrong password)
-  history: [ { at, kind: "checkin"|"login"|"refresh"|"status", ok: bool, message } ]  // newest first, ≤30
+  attention: string | null,      // needs human action (2FA without secret, wrong password)
+  needCode: boolean,             // a stashed 2FA challenge is still pending
+  needTurnstile: boolean,        // the site demands a one-shot Turnstile check
+  turnstileKind: "login"|"checkin"|null,
+  busy: boolean,                 // a serialized action is running for this account
+  history: [ { at, kind: "checkin"|"login"|"refresh"|"status", ok: bool, message } ],  // newest first, ≤30
+  checkins: [ { at, day: "YYYY-MM-DD", periodKey, rewardText: string|null } ],  // confirmed, newest first, ≤30
+  lastCheckedInAt: ISO|null
 }
 ```
 
@@ -38,8 +44,15 @@ Status
 ```
 { checkedIn: bool, canCheckin: bool, enabled: bool,
   balanceText: string|null, todayRewardText: string|null, rewardRangeText: string|null,
-  periodKey: string|null, checkedInAt: ISO|null, nextResetAt: ISO|null, message: string|null }
+  periodKey: string|null, checkedInAt: ISO|null, nextResetAt: ISO|null, message: string|null,
+  monthRecords: [ { date: "YYYY-MM-DD", rewardText: string|null } ],  // site-published month, newest first
+  lastCheckinDate: "YYYY-MM-DD"|null }
 ```
+
+`status.periodKey`, `status.checkedInAt` and `status.nextResetAt` describe the current
+check-in cycle. When the site omits the times, the server fills them from the local
+confirmation time and the next midnight in `settings.timezone`, so the detail view always
+has something to render (missing values are shown as `—` in the UI).
 
 Activity event: `{ id, at, accountId, siteId, kind, ok, message }` (newest first, ≤200).
 
@@ -60,17 +73,48 @@ Activity event: `{ id, at, accountId, siteId, kind, ok, message }` (newest first
 | PUT | /api/accounts/:id | AccountInput (partial) | `{ account, verify }` |
 | DELETE | /api/accounts/:id | – | `{ ok: true }` |
 | POST | /api/accounts/:id/status | – | `{ account }` |
-| POST | /api/accounts/:id/checkin | – | `{ account }` |
-| POST | /api/accounts/:id/login | – | `{ account }` (password re-login; token mode refreshes) |
-| POST | /api/accounts/:id/refresh | – | `{ account }` |
+| POST | /api/accounts/:id/checkin | `{ turnstile? }` | `{ account }` |
+| POST | /api/accounts/:id/login | `{ code?, turnstile? }` | `{ account }` |
+| POST | /api/accounts/:id/refresh | `{ turnstile? }` | `{ account }` |
 | POST | /api/checkin-all | – | `202 { batch }` (runs in background) |
+| GET | /api/export | – | account file (see below) |
+| POST | /api/import | `{ file, policy? }` | `{ added, updated, skipped, total }` |
 
 `meta = { version, now, timezone, authRequired, authed }`. When `authRequired && !authed`,
 every other endpoint answers 401 `AUTH_REQUIRED` and `/api/state` returns only `{ meta }`.
 
 `settings = { timezone }` (IANA name, default `Asia/Shanghai`).
 
-`batch = { running: bool, total, done, startedAt, finishedAt, results: [{ accountId, result, message }] }`.
+`batch = { running: bool, total, done, startedAt, finishedAt, results: [{ accountId, siteId, label, siteName, gateway, currentLabel, result, message, rewardText: string|null, at }] }`.
+Each account appends one result as it is processed, which the UI shows as an expandable list.
+
+`turnstile` is an optional, single-use human-verification result (≤4096 chars, no whitespace).
+The New API server reads it from the `?turnstile=` query parameter, so the local server forwards
+it as-is to the upstream request. It is never stored, persisted or echoed back; a malformed value
+returns `400 BAD_REQUEST`. `POST`/`PUT /api/accounts` also accept the field for post-save verification.
+
+## Import and export
+
+`GET /api/export` is the only endpoint that returns plaintext credentials, and only when the user
+explicitly asks for it. The response sets `Content-Disposition: attachment` and contains:
+```
+{ format: "gateway-checkin-accounts", version: 2, exportedAt,
+  accounts: [
+    { provider: "chatflows", site: "https://ai.chatflowsai.com", id, name, email,
+      token, refresh_token? },
+    { provider: "newapi", site, id, name, email, username, password } ] }
+```
+
+`POST /api/import` validates the whole document before writing anything: `file` is the JSON text
+(≤2 MiB, ≤1000 accounts). Any invalid record, wrong format/version, or duplicate identity returns
+`400` and leaves the existing data untouched (neither memory nor `state.json` change). Mapping:
+`provider: "chatflows"` is the Sub2API gateway label (its canonical site `https://ai.chatflowsai.com`
+is used when a record omits `site`; explicit sites such as gogo/omniai are kept) and becomes a token
+account (`token` → access token, `refresh_token` → refresh token); `provider: "newapi"` creates a
+New API site per address and becomes an account-password account. Sites are created on demand and
+reused by gateway + base URL. Duplicates are matched by **site + username/user ID**:
+`policy: "skip"` (default) keeps the existing account, `policy: "replace"` overwrites it. Imported
+accounts start with the scheduled check-in disabled.
 
 AccountInput
 ```

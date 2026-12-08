@@ -14,6 +14,12 @@ import { GatewayError } from "./gateways/common.js";
 
 const VERSION = "2.0.0";
 const MAX_BODY = 64 * 1024;
+const MAX_IMPORT_BODY = 4 * 1024 * 1024;
+const MAX_TRANSFER_ACCOUNTS = 1000;
+const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
+const EXPORT_FORMAT = "gateway-checkin-accounts";
+const EXPORT_VERSION = 2;
+const CHATFLOWS_SITE = "https://ai.chatflowsai.com";
 const SESSION_COOKIE = "gc_session";
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 const MIME = {
@@ -44,6 +50,31 @@ class HttpError extends Error {
 
 const bad = (message) => new HttpError(400, "BAD_REQUEST", message);
 
+/** Optional one-shot Turnstile response; never stored, forwarded once. */
+function turnstileValue(value) {
+  if (value === undefined || value === null || value === "") return "";
+  if (typeof value !== "string") throw bad("人机验证结果格式不正确");
+  const cleaned = value.trim();
+  if (!cleaned) return "";
+  if (cleaned.length > 4096 || /\s/.test(cleaned) || /[\u0000-\u001f\u007f]/.test(cleaned)) {
+    throw bad("人机验证结果格式不正确");
+  }
+  return cleaned;
+}
+
+/**
+ * Turnstile only guards a password login. A token account has no login step, so
+ * a one-shot result is refused instead of being forwarded to an endpoint that
+ * never reads it.
+ */
+function actionTurnstile(account, body) {
+  const value = turnstileValue(body.turnstile);
+  if (value && account.authMode !== "password") {
+    throw bad("该账号使用令牌方式，无需也无法提供人机验证结果");
+  }
+  return value;
+}
+
 function send(res, status, body, headers = {}) {
   const payload = typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body);
   res.writeHead(status, {
@@ -55,13 +86,13 @@ function send(res, status, body, headers = {}) {
   res.end(payload);
 }
 
-async function readBody(req) {
+async function readBody(req, limit = MAX_BODY) {
   if (req.method === "GET" || req.method === "HEAD" || req.method === "DELETE") return {};
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, "TOO_LARGE", "请求体过大");
+    if (size > limit) throw new HttpError(413, "TOO_LARGE", "请求体过大");
     chunks.push(chunk);
   }
   if (!size) return {};
@@ -256,6 +287,245 @@ export function createApp(options = {}) {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Import / export of the portable account document (legacy v2 compatible)
+  // ---------------------------------------------------------------------------
+
+  function transferAccount(account) {
+    const site = store.site(account.siteId);
+    const secrets = store.secrets(account);
+    const entry = {
+      provider: site?.gateway === "newapi" ? "newapi" : "chatflows",
+      site: site?.baseUrl || "",
+      id: String(account.userId || account.id),
+      name: account.label || "",
+      email: account.identity?.email || "",
+    };
+    if (entry.provider === "newapi") {
+      entry.username = account.username || account.identity?.username || "";
+      entry.password = secrets.password;
+    } else {
+      entry.token = secrets.accessToken;
+      if (secrets.refreshToken) entry.refresh_token = secrets.refreshToken;
+    }
+    return entry;
+  }
+
+  /** UTF-8 byte length of the import text, bounded so a large file is refused early. */
+  function utf8Length(text) {
+    let bytes = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length
+        && text.charCodeAt(index + 1) >= 0xdc00 && text.charCodeAt(index + 1) <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else bytes += 3;
+      if (bytes > MAX_IMPORT_BYTES) return bytes;
+    }
+    return bytes;
+  }
+
+  function transferText(value, label, max, { required = false } = {}) {
+    if (typeof value !== "string") throw bad(`${label}格式不正确`);
+    if (value.length > max) throw bad(`${label}过长（最多 ${max} 个字符）`);
+    if (required && !value.trim()) throw bad(`请填写${label}`);
+    return value;
+  }
+
+  function transferSecret(value, label) {
+    if (typeof value !== "string" || !value) throw bad(`${label}格式不正确`);
+    if (value.length > 8192 || /\s/.test(value)) throw bad(`${label}格式不正确`);
+    return value;
+  }
+
+  /** Normalize one legacy record; only the documented fields survive. */
+  function transferEntry(raw, index) {
+    const prefix = `导入文件第 ${index + 1} 个账号`;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw bad(`${prefix}格式不正确`);
+    if (raw.provider !== "chatflows" && raw.provider !== "newapi") {
+      throw bad(`${prefix}的提供方不受支持（只支持 chatflows 与 newapi）`);
+    }
+    let baseUrl;
+    try {
+      // The legacy `chatflows` provider is the Sub2API gateway; its canonical
+      // site is chatflowsai, used when a record omits `site`. Explicit sites
+      // (gogo, omniai, ...) stay as given so exports round-trip.
+      const site = raw.site === undefined || raw.site === null || raw.site === "" ? null : raw.site;
+      if (!site) {
+        if (raw.provider !== "chatflows") throw new TypeError("缺少站点地址");
+        baseUrl = CHATFLOWS_SITE;
+      } else {
+        baseUrl = normalizeBaseUrl(site);
+      }
+    } catch (error) {
+      throw bad(`${prefix}的站点无效：${error.message}`);
+    }
+    const id = typeof raw.id === "number" ? String(raw.id) : raw.id;
+    if (typeof id !== "string" || !/^\d{1,20}$/.test(id) || id === "0") {
+      throw bad(`${prefix}的账号 ID 必须是正整数`);
+    }
+    const entry = {
+      provider: raw.provider,
+      baseUrl,
+      userId: id,
+      label: transferText(raw.name ?? "", "账号备注", 40),
+      email: transferText(raw.email ?? "", "账号邮箱", 254),
+    };
+    if (raw.provider === "newapi") {
+      entry.username = transferText(raw.username, "账号用户名", 254, { required: true });
+      entry.password = transferSecret(raw.password, "账号密码");
+      if (!entry.username.trim()) throw bad(`${prefix}缺少用户名`);
+    } else {
+      entry.accessToken = transferSecret(raw.token, "访问令牌");
+      entry.refreshToken = raw.refresh_token === undefined || raw.refresh_token === null || raw.refresh_token === ""
+        ? "" : transferSecret(raw.refresh_token, "刷新令牌");
+    }
+    return entry;
+  }
+
+  /** Validate the whole document; nothing is written before this succeeds. */
+  function parseTransfer(body) {
+    if (typeof body.file !== "string") throw bad("导入内容必须是 JSON 字符串");
+    if (utf8Length(body.file) > MAX_IMPORT_BYTES) throw bad("导入文件超过 2 MiB 上限，未导入任何账号");
+    let document;
+    try {
+      document = JSON.parse(body.file);
+    } catch {
+      throw bad("导入文件不是有效的 JSON，未导入任何账号");
+    }
+    if (!document || typeof document !== "object" || Array.isArray(document)) {
+      throw bad("导入文件结构无效，未导入任何账号");
+    }
+    if (document.format !== EXPORT_FORMAT) {
+      throw bad(`导入文件格式不受支持（需要 format "${EXPORT_FORMAT}"），未导入任何账号`);
+    }
+    if (document.version !== EXPORT_VERSION) {
+      throw bad(`导入文件版本不受支持（需要 version ${EXPORT_VERSION}），未导入任何账号`);
+    }
+    if (!Array.isArray(document.accounts)) throw bad("导入文件缺少账号数组，未导入任何账号");
+    if (document.accounts.length > MAX_TRANSFER_ACCOUNTS) {
+      throw bad(`导入文件不能超过 ${MAX_TRANSFER_ACCOUNTS} 个账号，未导入任何账号`);
+    }
+    const entries = document.accounts.map((raw, index) => {
+      try {
+        return transferEntry(raw, index);
+      } catch (error) {
+        if (error instanceof HttpError) throw bad(`${error.message}，未导入任何账号`);
+        throw error;
+      }
+    });
+    const seen = new Set();
+    for (const entry of entries) {
+      const identity = JSON.stringify([entry.provider, entry.baseUrl, entry.userId]);
+      if (seen.has(identity)) throw bad("导入文件包含重复的账号身份（提供方 + 站点 + ID），未导入任何账号");
+      seen.add(identity);
+    }
+    return entries;
+  }
+
+  /**
+   * Apply the validated import in memory, then persist once. Sites are created
+   * on demand; duplicates are matched by site plus username / user ID.
+   */
+  async function applyTransfer(entries, policy) {
+    const sites = [...store.sites];
+    const accounts = [...store.accounts];
+    const now = new Date().toISOString();
+    const findSite = (gateway, baseUrl) => sites.find((site) => site.gateway === gateway && site.baseUrl === baseUrl) || null;
+    const ensureSite = (gateway, baseUrl) => {
+      const existing = findSite(gateway, baseUrl);
+      if (existing) return existing;
+      const site = {
+        id: randomId("site"), gateway, baseUrl,
+        name: new URL(baseUrl).hostname.slice(0, 40), info: {}, createdAt: now,
+      };
+      sites.push(site);
+      return site;
+    };
+    /** Duplicate identity: gateway + base URL + username / user ID. */
+    const identityOf = (siteId, username, userId) => {
+      const site = sites.find((item) => item.id === siteId);
+      const key = site?.gateway === "newapi" ? (username || userId) : userId;
+      return JSON.stringify([site?.gateway || "", site?.baseUrl || "", String(key || "")]);
+    };
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+    for (const entry of entries) {
+      const gateway = entry.provider === "newapi" ? "newapi" : "sub2api";
+      const site = findSite(gateway, entry.baseUrl);
+      const username = gateway === "newapi" ? entry.username : entry.email;
+      const identity = entry.email || entry.username
+        ? { userId: entry.userId, email: entry.email, username: entry.username || "" }
+        : null;
+      const key = identityOf(site?.id || "", username, entry.userId);
+      // Compare without creating a site so a skipped duplicate leaves no trace.
+      const position = accounts.findIndex((account) => identityOf(account.siteId, account.username, account.userId) === key);
+      if (position >= 0) {
+        if (policy !== "replace") {
+          skipped += 1;
+          continue;
+        }
+        // Clone instead of mutating in place: a later failure must not leave the
+        // live state half-updated.
+        const replaced = {
+          ...accounts[position],
+          label: entry.label,
+          enabled: true,
+          authMode: gateway === "newapi" ? "password" : "token",
+          username,
+          userId: entry.userId,
+          identity,
+          secrets: {},
+          session: { expiresAt: null, issuedAt: null, sessionId: "", lastRefreshAt: null, lastLoginAt: null },
+          status: null,
+          attention: null,
+          needCode: false,
+          needTurnstile: false,
+          turnstileKind: null,
+        };
+        sealTransferSecrets(replaced, entry);
+        accounts.splice(position, 1, replaced);
+        updated += 1;
+        continue;
+      }
+      if (accounts.length >= MAX_TRANSFER_ACCOUNTS) throw bad(`账号数量不能超过 ${MAX_TRANSFER_ACCOUNTS} 个`);
+      const created = ensureSite(gateway, entry.baseUrl);
+      const incoming = {
+        id: randomId("acct"),
+        siteId: created.id,
+        createdAt: now,
+        enabled: true,
+        label: entry.label,
+        authMode: gateway === "newapi" ? "password" : "token",
+        username,
+        userId: entry.userId,
+        identity,
+        secrets: {},
+        schedule: { enabled: false, time: "08:00", jitter: 0 },
+        history: [],
+      };
+      sealTransferSecrets(incoming, entry);
+      accounts.push(incoming);
+      added += 1;
+    }
+    // Only now, with everything validated and applied in memory, replace state.
+    store.state.sites = sites;
+    store.state.accounts = accounts;
+    for (const account of accounts) scheduler.reschedule(account, { save: false });
+    await store.save();
+    return { added, updated, skipped, total: accounts.length };
+  }
+
+  function sealTransferSecrets(account, entry) {
+    store.setSecrets(account, entry.provider === "newapi"
+      ? { password: entry.password, accessToken: null, refreshToken: null, cookies: null }
+      : { password: null, accessToken: entry.accessToken, refreshToken: entry.refreshToken || null, cookies: null });
+  }
+
   const routes = [
     ["GET", /^\/api\/health$/, () => ({ ok: true, version: VERSION })],
     ["POST", /^\/api\/auth\/login$/, async (req, res, body) => {
@@ -399,26 +669,31 @@ export function createApp(options = {}) {
       return { account: engine.view(store.account(id)), ok, message };
     }],
     ["POST", /^\/api\/accounts\/([\w-]+)\/checkin$/, async (req, res, body, [, id]) => {
-      if (!store.account(id)) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      return { account: engine.view(await engine.checkin(id, "manual")) };
+      const account = store.account(id);
+      if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
+      return { account: engine.view(await engine.checkin(id, "manual", { turnstile: actionTurnstile(account, body) })) };
     }],
     ["POST", /^\/api\/accounts\/([\w-]+)\/login$/, async (req, res, body, [, id]) => {
-      if (!store.account(id)) throw new HttpError(404, "NOT_FOUND", "账号不存在");
+      const account = store.account(id);
+      if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
       const code = typeof body.code === "string" ? body.code.trim() : "";
       if (code && !/^\d{6,8}$/.test(code)) throw bad("验证码应为 6–8 位数字");
+      const turnstile = actionTurnstile(account, body);
       let message = "登录成功";
       let ok = true;
-      await engine.login(id, { code }).catch((error) => {
+      await engine.login(id, { code, turnstile }).catch((error) => {
         ok = false;
         message = error.message;
       });
       return { account: engine.view(store.account(id)), ok, message };
     }],
     ["POST", /^\/api\/accounts\/([\w-]+)\/refresh$/, async (req, res, body, [, id]) => {
-      if (!store.account(id)) throw new HttpError(404, "NOT_FOUND", "账号不存在");
+      const account = store.account(id);
+      if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
+      const turnstile = actionTurnstile(account, body);
       let message = "凭证已续期";
       let ok = true;
-      await engine.renew(id).catch((error) => {
+      await engine.renew(id, { turnstile }).catch((error) => {
         ok = false;
         message = error.message;
       });
@@ -428,6 +703,25 @@ export function createApp(options = {}) {
       res.statusCode = 202;
       return { batch: engine.checkinAll() };
     }],
+    ["GET", /^\/api\/export$/, (req, res) => {
+      // The only endpoint that returns secrets, and only on explicit request.
+      const document = {
+        format: EXPORT_FORMAT,
+        version: EXPORT_VERSION,
+        exportedAt: new Date().toISOString(),
+        accounts: store.accounts.map(transferAccount),
+      };
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader("Content-Disposition", `attachment; filename="gateway-checkin-accounts-${stamp}.json"`);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      return `${JSON.stringify(document, null, 2)}\n`;
+    }],
+    ["POST", /^\/api\/import$/, async (req, res, body) => {
+      const policy = body.policy === "replace" ? "replace" : body.policy === undefined || body.policy === "skip" ? "skip" : null;
+      if (!policy) throw bad("重复账号处理策略必须是 skip 或 replace");
+      const entries = parseTransfer(body);
+      return applyTransfer(entries, policy);
+    }, { limit: MAX_IMPORT_BODY }],
   ];
 
   function serveStatic(req, res, pathname) {
@@ -479,7 +773,7 @@ export function createApp(options = {}) {
       if (req.method !== method) continue;
       try {
         if (!opts.open && !isAuthed(req)) throw new HttpError(401, "AUTH_REQUIRED", "请先输入管理密码");
-        const body = await readBody(req);
+        const body = await readBody(req, opts.limit);
         const result = await handler(req, res, body, match);
         return send(res, res.statusCode && res.statusCode !== 200 ? res.statusCode : 200, result);
       } catch (error) {

@@ -250,6 +250,7 @@ async function removeTotp() {
         <Icon name="alert" />
         <span class="grow">
           {{ result.unsaved ? `未保存：${result.message}` : `账号已保存，但验证没有通过：${result.message}` }}
+          <template v-if="result.account?.needTurnstile">在账号详情里粘贴站点返回的人机验证结果即可继续。</template>
         </span>
       </div>
     </template>

@@ -6,6 +6,9 @@ import SummaryBar from "./components/SummaryBar.vue";
 import AccountCard from "./components/AccountCard.vue";
 import ActivityFeed from "./components/ActivityFeed.vue";
 import AccountDialog from "./components/AccountDialog.vue";
+import AccountDetail from "./components/AccountDetail.vue";
+import BatchResults from "./components/BatchResults.vue";
+import TransferDialog from "./components/TransferDialog.vue";
 import SiteDialog from "./components/SiteDialog.vue";
 import CodeDialog from "./components/CodeDialog.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
@@ -21,12 +24,15 @@ const selected = ref("all");
 const query = ref("");
 const filter = ref("all");
 const accountDialog = ref(null);
+const detailAccountId = ref("");
+const transferOpen = ref(false);
 const siteDialog = ref(null);
 const codeAccount = ref(null);
 const settingsOpen = ref(false);
 
 const needsLogin = computed(() => state.meta?.authRequired && !state.meta?.authed);
 const currentSite = computed(() => state.sites.find((site) => site.id === selected.value) || null);
+const detailAccount = computed(() => state.accounts.find((account) => account.id === detailAccountId.value) || null);
 
 const heading = computed(() => {
   if (selected.value === "attention") return { title: "需要处理", sub: "两步验证、人机验证或凭证失效的账号" };
@@ -187,6 +193,7 @@ onMounted(async () => {
         </div>
       </div>
       <div class="top-actions">
+        <button class="btn ghost" type="button" title="导入与导出" @click="transferOpen = true"><Icon name="server" /><span class="hide-sm">导入 / 导出</span></button>
         <button class="btn ghost" type="button" title="设置" @click="settingsOpen = true"><Icon name="settings" /><span class="hide-sm">设置</span></button>
         <button class="btn" type="button" @click="openSite()"><Icon name="globe" /><span class="hide-sm">添加站点</span></button>
         <button class="btn primary" type="button" @click="openAccount()"><Icon name="plus" />添加账号</button>
@@ -202,6 +209,8 @@ onMounted(async () => {
 
       <main class="main">
         <SummaryBar @checkin-all="checkinAll" />
+
+        <BatchResults />
 
         <div class="toolbar">
           <h2>{{ heading.title }} <span class="sub">{{ heading.sub }}</span></h2>
@@ -252,6 +261,7 @@ onMounted(async () => {
             @toggle="doToggle(account)"
             @remove="doRemove(account)"
             @code="codeAccount = account"
+            @detail="detailAccountId = account.id"
           />
         </div>
       </main>
@@ -259,6 +269,18 @@ onMounted(async () => {
       <ActivityFeed />
     </div>
 
+    <AccountDetail
+      v-if="detailAccount"
+      :account="detailAccount"
+      @close="detailAccountId = ''"
+      @edit="openAccount(detailAccount); detailAccountId = ''"
+      @checkin="doCheckin(detailAccount)"
+      @status="doStatus(detailAccount)"
+      @login="doLogin(detailAccount)"
+      @renew="doRenew(detailAccount)"
+      @code="codeAccount = detailAccount"
+    />
+    <TransferDialog v-if="transferOpen" @close="transferOpen = false" />
     <AccountDialog
       v-if="accountDialog"
       :key="accountDialog.account?.id || accountDialog.presetSiteId || 'new'"

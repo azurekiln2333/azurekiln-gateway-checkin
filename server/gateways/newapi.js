@@ -20,12 +20,30 @@ import { totp } from "../totp.js";
  *
  * Check-in: GET /api/user/checkin?month=YYYY-MM -> {enabled,min_quota,max_quota,stats:{checked_in_today,records}}
  *           POST /api/user/checkin -> {quota_awarded,checkin_date}; duplicates answer success:false.
+ *
+ * Turnstile: middleware/turnstile-check.go reads the one-shot human-verification
+ * response from the `?turnstile=` query parameter on POST /api/user/login and
+ * POST /api/user/checkin. The user completes the widget on the site itself and
+ * pastes the result; it is forwarded once and never stored.
  */
 
 const DUPLICATE = /already checked in|已经签到|已签到|今日已签/i;
 const DISABLED = /not enabled|未启用|未开启|功能已关闭/i;
 const TURNSTILE = /turnstile/i;
 const FLOW_WINDOW_MS = 5 * 60 * 1000;
+
+/** The site asks for a one-shot Turnstile response that only a human can produce. */
+function turnstileRequired(kind, cause) {
+  return new GatewayError("attention", kind === "checkin"
+    ? "站点要求签到人机验证（Turnstile）：请在站点页面完成验证，粘贴验证结果后重试"
+    : "站点要求登录人机验证（Turnstile）：请在站点页面完成验证，粘贴验证结果后重试",
+  { needTurnstile: true, turnstileKind: kind, cause: cleanMessage(cause) });
+}
+
+/** Turnstile answers travel as the upstream `turnstile` query parameter. */
+function withTurnstile(path, turnstile) {
+  return turnstile ? `${path}${path.includes("?") ? "&" : "?"}turnstile=${encodeURIComponent(turnstile)}` : path;
+}
 
 function toMs(value) {
   const number = finiteNumber(value);
@@ -84,9 +102,7 @@ function unwrap(res, fallback) {
 
 function loginFailure(error) {
   if (error.kind === "transient") return error;
-  if (TURNSTILE.test(error.raw || error.message)) {
-    return new GatewayError("attention", "站点开启了 Turnstile 人机验证，无法自动登录；可改用「令牌」方式添加");
-  }
+  if (TURNSTILE.test(error.raw || error.message)) return turnstileRequired("login", error.raw || error.message);
   if (/invalid parameters/i.test(error.raw || "")) {
     return new GatewayError("attention", "站点拒绝了登录参数（可能要求加密密码或已关闭密码登录）");
   }
@@ -229,7 +245,7 @@ export const newapi = {
     return { name: info.systemName, info };
   },
 
-  async login(ctx, { code = "" } = {}) {
+  async login(ctx, { code = "", turnstile = "" } = {}) {
     const pending = ctx.takePending();
     let data;
     if (code && pending?.type === "flow") {
@@ -245,7 +261,7 @@ export const newapi = {
       s.expiresAt = 0;
       const key = await encryptionKey(ctx);
       const body = { username: ctx.creds.username, ...(key ? encryptPassword(ctx.creds.password, key) : { password: ctx.creds.password }) };
-      const res = await call(ctx, "POST", "/api/user/login", { body });
+      const res = await call(ctx, "POST", withTurnstile("/api/user/login", turnstile), { body });
       try {
         data = unwrap(res, "登录失败");
       } catch (error) {
@@ -336,7 +352,8 @@ export const newapi = {
     if (!data) {
       return {
         enabled: false, checkedIn: false, canCheckin: false, balanceText, todayRewardText: null,
-        rewardRangeText: null, periodKey: null, checkedInAt: null, nextResetAt: null, message: disabledMessage,
+        rewardRangeText: null, periodKey: null, checkedInAt: null, nextResetAt: null, monthRecords: [],
+        lastCheckinDate: null, message: disabledMessage,
       };
     }
     const stats = data.stats && typeof data.stats === "object" ? data.stats : {};
@@ -346,6 +363,16 @@ export const newapi = {
     const latest = records.reduce((best, item) => (String(item.checkin_date || "") > String(best?.checkin_date || "") ? item : best), null);
     const min = finiteNumber(data.min_quota);
     const max = finiteNumber(data.max_quota);
+    // The site publishes the current or requested month's records, so the drawer
+    // can draw a calendar without a second endpoint.
+    const monthRecords = records
+      .filter((item) => typeof item.checkin_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.checkin_date))
+      .map((item) => ({
+        date: item.checkin_date,
+        rewardText: finiteNumber(item.quota_awarded) === null ? null : `+${quotaText(item.quota_awarded, ctx.site.info)}`,
+      }))
+      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+      .slice(0, 62);
     return {
       enabled,
       checkedIn,
@@ -358,12 +385,14 @@ export const newapi = {
       periodKey: checkedIn && latest?.checkin_date ? String(latest.checkin_date).slice(0, 32) : null,
       checkedInAt: null,
       nextResetAt: null,
+      monthRecords,
+      lastCheckinDate: typeof latest?.checkin_date === "string" ? latest.checkin_date.slice(0, 32) : null,
       message: enabled ? null : "站点未开启签到功能",
     };
   },
 
   async checkin(ctx) {
-    const res = await call(ctx, "POST", "/api/user/checkin", { body: {} });
+    const res = await call(ctx, "POST", withTurnstile("/api/user/checkin", ctx.creds.turnstile), { body: {} });
     let data;
     try {
       data = unwrap(res, "签到失败");
@@ -371,7 +400,7 @@ export const newapi = {
       const raw = error.raw || "";
       if (error.kind === "upstream" && DUPLICATE.test(raw)) throw new GatewayError("already", "今天已经签到过了");
       if (error.kind === "upstream" && DISABLED.test(raw)) throw new GatewayError("disabled", "站点未开启签到功能");
-      if (TURNSTILE.test(raw)) throw new GatewayError("attention", "站点开启了签到人机验证（Turnstile），无法自动签到");
+      if (TURNSTILE.test(raw)) throw turnstileRequired("checkin", raw);
       throw error;
     }
     const amount = finiteNumber(data.quota_awarded ?? data.amount);

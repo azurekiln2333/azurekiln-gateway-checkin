@@ -27,6 +27,29 @@ export function clock(iso, timeZone) {
   return `${pad(p.hour)}:${pad(p.minute)}`;
 }
 
+/** Full timestamp in the configured time zone: "2026-12-08 08:31". */
+export function stamp(iso, timeZone) {
+  if (!iso) return "—";
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return "—";
+  const p = parts(ms, timeZone);
+  return `${p.year}-${pad(p.month)}-${pad(p.day)} ${pad(p.hour)}:${pad(p.minute)}`;
+}
+
+/** Days in a month, addressed by a `YYYY-MM` key. */
+export function daysInMonth(monthKey) {
+  const [year, month] = String(monthKey).split("-").map(Number);
+  if (!year || !month) return 0;
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/** Weekday index (0 = Monday) of the first day of a `YYYY-MM` month. */
+export function firstWeekday(monthKey) {
+  const [year, month] = String(monthKey).split("-").map(Number);
+  if (!year || !month) return 0;
+  return (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7;
+}
+
 /** "今天 08:31" / "明天 08:37" / "昨天 22:10" / "12-05 08:30" */
 export function dayTime(iso, timeZone) {
   if (!iso) return "—";

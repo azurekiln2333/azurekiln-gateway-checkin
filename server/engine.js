@@ -2,8 +2,17 @@ import { CookieJar } from "./http.js";
 import { GatewayError } from "./gateways/common.js";
 import { sub2api } from "./gateways/sub2api.js";
 import { newapi } from "./gateways/newapi.js";
+import { dayKey, zonedParts, zonedToUtc } from "./scheduler.js";
 
 export const GATEWAYS = { sub2api, newapi };
+
+const CHECKIN_WINDOW_DAYS = 30;
+
+/** Start of the next local day, in the configured time zone. */
+export function nextResetAt(timeZone, now = Date.now()) {
+  const p = zonedParts(now, timeZone);
+  return new Date(zonedToUtc({ year: p.year, month: p.month, day: p.day + 1, hour: 0, minute: 0 }, timeZone)).toISOString();
+}
 
 const RESULT_TEXT = {
   success: "签到成功",
@@ -86,6 +95,8 @@ export class Engine {
         password: secrets.password,
         totp: secrets.totp,
         userId: account.userId || "",
+        // One-shot Turnstile response for this call only; never persisted.
+        turnstile: "",
       },
       session: {
         accessToken: secrets.accessToken,
@@ -188,12 +199,41 @@ export class Engine {
     account.attention = attention ? error.message : null;
     account.attentionAt = attention ? new Date().toISOString() : null;
     account.needCode = Boolean(error.needCode);
+    account.needTurnstile = Boolean(error.needTurnstile);
+    account.turnstileKind = account.needTurnstile && typeof error.turnstileKind === "string" ? error.turnstileKind : null;
   }
 
   clearAttention(account) {
     account.attention = null;
     account.attentionAt = null;
     account.needCode = false;
+    account.needTurnstile = false;
+    account.turnstileKind = null;
+  }
+
+  /** Fill the period facts a site does not publish from local knowledge. */
+  completePeriod(account, confirmedAt = "") {
+    const timezone = this.store.settings.timezone;
+    const now = Date.now();
+    account.status ||= {};
+    if (!account.status.periodKey) account.status.periodKey = dayKey(now, timezone);
+    if (!account.status.checkedInAt && confirmedAt) account.status.checkedInAt = confirmedAt;
+    if (!account.status.nextResetAt) account.status.nextResetAt = nextResetAt(timezone, now);
+  }
+
+  /** Append one confirmed check-in, at most once per local day. */
+  confirmCheckin(account, at, rewardText) {
+    const timezone = this.store.settings.timezone;
+    const day = dayKey(Date.parse(at) || Date.now(), timezone);
+    const newest = account.checkins?.[0];
+    if (newest && dayKey(Date.parse(newest.at) || 0, timezone) === day) {
+      newest.at = at;
+      newest.periodKey = account.status?.periodKey || newest.periodKey || "";
+      newest.rewardText = rewardText ?? newest.rewardText ?? null;
+      account.lastCheckedInAt = at;
+      return;
+    }
+    this.store.markCheckin(account, { at, periodKey: account.status?.periodKey || "", rewardText });
   }
 
   async readStatus(account, ctx, adapter) {
@@ -224,7 +264,7 @@ export class Engine {
   }
 
   /** Query, check in only when eligible, then confirm. Never repeats an uncertain POST. */
-  async checkin(accountId, source = "manual") {
+  async checkin(accountId, source = "manual", { turnstile = "" } = {}) {
     return this.exclusive(accountId, async () => {
       const account = this.require(accountId);
       const at = new Date().toISOString();
@@ -232,8 +272,10 @@ export class Engine {
       let message = "";
       let rewardText = null;
       let ctx = null;
+      let confirmedAt = "";
       try {
         ctx = this.context(account);
+        ctx.creds.turnstile = turnstile;
         const adapter = this.adapter(ctx.site);
         const before = await this.readStatus(account, ctx, adapter);
         if (before.checkedIn) {
@@ -249,10 +291,12 @@ export class Engine {
             result = "success";
             rewardText = done.rewardText;
             message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
+            confirmedAt = at;
           } catch (error) {
             if (error.kind === "already") {
               result = "already";
               message = "今天已签到";
+              confirmedAt = at;
             } else if (error.kind === "transient") {
               // Outcome unknown: confirm by reading status instead of posting again.
               const after = await this.readStatus(account, ctx, adapter).catch(() => null);
@@ -260,6 +304,7 @@ export class Engine {
                 result = "success";
                 rewardText = after.todayRewardText;
                 message = "签到请求超时，但状态确认已签到";
+                confirmedAt = at;
               } else {
                 throw error;
               }
@@ -280,6 +325,8 @@ export class Engine {
       } finally {
         if (ctx) this.persist(account, ctx);
       }
+      if (account.status) this.completePeriod(account, confirmedAt);
+      if (confirmedAt) this.confirmCheckin(account, confirmedAt, rewardText);
       account.lastRun = { at, result, message: message || RESULT_TEXT[result], rewardText, source };
       const sourceText = source === "schedule" ? "定时" : source === "batch" ? "批量" : "手动";
       this.store.record(account, "checkin", result === "success" || result === "already",
@@ -290,14 +337,15 @@ export class Engine {
   }
 
   /** Force a fresh login (optionally completing a pending 2FA with a one-time code). */
-  async login(accountId, { code = "" } = {}) {
+  async login(accountId, { code = "", turnstile = "" } = {}) {
     return this.exclusive(accountId, async () => {
       const account = this.require(accountId);
       const ctx = this.context(account);
+      ctx.creds.turnstile = turnstile;
       const adapter = this.adapter(ctx.site);
       try {
         if (code || adapter.canLogin(ctx)) {
-          await adapter.login(ctx, { code: String(code).trim() });
+          await adapter.login(ctx, { code: String(code).trim(), turnstile });
         } else {
           await this.ensure(ctx, adapter, { force: true });
         }
@@ -311,6 +359,7 @@ export class Engine {
         throw error;
       } finally {
         this.persist(account, ctx);
+        if (account.status) this.completePeriod(account);
         await this.store.save();
       }
       return account;
@@ -318,10 +367,11 @@ export class Engine {
   }
 
   /** Renew now: refresh credential first, password login second. */
-  async renew(accountId) {
+  async renew(accountId, { turnstile = "" } = {}) {
     return this.exclusive(accountId, async () => {
       const account = this.require(accountId);
       const ctx = this.context(account);
+      ctx.creds.turnstile = turnstile;
       const adapter = this.adapter(ctx.site);
       try {
         await this.ensure(ctx, adapter, { force: true });
@@ -358,9 +408,13 @@ export class Engine {
       } catch (error) {
         this.setAttention(account, error);
         this.store.record(account, "login", false, error.message);
-        return { ok: false, message: error.message, needCode: Boolean(error.needCode) };
+        return {
+          ok: false, message: error.message, needCode: Boolean(error.needCode),
+          needTurnstile: Boolean(error.needTurnstile),
+        };
       } finally {
         if (ctx) this.persist(account, ctx);
+        if (account.status) this.completePeriod(account);
         await this.store.save();
       }
     });
@@ -405,10 +459,20 @@ export class Engine {
         } catch (error) {
           this.log.error(`[batch] ${account.id}: ${error.message}`);
         }
+        const site = this.store.site(account.siteId);
         this.batch.results.push({
           accountId: account.id,
+          siteId: account.siteId,
+          label: account.label || account.identity?.email || account.identity?.username
+            || account.username || `ID ${account.userId || account.id}`,
+          siteName: site?.name || "",
+          gateway: site?.gateway || "",
+          // Live status, so a result list rendered later still names the account.
+          currentLabel: account.label || "",
           result: updated?.lastRun?.result || "failed",
           message: updated?.lastRun?.message || "签到失败",
+          rewardText: updated?.lastRun?.rewardText || null,
+          at: new Date().toISOString(),
         });
         this.batch.done += 1;
       }
@@ -472,8 +536,26 @@ export class Engine {
       lastRun: account.lastRun || null,
       attention: account.attention || null,
       needCode: Boolean(account.needCode) && this.pending.has(account.id),
+      needTurnstile: Boolean(account.needTurnstile),
+      turnstileKind: account.needTurnstile ? (account.turnstileKind || null) : null,
       busy: this.isBusy(account.id),
       history: account.history || [],
+      checkins: this.recentCheckins(account),
+      lastCheckedInAt: account.lastCheckedInAt || null,
     };
+  }
+
+  /** Confirmed check-ins inside the 30-day window the drawer draws. */
+  recentCheckins(account) {
+    const timezone = this.store.settings.timezone;
+    const since = Date.now() - CHECKIN_WINDOW_DAYS * 86400000;
+    return (account.checkins || [])
+      .filter((entry) => entry && entry.ok !== false && Date.parse(entry.at) >= since)
+      .map((entry) => ({
+        at: entry.at,
+        day: dayKey(Date.parse(entry.at), timezone),
+        periodKey: entry.periodKey || "",
+        rewardText: entry.rewardText || null,
+      }));
   }
 }

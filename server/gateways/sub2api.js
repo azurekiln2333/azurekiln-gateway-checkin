@@ -218,6 +218,12 @@ export const sub2api = {
       periodKey: typeof data.period_key === "string" ? data.period_key.slice(0, 32) : null,
       checkedInAt: isoOrNull(data.checked_in_at),
       nextResetAt: isoOrNull(data.next_reset_at),
+      // Sub2API exposes no per-day list; the locally recorded timeline fills the
+      // calendar and `periodKey` is the current cycle key.
+      monthRecords: [],
+      lastCheckinDate: checkedIn && isoOrNull(data.checked_in_at)
+        ? isoOrNull(data.checked_in_at).slice(0, 10)
+        : (typeof data.period_key === "string" ? data.period_key.slice(0, 10) : null),
       message: typeof data.message === "string" ? cleanMessage(data.message) : null,
     };
   },
