@@ -27,11 +27,25 @@ done while any legacy feature is missing.
    `docs/api.md`.
 4. **Batch result list.** After "全部签到" the individual per-account results
    are listed and can be expanded and collapsed.
-5. **New API Turnstile.** `POST /api/accounts/:id/login` and
-   `/api/accounts/:id/checkin` accept an optional `turnstile` field that is
-   forwarded as the upstream `?turnstile=` query parameter, and the UI offers an
-   input when an account needs attention because of human verification.
-6. Only the two gateways exist (`sub2api`, `newapi`) with the fixed
+5. **New API verification.** The single optional `turnstile` request field is
+   forwarded for the intended protected call, including token-authenticated
+   check-in. Each answer is single-use. The Web interface must ultimately open a
+   real interactive human-verification dialog and resume the pending operation;
+   a manually pasted token does not meet this requirement. Use upstream-authorized
+   panel embedding, an exact legitimate original-site return-window protocol, or
+   the user-approved lightweight installed-browser extension. The chosen helper
+   must use only its own widget/callback, two explicit approvals, exact bound
+   one-use delivery and no bundled browser core. Do not spoof domains, activate
+   original submit/callback side effects, fabricate challenges/tokens, or claim
+   live Cloudflare/cross-egress acceptance from synthetic tests or a public key.
+6. **Unsaved continuation and preserved data.** Preview/checkin-once may retain a
+   five-minute bounded process-memory session tied to caller/site/original
+   credentials for manual 2FA/recovery-code and distinct human-verification steps.
+   They never write accounts/state/activity or return upstream credentials. Import
+   preserves every supported auth mode/credential and legacy labels/passwords;
+   structural mutations are serialized and candidate durability precedes live
+   publication, retaining same-ID object references and unrelated retry schedules.
+7. Only the two gateways exist (`sub2api`, `newapi`) with the fixed
    gateway → site → account hierarchy. Unrelated components keep their current
    styles and copy.
 
@@ -45,4 +59,12 @@ done while any legacy feature is missing.
 - Playwright passes: the account drawer shows calendar and timeline; the export
   button downloads JSON; an import makes a new account appear; after a full
   check-in the per-account result list appears.
+- The five Runanytime continuation scenarios exercise the actual built panel,
+  real HTTP/Engine/adapter and bounded proof worker; saved card/detail and unsaved
+  check-in retain one upstream login session across distinct login A / check-in B,
+  reject spent/cancelled bindings, and explicitly retry with fresh C. Unsaved
+  calls leave Store.save count, global pending, live state and disk unchanged.
+- Synthetic final helper results are continuation evidence only. Installed-MV3
+  two-approval validation and real user-completed Cloudflare/cross-egress
+  redemption remain independently required; Xingchi check-in stays fail-closed.
 - CI stays green on ubuntu and windows, and the Docker/e2e/package jobs pass.

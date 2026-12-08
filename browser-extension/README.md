@@ -34,16 +34,27 @@ answer is never replayed. A missing official API fails within 10 seconds.
 Login widget origins are `https://xingchiapi.com/login` and
 `https://runanytime.hxi.me/login`; the current public sitekey comes from the
 panel's real upstream probe, never a dated hard-coded value. Xingchi check-in
-has no demonstrated widget flow. Runanytime's same `/login` can host an owned
-widget for check-in, but its additional panel-server PoW/redeem integration must
-be enabled and validated separately. The current check-in protocol gate is an
-explicit incomplete stage, not permanent removal of the requested capability.
+has no demonstrated widget flow and stays fail-closed. Runanytime's same
+`/login` hosts an owned widget for `kind:checkin` only when the original action is
+`checkin` or `checkin-once`; other check-in origins/actions remain rejected. Its
+panel-server adapter obtains a fresh PoW challenge on the retained upstream
+session and uses the bounded real proof worker. Each protected POST consumes its
+own fresh answer, never the preceding login answer. An explicit cancelled-step
+retry obtains a new challenge; an uncertain POST is confirmed by status, not
+replayed or retried through forced login.
 
-Hosted unit/mock and real installed-extension browser tests validate ownership,
+Hosted unit/mock and installed-extension browser suites cover ownership,
 document/nonce binding, one-shot delivery and continuation using synthetic test
-upstreams/widgets. They are not real Cloudflare challenges or proof of live
-cross-egress/session acceptance. Actual live acceptance requires a user-completed
-challenge; no automatic solving, fabricated token, IP spoofing or TLS bypass.
+upstreams/widgets; their results must be checked at the exact committed head.
+The five Runanytime panel cases use built Vue, actual panel HTTP/Engine/adapter,
+the real bounded proof worker and an independent WebCrypto oracle. They retain
+the login session across login A/check-in B, reject spent/cancelled bindings,
+exercise the real detail continuation, and assert zero Store saves and unchanged
+live/disk state for unsaved operations. They simulate only the helper's final
+result, not installation or human completion. They are not real Cloudflare
+challenges or proof of live cross-egress/session acceptance. Actual live acceptance
+requires a user-completed challenge; no automatic challenge solving, fabricated
+token, IP spoofing or TLS bypass.
 
 The source release archive contains this directory. Docker/Node runtime has no
 browser engine or Playwright runtime dependency. Chrome for extension tests is

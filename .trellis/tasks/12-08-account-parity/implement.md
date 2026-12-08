@@ -13,15 +13,18 @@ against new ideas.
   site + username/user ID.
 - [x] Legacy provider mapping: `chatflows` → Sub2API token account (`token`,
   `refresh_token`), `newapi` → New API account-password account.
-- [x] Browser migration: `ReadLegacy()` over `gateway-checkin.accounts.v2` and
-  `chatflows-checkin.accounts.v1`, offered in the transfer dialog, browser copy
-  removed only after a successful import.
+- [x] Browser migration: `readLegacy()` normalizes the actual v1 Chatflows
+  records before importing through the existing route. The original
+  `chatflows-checkin.accounts.v1` value remains a rollback backup even after
+  success; only the successful-v2 browser-copy cleanup remains unchanged.
 - [x] Tests: `test/transfer.test.js`, `e2e/detail.spec.js`, `e2e/parity.spec.js`.
 
 ## 2. Account detail (R19)
 
-- [x] `engine.completePeriod` fills `periodKey` / `checkedInAt` / `nextResetAt`
-  from local confirmation plus the configured time zone when the site omits them.
+- [x] `engine.completePeriod` fills missing `checkedInAt` only from an observed
+  confirmation; unknown `periodKey` / `nextResetAt` remain null. It never invents
+  upstream reset or cycle facts from the panel time zone. Card/detail share
+  `freshStatus`: a real upstream reset, otherwise a 60-second eligibility cache.
 - [x] `store.markCheckin` keeps a capped confirmed timeline; `engine.recentCheckins`
   exposes the last 30 days.
 - [x] Drawer: 30-day calendar, history timeline, credential detail, balance,
@@ -42,9 +45,37 @@ against new ideas.
 - [x] Recovery codes (R11): `/login` accepts 6–8 digits or an alphanumeric
   recovery code.
 - [x] One-off flows (R22): `POST /api/accounts/preview` and
-  `POST /api/accounts/checkin-once` store nothing; the account dialog exposes
-  “仅查询，不保存” and “签到一次，不保存”.
-- [x] Tests: `test/detail.test.js`, `test/parity.test.js`, `e2e/parity.spec.js`.
+  `POST /api/accounts/checkin-once` use five-minute / 64-slot, caller/site/original
+  credential-bound process memory; no Store.save/account/activity/state writes.
+  The account dialog retains “仅查询，不保存” and “签到一次，不保存”.
+- [x] Shared dialog/controller resumes original saved actions, first-created save
+  IDs and unsaved operations with fresh one-use answers, preserving code/recovery
+  continuation and the existing detail manual-input fallback.
+- [x] The installed-browser MV3 helper requires two trusted toolbar approvals,
+  exact top-level document/account/action/origin/nonce binding and an absolute
+  120-second deadline. It renders only its own callback/container without
+  original submit, credentials/storage access, extra permissions or browser core.
+- [x] Runanytime `kind:checkin` is permitted only for original `checkin` and
+  `checkin-once` on `https://runanytime.hxi.me`; Xingchi check-in remains closed.
+  The server's bounded real proof worker uses the retained session and a fresh
+  challenge per explicit protected call; auth failure cannot replay its callback.
+- [x] Saved credential adoption checkpoints before dependent upstream reads;
+  account/site/import edits use durable `Store.commitAccounts` publication and
+  same-ID references. These are multiple explicit durability boundaries, not a
+  single outer save. Temporary contexts skip all checkpoints and final saves.
+- [x] Source tests include `test/detail.test.js`, `test/parity.test.js`,
+  `test/browser-extension-*.test.js`, `test/browser-verification-controller.test.js`,
+  `e2e/parity.spec.js`, the unchanged 14-case `e2e/verification-panel.spec.js`,
+  and five `e2e/runanytime-checkin.spec.js` card/detail/one-off/cancel scenarios.
+- [x] Obtain hosted panel evidence for the new gate and five-case source:
+  `238efb4` PR browser job `147555218548` and `58ea246` PR browser job
+  `147562599427` each passed 58/58, including the five new cases. This does not
+  certify either whole run or the installed-extension gate.
+- [ ] Obtain a complete successful exact-head hosted run including packaging.
+- [ ] Complete installed-extension validation after the serialized bridge
+  key-order repair; keep two trusted approvals and every strong assertion.
+- [ ] Obtain actual user-completed Cloudflare and cross-egress/session redemption
+  acceptance. Synthetic helper/widget tests do not meet this separate gate.
 
 ## 5. Regressions called out in review
 
@@ -66,10 +97,13 @@ npx playwright test      # browser flows against the real app and mock upstreams
 
 Gates:
 
-1. Test-only commit pushed first and observed failing for the new behaviour.
-2. Implementation commit; `verify` (ubuntu + windows), `docker`, `e2e` and
-   `package` jobs green.
-3. `docs/api.md` updated in the same commit as any interface change.
+1. Preserve the recorded red/green regression evidence; do not rerun locally.
+2. The coordinator independently commits/pushes each handed-back source slice.
+   Applicable `verify` (Ubuntu + Windows), `docker`, panel `e2e`, installed-browser
+   extension tests and `package` jobs must pass on that exact PR head.
+3. Keep `docs/api.md`, extension documentation and task/spec contracts aligned.
+   PR #7 precedes notification integration #6; publishing/deployment is not
+   complete merely because a hosted image-size smoke test passed.
 
 ## Rollback points
 

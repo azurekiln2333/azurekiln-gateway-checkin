@@ -38,6 +38,7 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
     // New API
     checkinEnabled?: boolean,
     powEnabled?: boolean,
+    powMode?: "replace" | "supplement" | "fallback" | "",
     loginCheckin?: boolean
   }
 }
@@ -298,6 +299,12 @@ Account 公共视图另含 `needTurnstile:boolean,turnstileKind:"login"|"checkin
 
 上游 Turnstile 登录/签到拒绝映射为 `attention`，附带 `needTurnstile: true` 和 `turnstileKind: "login" | "checkin"`；Sub2API 的已验证接线仅用于登录，不猜测未发现的签到验证码字段。公共 `info.turnstileSiteKey` 来自上游公开 `turnstile_site_key`，非字符串返回空串；不含答案或上游私钥，也不代表 Cloudflare 授权当前面板 hostname。仅提供粘贴输入不能宣告真实验证窗口验收完成。
 
-真实验证窗口可采用上游授权的面板域名、原站支持的回传握手，或已获用户批准的原站轻量扩展辅助；公开 key、粘贴输入或 synthetic widget 均不是实际验收证明。扩展由账号对齐分支实现，使用现有浏览器、不打包浏览器内核，只回传绑定操作的新鲜答案，不读取账号、Cookie 或存储。Runanytime 原签到 callback 会立即执行 PoW/POST，扩展不得触发它；跨 IP/会话接受及 PoW 仍需真实用户完成或上游证据。
+真实验证窗口可采用上游授权的面板域名、原站支持的回传握手，或已获用户批准的原站轻量扩展辅助；公开 key、粘贴输入或 synthetic widget 均不是实际验收证明。当前采用轻量 MV3 扩展：仅 `activeTab` + `scripting`、无 `host_permissions`，使用现有浏览器、不打包浏览器内核。面板和 normal 原站窗口分别要求一次真实工具栏批准；原站 `/login` 仅渲染扩展自己的组件/回调，通过执行脚本 IPC 交回绑定操作的新鲜答案，不读取账号、Cookie 或存储，也不触发原表单、原签到 callback 或自动 PoW/POST。
 
-以上为适配器契约；将 route body 接到上下文和临时会话的 Engine/routes/UI 变更由账号对齐分支集成，本节不宣称本分支已有完整浏览器验证流程。适配器只将会话交给服务端内存和加密存储；前端和公共 API 不接收上游登录/刷新令牌或 Cookie。
+Web controller 的请求恰有九字段：`version,panelOrigin,pageNonce,requestNonce,accountId,action,kind,siteOrigin,siteKey`；保留精确 source/origin、document、账号/动作、nonce、公钥、120 秒绝对期限与消费后不可重放。`kind:checkin` 仅对 `https://runanytime.hxi.me` 的原操作 `checkin` / `checkin-once` 放行；Xingchi 签到及其他动作仍拒绝。取消只清验证意图，保留表单/已保存 ID；重试使用新 nonce、新答案，同一原操作续接而非重复创建或重新登录。
+
+New API 的 `powEnabled` 与已识别 `powMode` 决定是否获取 `GET /api/user/pow/challenge?action=checkin`。服务端在原 CookieJar/用户会话上取得新 `challenge_id,prefix,difficulty`，用有界 worker 计算 `SHA-256(TextEncoder(prefix + 八位小写十六进制nonce))` 前导零位证明，再向唯一签到 POST 附加 `pow_challenge` / `pow_nonce` 和当次可选 `turnstile`。本地操作期限从 challenge GET 前开始，不捏造上游 TTL；每个挑战最多一次 POST。签到 callback 的 auth 失败不强制重登录或自动重跑挑战/POST；不确定结果只查状态，下一次显式操作另取新挑战。
+
+`e2e/runanytime-checkin.spec.js` 的五个场景覆盖真实构建页面、面板 HTTP/Engine/适配器和真实有界 PoW worker，只有上游响应及扩展最终回传为 synthetic；独立 WebCrypto 校验实际 proof，断言初始请求、login A/checkin B、取消/新 C、Cookie 会话保持及临时操作零 Store.save/live/disk 变化。它们不证明已安装扩展或真实 Cloudflare 用户完成。安装版双批准测试另行验收；真实用户挑战与跨 IP/会话接受仍未验收。
+
+适配器只将会话交给服务端内存和加密存储；前端和公共 API 不接收上游登录/刷新令牌或 Cookie。

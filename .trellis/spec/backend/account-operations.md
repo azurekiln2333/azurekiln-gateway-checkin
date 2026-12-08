@@ -13,6 +13,7 @@ Source anchors: server/store.js Store.save; server/engine.js exclusive, context,
 - Engine.verify(accountId) acquires the account lock and delegates verification.
 - Engine.verifyUnlocked(accountId) performs verification for a caller that already holds the lock.
 - await ctx.checkpoint() persists the current credentials and notes before a dependent upstream request.
+- Engine.authed(ctx, adapter, call, { code?, retryAuth? }) ensures before the first callback. Its default authenticated-read retry remains enabled; saved and unsaved check-in callbacks pass retryAuth:false.
 - POST /api/accounts creates an account; PUT /api/accounts/:id validates an edit and serializes mutation with other account operations.
 
 ## 3. Contracts
@@ -22,6 +23,7 @@ Source anchors: server/store.js Store.save; server/engine.js exclusive, context,
 - A write failure has code STORE_WRITE_FAILED and a bounded diagnostic. Never print raw credential-bearing state or a complete upstream response to explain it.
 - After adapter.login/refresh adopts credentials, await checkpoint before identify, status or check-in can use them. An adapter that authenticates internally has the same responsibility.
 - Checkpoint failure propagates through authentication fallback paths; it cannot be treated as an upstream authentication failure or ignored because an older session exists.
+- An auth error from a check-in callback propagates before clearAccess or forced renewal. The callback can include PoW challenge acquisition and a protected POST; neither is replayable in the same operation. Initial ensure/renewal/checkpoint still runs normally. A new explicit user operation may obtain a new challenge; an ambiguous POST can only be confirmed with status, never another POST.
 - Checkpoint writes only when store.account(account.id) === account. Temporary accounts must not call Store.save or add durable activity.
 - Validate the complete edit before changing the live account. A rejected token or schedule update leaves both memory and disk unchanged.
 - Acquire exclusive before reading the account snapshot used by an edit. Preserve the live object's identity for concurrent consumers. Do not nest verify() inside the same exclusive lock; use verifyUnlocked().
@@ -48,7 +50,7 @@ Source anchors: server/store.js Store.save; server/engine.js exclusive, context,
 
 Run checks only on GitHub-hosted Actions. R03 verifies rejection, unchanged disk and queue recovery; R04 blocks an earlier upstream read while editing credentials; R06 opens a fresh Store while the next upstream read is blocked and separately proves a failed checkpoint prevents that read; R07 compares complete live and durable state before and after rejected edits.
 
-Integration tests must also cover authentication inside an adapter and temporary contexts. Account import/replacement must obey the same locking rules as PUT. Keep the original success-path tests green alongside regression tests.
+Integration tests must also cover authentication inside an adapter and temporary contexts. `test/checkin-auth-replay.test.js` follows real HTTP routes → Engine → New API adapter → challenge/worker/POST: saved and ephemeral challenge401/proof-POST401 cannot force login or repeat, while explicit next operations obtain a fresh challenge, ordinary status/identity GET401 still renews/retries, and initial ensure checkpoints rotated credentials before its first callback. Account import/replacement must obey the same locking rules as PUT. Keep the original success-path tests green alongside regression tests.
 
 ## 7. Wrong and correct
 

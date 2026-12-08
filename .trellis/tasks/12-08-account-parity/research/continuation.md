@@ -1,6 +1,99 @@
 # Account parity continuation — 2026-12-08
 
-## Stable authorization and ownership
+## Current integration checkpoint — 2026-12-08
+
+This checkpoint supersedes earlier ownership/breakpoints below; prior decisions
+remain historical evidence. Resume the existing in-progress task, not a new plan.
+Source checkout is
+`E:/MyNewProjects/Temp/azurekiln-gateway-checkin-parity-20261208`, branch
+`feat/account-parity`, PR #7. Canonical remains
+`E:/MyNewProjects/WebProjects/azurekiln-gateway-checkin` and has no extension source
+at this stage. Pi is confirmed `newapi/gpt-6.1-sol` / `max`.
+
+Coordinator `wA6:p9` exclusively owns every stage/commit/push/merge. p3 handed back
+all source and now follows hosted results read-only. Native review_base owns the
+extension timer repair and regression source. No local test/build/analyzer/install/package/
+browser/live execution or artifact download. Do not alter other WIP, product
+permissions, CDP timeouts, original 14-case panel tests or p4 installed fixture.
+
+### Returned source slices
+
+1. Four-file narrow gate is committed as `840b4372c37ffcc1f0cca4eb154392d555e5b277`. Only
+   exact Runanytime HTTPS + `kind:checkin` + `checkin`/`checkin-once` is enabled.
+   Xingchi/unrelated actions stay closed. All nine metadata keys, source/origin,
+   nonce/account/action, 120-second TTL, one-use cleanup and manual inputs remain.
+   Full handback SHA256:
+   - `browser-extension/protocol.js`:
+     `10B24F55E70A70B2D9B2FE41A0DBBBF7EB8600FE46D6F55120B64979129D1DE1`
+   - `web/src/verification.js`:
+     `BA48DA3DB32FE27DA85DC6242BC721B54088E2D4330890B83C3CD0F072796B0A`
+   - `test/browser-extension-protocol.test.js`:
+     `1365FBC4635EE27C552A51780EB54A98C81C24324856A10BA39494847019C237`
+   - `test/browser-verification-controller.test.js`:
+     `250A77F4996A9BD57575BBA5F2A4470FE7E8817C53EEB78302788B26DD7165BE`
+2. Existing `e2e/runanytime-checkin.spec.js` five scenarios continue the same source slice,
+   with real UI start after installing the observer, actual HTTP attention/kind,
+   exact DOM action binding, card/real Detail/one-off completion and saved/one-off
+   cancel B → fresh C. Detail first cancels B after an authenticated real response,
+   opens via h3 and resumes through its actual verification button, avoiding a
+   stale auto-status operation. Full panel path/body traces include initial
+   no-answer calls: card/one-off 3, Detail 4, cancel/retry 4. Login trace `[null,A]`,
+   no auth-refresh/relogin, same Cookie/UID, real bounded proof worker with fresh
+   challenges/at-most-one POST and independent WebCrypto oracle. Unsaved calls wrap
+   the actual Store.save and require zero calls plus unchanged live/disk/global
+   pending and caller cookie. Completed one-off context is discarded; the next
+   explicit operation authenticates anew. Synthetic `pow_mode:replace` mirrors
+   captured public metadata, not live middleware/Cloudflare acceptance.
+   Historical handback SHA256 was `525FD2C7380871199368F3B9467B06ECADFE3D9F0F78678164CFEFDD6D5A2D23`.
+   Commit `238efb4be8ef37d040f434c1eec14ff2c8744dfb` fixes only the SCRIPT
+   text matcher by polling parsed textContent.kind; all other assertions remain.
+   Current SHA256 is `A10329C072541EB8E1761CB049313C6638F501E19FDDDA5D4A6942CD45112618`.
+   PR run `48088276550`, browser job `147555218548`, passed 58/58 including all
+   five new cases and the original 14 panel cases. That overall run was later
+   cancelled; its completed browser success remains valid, not an all-green claim.
+   At `58ea246a47d841126ada623bc4f64b38be3729d7`, PR `48090309498` browser
+   job `147562599427` also passed 58/58. Installed extension failed; package skipped.
+3. Related docs/spec/PRD/design/implement/research are aligned with the selected
+   helper and the actual transfer/durability/timezone behavior. v1 browser backup
+   is retained; only v2 success cleanup remains. Saved operations have adoption
+   checkpoints before reads plus durable candidate publication, not one outer
+   save; temporary operations never save. Unknown reset/period facts remain null.
+
+### Other owners and fixed anchors
+
+review_base independently repaired production bridge key-order equality; the
+coordinator committed/pushed `2281eeb3154e642dac6eef85741a8c5cd5df86c4` and then
+p4 diagnostic fixture `89dcf1907908d931bc82a884c97e02bea4107592`. The bridge compares
+nine own keys by strict primitive values; serialized-function regression covers
+reordered same values and extra/missing/changed fields. No permission/CDP fix.
+
+- `extension-e2e/bridge.spec.js` at historical `89dcf19` had SHA256
+  `3ADFEC71C284AB340253097BD6D7BC9A41951FDC30E05A4954CEB1DF2E9A4DEF`.
+  Diagnostic commit `58ea246` adds only a passive fixed-stage console listener;
+  its SHA256 is `A71AF896E6180BD0B5D07A5DAA71A7BA776B3AF579E88E12EACFBF96E6DD47C4`.
+- `e2e/verification-panel.spec.js` remains
+  `EC12E80891B01C4010431C18F32F6599BE21CDA8EB929D67B5497F5D1086E9BB`
+  (`bdd7fed`, original 14 cases); do not edit or duplicate it.
+- p5 adapter integration `1f7c3c0` and no-replay `9d9f066` are preserved. No adapter
+  edits in this source-only handoff. Previous `b22` hosted 411/411 per OS and
+  browser 53/53 plus Docker are historical, not new-source validation.
+- Coordinator reports notifications `912eaad` independently 197/197 + 24/24 green;
+  #6 still synchronizes after #7. Main records `05862c1`, product `04e3b01` remain
+  separate from this feature checkout until reviewed integration.
+
+Next: coordinator commits the remaining reviewed docs independently, then
+inspects exact-head full hosted CI and installed log stages
+after popup DOM loaded → trusted panel click → upstream page/DOM → trusted upstream
+click → owned widget. The `58ea246` installed job `147562582339` still reports
+SESSION_LOST before any new fixed stage. Source review identified native timers
+called with the controller receiver before the diagnostic try block. Commit
+`2210103be203ea881dfd7f2ba4c39f684be52fa3` preserves the default global timer
+receiver, retains injected timers and adds approval/completion/cancellation
+regression coverage. Hosted results for that repair are pending. Real
+user-completed Cloudflare and cross-IP/session redemption are not accepted yet.
+GHCR is not published; a hosted image-size result alone is not deployability.
+
+## Stable authorization and ownership (historical checkpoint)
 
 This is the existing in-progress `.trellis/tasks/12-08-account-parity` task, not a
 new plan. Implementation, independent commits/pushes and a PR to **main** are
