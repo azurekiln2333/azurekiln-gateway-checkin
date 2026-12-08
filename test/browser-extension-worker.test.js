@@ -9,7 +9,7 @@ const event = () => { const listeners = new Set(); return { addListener: (fn) =>
 const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-function fixture() {
+function fixture({ nativeTimers = false } = {}) {
   let active = 4;
   let now = 1000;
   const calls = [];
@@ -43,12 +43,63 @@ function fixture() {
       return [{ frameId: 0, documentId: doc.documentId, result }];
     } },
   };
-  controller = new ExtensionController(api, { now: () => now, nonce: () => "review-id", setTimer: (fn) => { timers.set(1, fn); return 1; }, clearTimer: (id) => timers.delete(id) });
+  controller = new ExtensionController(api, { now: () => now, nonce: () => "review-id",
+    ...(nativeTimers ? {} : { setTimer: (fn) => { timers.set(1, fn); return 1; }, clearTimer: (id) => timers.delete(id) }) });
   const open = async () => { const review = await controller.inspect(); await controller.approve(review.reviewId, "panel"); };
   const arm = async () => { await open(); active = 9; const review = await controller.inspect(); await controller.approve(review.reviewId, "upstream"); };
   return { api, controller, calls, sent, removed, timers, port, widget, documents, open, arm,
     active: (id) => { active = id; }, now: (value) => { now = value; } };
 }
+
+test("default expiry timers preserve the browser global receiver during approval and cleanup", async () => {
+  const originalSet = globalThis.setTimeout;
+  const originalClear = globalThis.clearTimeout;
+  const timers = new Map();
+  let nextTimer = 0;
+  const receivers = [];
+  const environments = [];
+  globalThis.setTimeout = function (callback, timeout) {
+    assert.equal(this, globalThis, "native browser setTimeout rejects a controller receiver");
+    receivers.push("set");
+    assert.equal(timeout, 120000);
+    const id = ++nextTimer;
+    timers.set(id, callback);
+    return id;
+  };
+  globalThis.clearTimeout = function (id) {
+    assert.equal(this, globalThis, "native browser clearTimeout rejects a controller receiver");
+    receivers.push("clear");
+    timers.delete(id);
+  };
+  try {
+    const completed = fixture({ nativeTimers: true });
+    environments.push(completed);
+    await completed.arm();
+    completed.widget.resolve({ requestNonce: request.requestNonce, token: "synthetic-default-timer-answer" });
+    await settle();
+    assert.equal(completed.sent.filter((item) => item.type === "result").length, 1);
+    assert.equal(completed.controller.operation, null);
+    assert.deepEqual(completed.removed, [9]);
+    assert.equal(timers.size, 0);
+
+    const cancelled = fixture({ nativeTimers: true });
+    environments.push(cancelled);
+    await cancelled.open();
+    await cancelled.controller.cancel();
+    assert.equal(cancelled.sent.at(-1).error, "CANCELLED");
+    assert.equal(cancelled.controller.operation, null);
+    assert.deepEqual(cancelled.removed, [9]);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(receivers, ["set", "clear", "set", "clear"]);
+  } finally {
+    try {
+      for (const env of environments) await env.controller.cancel();
+    } finally {
+      globalThis.setTimeout = originalSet;
+      globalThis.clearTimeout = originalClear;
+    }
+  }
+});
 
 test("worker opens only the exact approved upstream and uses browser document IDs for two approvals", async () => {
   const env = fixture();

@@ -7,7 +7,8 @@ const diagnostic = (stage) => console.error(`[gc-verification-stage] ${stage}`);
 
 /** Browser-supplied InjectionResult/MessageSender own every document identity. */
 export class ExtensionController {
-  constructor(api, { now = Date.now, nonce = () => crypto.randomUUID(), setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  constructor(api, { now = Date.now, nonce = () => crypto.randomUUID(),
+    setTimer = (...args) => globalThis.setTimeout(...args), clearTimer = (...args) => globalThis.clearTimeout(...args) } = {}) {
     this.api = api;
     this.now = now;
     this.nonce = nonce;
@@ -77,9 +78,9 @@ export class ExtensionController {
       const operation = { entry: this.broker.begin({ panel: identity, request: review.request, userGesture: true }), port: null, timer: null, closed: false };
       this.operation = operation;
       const { entry } = operation;
-      operation.timer = this.setTimer(() => { void this.cancel("EXPIRED", operation); }, Math.max(0, entry.expiresAt - this.now()));
       let stage = "panel-connect-injection";
       try {
+        operation.timer = this.setTimer(() => { void this.cancel("EXPIRED", operation); }, Math.max(0, entry.expiresAt - this.now()));
         const connected = await this.inject(identity.tabId, connectPanel, { documentId: identity.documentId,
           args: [{ request: entry.request, expiresAt: entry.expiresAt }] });
         stage = "panel-current-operation";
