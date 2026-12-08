@@ -15,6 +15,7 @@
 - Server response contains only presence flags for secret fields. Never assign a server secret/ciphertext to an input or global state.
 - Child owns draft URL/header/token/chat/device inputs; blank preserves stored data. Clear draft fields after successful save and on component destruction. Removal sends `null` only after the explicit per-field remove choice.
 - Read configuration on open. Capture the timezone at dialog open as the user's dirty baseline. Unchanged notification data does not cause a PUT during timezone-only saves. Send a timezone PUT only when the user selected a value different from that baseline **and** it still differs from the latest global state; background polling must not let a stale untouched selection overwrite another client's newer timezone. Notification-only saves must not PUT an unchanged timezone: that endpoint reschedules every account and clears pending retries. A failed initial read must not send defaults or delete existing channels; show a retry action.
+- Successful save uses the original timezone/schedule message only when a timezone PUT actually occurred; notification-only and already-aligned selections use `设置已保存`.
 - Each channel has a native details/summary, enable toggle and independent test button/status. Tests use saved configuration even with the enable toggle off; do not implicitly persist unfinished drafts to run a test.
 - Events expose failure/attention/dailySummary and HH:MM; summary uses the existing settings timezone. Styles stay scoped to the new child and reuse form classes.
 

@@ -95,6 +95,8 @@ test("轮询到外部时区变化后，通知保存不覆盖新时区", async ({
     await expect(dialog).toBeHidden();
     expect(writes).toEqual([]);
     expect(notificationWrites).toHaveLength(1);
+    await expect(page.getByText("设置已保存", { exact: true })).toBeVisible();
+    await expect(page.getByText("设置已保存，定时任务已按新时区重新计算", { exact: true })).toBeHidden();
     let current = (await (await request.get("/api/state")).json());
     expect(current.settings.timezone).toBe("UTC");
     expect(current.accounts[0].nextRunAt).toBe(planned);
@@ -148,6 +150,7 @@ test("仅保存通知不重排账号，修改时区仍按原交互保存", async
       expect(timezoneWritesForTimezoneOnlySave).toEqual([{ timezone: "UTC" }]);
       expect(notificationWrites).toEqual([]);
       expect((await (await request.get("/api/state")).json()).settings.timezone).toBe("UTC");
+      await expect(page.getByText("设置已保存，定时任务已按新时区重新计算", { exact: true })).toBeVisible();
     } finally { page.off("request", observeOnlyTimezone); }
   } finally { page.off("request", observe); }
 });

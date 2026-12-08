@@ -25,7 +25,7 @@ async function save() {
     const timezoneChanged = timezone.value !== timezoneBaseline && timezone.value !== state.settings.timezone;
     if (timezoneChanged) await put("/api/settings", { timezone: timezone.value });
     await refresh();
-    toast("设置已保存，定时任务已按新时区重新计算", "success");
+    toast(timezoneChanged ? "设置已保存，定时任务已按新时区重新计算" : "设置已保存", "success");
     emit("close");
   } catch (error) {
     toast(error.message, "error");
