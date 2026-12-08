@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/index.md","reason":"Backend review"}
+{"file":".trellis/spec/frontend/index.md","reason":"Settings review"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Public contract and secret leakage review"}
+{"file":".trellis/spec/guides/cloud-delivery.md","reason":"No local execution"}

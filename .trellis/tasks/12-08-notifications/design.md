@@ -1,0 +1,10 @@
+# Design
+
+- Add server/notifications.js as the only notification configuration, validation, redaction, transport, deduplication and daily aggregation owner. Store encrypted channel secrets in top-level state.notifications, never settings, so existing /api/state settings projection cannot leak them.
+- Public contract: {channels:{webhook:{enabled,hasUrl,hasHeaders},telegram:{enabled,hasBotToken,hasChatId},bark:{enabled,serverUrl,hasDeviceKey}},events:{failure,attention,dailySummary,summaryTime}}. PUT is partial; secret omitted/empty preserves, null clears. Invalid patches do not mutate state. POST test accepts {channel} and sends saved configuration even when disabled.
+- All sending uses requestJson POST, the configured timeout and injected fetch; only fixed Telegram origin, validated HTTPS URLs (HTTP loopback for tests). Reject unsafe headers. Never reflect response bodies, destination URLs or thrown transport details.
+- Engine hooks enqueue notifications without changing account outcomes, exceptions, authentication flow or check-in POST behavior. Notification errors are isolated. A flush method makes the asynchronous queue observable in tests.
+- Persist deduplication receipts by channel/account/reason hash for six hours. Persist bounded daily scheduled outcomes separately from the truncated activity/history feeds, updating retries by account. Summary follows timezone/HH:MM and waits for pending scheduled runs/retries; once per day/channel, including across restart.
+- SettingsDialog hosts NotificationsSettings using existing CSS controls. It owns draft secret inputs and clears them after save; no server secret is populated into a field. Existing timezone/logout behavior remains.
+- Add dedicated node:test and Playwright specs. Extend the e2e fake upstream only with a notification receiver/control receipt list. No production mock endpoints.
+- Backward compatible lazy notification defaults for version-1 state. Rollback disables channels/events or reverts owned code; encrypted extra state is harmless to old readers.
