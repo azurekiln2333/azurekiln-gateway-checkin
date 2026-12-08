@@ -40,10 +40,15 @@ function offsetAt(ms, timeZone) {
 /** Convert a wall-clock time in `timeZone` to a UTC epoch (ms). */
 export function zonedToUtc({ year, month, day, hour = 0, minute = 0 }, timeZone) {
   const guess = Date.UTC(year, month - 1, day, hour, minute);
-  let result = guess - offsetAt(guess, timeZone);
-  const second = guess - offsetAt(result, timeZone);
-  if (second !== result) result = second;
-  return result;
+  const initialOffset = offsetAt(guess, timeZone);
+  const first = guess - initialOffset;
+  const second = guess - offsetAt(first, timeZone);
+  // A skipped wall time oscillates between offsets on either side of the gap.
+  // Use the later instant only in that case, so an exact second candidate wins.
+  if (first !== second && offsetAt(second, timeZone) === initialOffset) {
+    return Math.max(first, second);
+  }
+  return second;
 }
 
 export function dayKey(ms, timeZone) {
