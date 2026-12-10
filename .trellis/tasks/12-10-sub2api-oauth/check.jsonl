@@ -1,0 +1,6 @@
+{"file":".trellis/spec/backend/account-operations.md","reason":"Verify lock order, unchanged state on rejected edits, checkpoint before identify/status"}
+{"file":".trellis/spec/backend/account-verification.md","reason":"Verify transient Telegram input is cleared and never persisted"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Backend quality rules"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Frontend quality rules"}
+{"file":".trellis/spec/backend/hosted-delivery.md","reason":"Exact-commit hosted CI evidence"}
+{"file":".trellis/tasks/12-10-sub2api-oauth/research/telegram-login.md","reason":"Contract the implementation must match"}

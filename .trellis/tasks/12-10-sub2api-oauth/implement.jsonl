@@ -1,0 +1,6 @@
+{"file":".trellis/spec/guides/cloud-delivery.md","reason":"Hosted-only validation; no local builds or tests"}
+{"file":".trellis/spec/backend/account-operations.md","reason":"Locks, validation-before-mutation, checkpoint after credential adoption"}
+{"file":".trellis/spec/backend/account-verification.md","reason":"Transient input handling; telegramAuth follows the turnstile/code pattern"}
+{"file":".trellis/spec/backend/adapter-verification.md","reason":"Adapter one-shot answers and diagnostic masking"}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"AccountDialog changes"}
+{"file":".trellis/tasks/12-10-sub2api-oauth/research/telegram-login.md","reason":"Authoritative ChatflowsAI Telegram and Telegram redirect contract"}
