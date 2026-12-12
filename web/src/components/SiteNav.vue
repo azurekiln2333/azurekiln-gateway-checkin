@@ -4,7 +4,10 @@ import Icon from "./Icon.vue";
 import { state, freshStatus } from "../state.js";
 import { GATEWAY_LABEL } from "../format.js";
 
-const props = defineProps({ selected: { type: String, default: "all" } });
+const props = defineProps({
+  selected: { type: String, default: "all" },
+  collapsed: { type: Boolean, default: false },
+});
 const emit = defineEmits(["select", "add-site", "edit-site"]);
 
 const groups = computed(() => ["sub2api", "newapi"].map((gateway) => ({
@@ -27,8 +30,16 @@ function health(siteId) {
 </script>
 
 <template>
-  <nav class="panel nav" aria-label="站点">
-    <button class="nav-item" :class="{ active: props.selected === 'all' }" type="button" @click="emit('select', 'all')">
+  <nav class="nav" :class="{ 'is-collapsed': props.collapsed }" aria-label="站点">
+    <button
+      class="nav-item"
+      :class="{ active: props.selected === 'all' }"
+      type="button"
+      aria-label="全部账号"
+      :title="props.collapsed ? '全部账号' : undefined"
+      :aria-current="props.selected === 'all' ? 'page' : undefined"
+      @click="emit('select', 'all')"
+    >
       <Icon name="users" />
       <span class="name">全部账号</span>
       <span class="count">{{ state.accounts.length }}</span>
@@ -37,6 +48,9 @@ function health(siteId) {
       class="nav-item"
       :class="{ active: props.selected === 'attention' }"
       type="button"
+      aria-label="需要处理"
+      :title="props.collapsed ? '需要处理' : undefined"
+      :aria-current="props.selected === 'attention' ? 'page' : undefined"
       @click="emit('select', 'attention')"
     >
       <Icon name="alert" />
@@ -46,7 +60,7 @@ function health(siteId) {
 
     <div v-for="group in groups" :key="group.gateway" class="nav-group">
       <div class="nav-group-head">
-        <span>{{ group.label }}</span>
+        <span class="nav-group-label">{{ group.label }}</span>
         <button class="icon-btn" type="button" :aria-label="`添加 ${group.label} 站点`" :title="`添加 ${group.label} 站点`" @click="emit('add-site', group.gateway)">
           <Icon name="plus" />
         </button>
@@ -57,13 +71,25 @@ function health(siteId) {
         class="nav-item"
         :class="{ active: props.selected === site.id }"
         type="button"
+        :aria-label="site.name"
+        :title="props.collapsed ? `${site.name} · ${site.baseUrl}` : undefined"
+        :aria-current="props.selected === site.id ? 'page' : undefined"
         @click="emit('select', site.id)"
       >
         <span class="gw-badge" :class="site.gateway">{{ site.gateway === "sub2api" ? "S" : "N" }}</span>
         <span class="name" :title="site.baseUrl">{{ site.name }}</span>
-        <span v-if="health(site.id)" class="dot" :class="health(site.id)"></span>
+        <span v-if="health(site.id)" class="dot" :class="health(site.id)" aria-hidden="true"></span>
         <span class="count">{{ accountsOf(site.id).length }}</span>
-        <span class="icon-btn edit" role="button" tabindex="0" title="编辑站点" @click.stop="emit('edit-site', site)" @keydown.enter.stop="emit('edit-site', site)">
+        <span
+          class="icon-btn edit"
+          role="button"
+          tabindex="0"
+          aria-label="编辑站点"
+          title="编辑站点"
+          @click.stop="emit('edit-site', site)"
+          @keydown.enter.stop.prevent="emit('edit-site', site)"
+          @keydown.space.stop.prevent="emit('edit-site', site)"
+        >
           <Icon name="edit" />
         </span>
       </button>

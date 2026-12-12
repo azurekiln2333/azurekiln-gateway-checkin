@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./components/Icon.vue";
 import SiteNav from "./components/SiteNav.vue";
 import SummaryBar from "./components/SummaryBar.vue";
@@ -31,6 +31,62 @@ const transferOpen = ref(false);
 const siteDialog = ref(null);
 const codeAccount = ref(null);
 const settingsOpen = ref(false);
+const sidebarCollapsed = ref(false);
+const navOpen = ref(false);
+const sidebar = ref(null);
+const navigationToggle = ref(null);
+const navigationMedia = window.matchMedia("(max-width: 1023px)");
+const isMobile = ref(navigationMedia.matches);
+
+function closeNavigation(restoreFocus = true) {
+  const wasOpen = navOpen.value;
+  navOpen.value = false;
+  if (wasOpen && restoreFocus) nextTick(() => navigationToggle.value?.focus({ preventScroll: true }));
+}
+
+async function toggleNavigation() {
+  if (navOpen.value) { closeNavigation(); return; }
+  navOpen.value = true;
+  await nextTick();
+  if (navOpen.value) (sidebar.value?.querySelector(".nav-item.active") || sidebar.value)?.focus({ preventScroll: true });
+}
+
+function selectSite(value) {
+  selected.value = value;
+  closeNavigation();
+}
+
+function onNavigationMediaChange(event) {
+  const focusWasInSidebar = sidebar.value?.contains(document.activeElement);
+  isMobile.value = event.matches;
+  closeNavigation(false);
+  if (focusWasInSidebar) nextTick(() => navigationToggle.value?.focus({ preventScroll: true }));
+}
+
+function onNavigationKey(event) {
+  if (event.defaultPrevented || !isMobile.value || !navOpen.value || !sidebar.value
+    || document.querySelector(".modal-backdrop")) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    closeNavigation();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const controls = [...sidebar.value.querySelectorAll("button, a[href], input, select, textarea, [tabindex]")]
+    .filter((element) => element instanceof HTMLElement && element.tabIndex >= 0
+      && !element.matches(":disabled") && !element.closest("[inert]") && element.getClientRects().length > 0);
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  const active = document.activeElement;
+  if (!first) {
+    event.preventDefault();
+    sidebar.value.focus({ preventScroll: true });
+  } else if (!controls.includes(active) || (event.shiftKey ? active === first : active === last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus({ preventScroll: true });
+  }
+}
 
 const needsLogin = computed(() => state.meta?.authRequired && !state.meta?.authed);
 const currentSite = computed(() => state.sites.find((site) => site.id === selected.value) || null);
@@ -145,8 +201,15 @@ watch(() => JSON.stringify([state.accounts.map((account) => [account.id, operati
   }
 }, { flush: "sync" });
 watch(selected, () => { for (const controller of operations.values()) controller.abort(); });
-watch(needsLogin, (value) => { if (value) { for (const controller of operations.values()) controller.abort(); cancelVerification(); } });
+watch(needsLogin, (value) => {
+  if (value) {
+    for (const controller of operations.values()) controller.abort();
+    cancelVerification();
+    closeNavigation(false);
+  }
+});
 watch(() => state.contextVersion, () => {
+  closeNavigation(false);
   for (const controller of operations.values()) controller.abort();
   operations.clear();
   pausedActions.clear();
@@ -161,7 +224,12 @@ watch(() => state.contextVersion, () => {
   query.value = "";
   filter.value = "all";
 }, { flush: "sync" });
-onBeforeUnmount(() => { for (const controller of operations.values()) controller.abort(); cancelVerification(); });
+onBeforeUnmount(() => {
+  for (const controller of operations.values()) controller.abort();
+  cancelVerification();
+  navigationMedia.removeEventListener("change", onNavigationMediaChange);
+  document.removeEventListener("keydown", onNavigationKey);
+});
 
 async function doToggle(account) {
   try {
@@ -207,7 +275,15 @@ function openAccount(account = null) {
   accountDialog.value = { account, presetSiteId: currentSite.value?.id || "" };
 }
 
-function openSite(gateway = "", site = null) {
+async function openSite(gateway = "", site = null) {
+  const fromDrawer = isMobile.value && navOpen.value;
+  const contextVersion = state.contextVersion;
+  closeNavigation(false);
+  if (fromDrawer) {
+    await nextTick();
+    if (contextVersion !== state.contextVersion || state.workspaceChanging || needsLogin.value) return;
+    navigationToggle.value?.focus({ preventScroll: true });
+  }
   siteDialog.value = { site, gateway };
 }
 
@@ -230,6 +306,8 @@ function editFromCode() {
 }
 
 onMounted(async () => {
+  navigationMedia.addEventListener("change", onNavigationMediaChange);
+  document.addEventListener("keydown", onNavigationKey);
   await refresh();
   startPolling();
 });
@@ -237,20 +315,46 @@ onMounted(async () => {
 
 <template>
   <LoginGate v-if="needsLogin" />
-  <div v-else class="app">
-    <header class="topbar">
-      <div class="brand">
-        <img src="/favicon.svg" alt="" />
-        <div>
-          <h1>网关签到</h1>
-          <p>Sub2API · New API 多站点自动签到</p>
+  <div v-else class="app" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+    <header class="topbar" :inert="isMobile && navOpen">
+      <div class="topbar-start">
+        <button
+          v-if="isMobile"
+          ref="navigationToggle"
+          class="icon-btn nav-toggle"
+          type="button"
+          :aria-label="navOpen ? '关闭导航菜单' : '打开导航菜单'"
+          :title="navOpen ? '关闭导航菜单' : '打开导航菜单'"
+          aria-controls="site-navigation"
+          :aria-expanded="navOpen"
+          :disabled="state.workspaceChanging"
+          @click="toggleNavigation"
+        ><Icon name="menu" /></button>
+        <button
+          v-else
+          ref="navigationToggle"
+          class="icon-btn nav-toggle"
+          type="button"
+          :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+          :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+          aria-controls="site-navigation"
+          :aria-expanded="!sidebarCollapsed"
+          :disabled="state.workspaceChanging"
+          @click="sidebarCollapsed = !sidebarCollapsed"
+        ><Icon :name="sidebarCollapsed ? 'sidebarExpand' : 'sidebarCollapse'" /></button>
+        <div class="brand">
+          <img src="/favicon.svg" alt="" />
+          <div>
+            <h1>网关签到</h1>
+            <p>Sub2API · New API 多站点自动签到</p>
+          </div>
         </div>
       </div>
       <div class="top-actions">
         <PanelIdentity v-if="state.meta?.currentUser" />
-        <button class="btn ghost" type="button" title="导入与导出" :disabled="state.workspaceChanging" @click="transferOpen = true"><Icon name="server" /><span class="hide-sm">导入 / 导出</span></button>
-        <button class="btn ghost" type="button" title="设置" :disabled="state.workspaceChanging" @click="settingsOpen = true"><Icon name="settings" /><span class="hide-sm">设置</span></button>
-        <button class="btn" type="button" :disabled="state.workspaceChanging" @click="openSite()"><Icon name="globe" /><span class="hide-sm">添加站点</span></button>
+        <button class="btn ghost" type="button" aria-label="导入 / 导出" title="导入与导出" :disabled="state.workspaceChanging" @click="transferOpen = true"><Icon name="server" /><span class="hide-sm">导入 / 导出</span></button>
+        <button class="btn ghost" type="button" aria-label="设置" title="设置" :disabled="state.workspaceChanging" @click="settingsOpen = true"><Icon name="settings" /><span class="hide-sm">设置</span></button>
+        <button class="btn" type="button" aria-label="添加站点" title="添加站点" :disabled="state.workspaceChanging" @click="openSite()"><Icon name="globe" /><span class="hide-sm">添加站点</span></button>
         <button class="btn primary" type="button" :disabled="state.workspaceChanging" @click="openAccount()"><Icon name="plus" />添加账号</button>
       </div>
     </header>
@@ -261,20 +365,45 @@ onMounted(async () => {
       <Icon name="loader" /><p>正在切换工作区…</p>
     </div>
     <div v-else class="layout">
-      <aside class="sidebar">
-        <SiteNav :selected="selected" @select="selected = $event" @add-site="openSite($event)" @edit-site="openSite('', $event)" />
+      <div v-if="isMobile && navOpen" class="nav-overlay" aria-hidden="true" @click="closeNavigation()"></div>
+      <aside
+        id="site-navigation"
+        ref="sidebar"
+        class="sidebar"
+        :class="{ 'is-open': navOpen }"
+        :role="isMobile ? 'dialog' : undefined"
+        :aria-label="isMobile ? '导航菜单' : undefined"
+        :aria-modal="isMobile && navOpen ? true : undefined"
+        :aria-hidden="isMobile && !navOpen ? true : undefined"
+        :inert="isMobile && !navOpen"
+        tabindex="-1"
+      >
+        <div v-if="isMobile" class="sidebar-head">
+          <span>站点</span>
+          <button class="icon-btn" type="button" aria-label="关闭导航菜单" title="关闭导航菜单" @click="closeNavigation()"><Icon name="x" /></button>
+        </div>
+        <SiteNav
+          :selected="selected"
+          :collapsed="!isMobile && sidebarCollapsed"
+          @select="selectSite"
+          @add-site="openSite($event)"
+          @edit-site="openSite('', $event)"
+        />
       </aside>
 
-      <main class="main">
+      <main class="main" :inert="isMobile && navOpen">
+        <div class="toolbar">
+          <h2>{{ heading.title }}</h2>
+          <span class="sub">{{ heading.sub }}</span>
+        </div>
+
         <SummaryBar @checkin-all="checkinAll" />
 
-        <div class="toolbar">
-          <h2>{{ heading.title }} <span class="sub">{{ heading.sub }}</span></h2>
-          <span class="spacer"></span>
-          <div class="segmented">
-            <button type="button" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
-            <button type="button" :class="{ active: filter === 'pending' }" @click="filter = 'pending'">未签到</button>
-            <button type="button" :class="{ active: filter === 'scheduled' }" @click="filter = 'scheduled'">定时</button>
+        <div class="toolbar-controls">
+          <div class="segmented" role="group" aria-label="账号筛选">
+            <button type="button" :class="{ active: filter === 'all' }" :aria-pressed="filter === 'all'" @click="filter = 'all'">全部</button>
+            <button type="button" :class="{ active: filter === 'pending' }" :aria-pressed="filter === 'pending'" @click="filter = 'pending'">未签到</button>
+            <button type="button" :class="{ active: filter === 'scheduled' }" :aria-pressed="filter === 'scheduled'" @click="filter = 'scheduled'">定时</button>
           </div>
           <label class="search">
             <Icon name="search" />
@@ -282,47 +411,53 @@ onMounted(async () => {
           </label>
         </div>
 
-        <div v-if="!state.ready" class="empty"><Icon name="loader" /><p>加载中…</p></div>
+        <div class="workspace-content">
+          <div class="account-content">
+            <div v-if="!state.ready" class="empty"><Icon name="loader" /><p>加载中…</p></div>
 
-        <div v-else-if="!state.sites.length" class="empty">
-          <div class="empty-illustration"><Icon name="sparkles" /></div>
-          <h3>欢迎使用网关签到</h3>
-          <p>先添加一个站点：Sub2API（例如 ChatflowsAI）或 New API。之后在站点下添加账号，保存账号密码就能全自动续期和每天定时签到。</p>
-          <div class="row">
-            <button class="btn primary lg" type="button" @click="openSite('sub2api')"><span class="gw-badge sub2api">S</span>添加 Sub2API 站点</button>
-            <button class="btn lg" type="button" @click="openSite('newapi')"><span class="gw-badge newapi">N</span>添加 New API 站点</button>
+            <div v-else-if="!state.sites.length" class="empty">
+              <div class="empty-illustration"><Icon name="sparkles" /></div>
+              <h3>欢迎使用网关签到</h3>
+              <p>先添加一个站点：Sub2API（例如 ChatflowsAI）或 New API。之后在站点下添加账号，保存账号密码就能全自动续期和每天定时签到。</p>
+              <div class="row">
+                <button class="btn primary lg" type="button" @click="openSite('sub2api')"><span class="gw-badge sub2api">S</span>添加 Sub2API 站点</button>
+                <button class="btn lg" type="button" @click="openSite('newapi')"><span class="gw-badge newapi">N</span>添加 New API 站点</button>
+              </div>
+            </div>
+
+            <div v-else-if="!visible.length" class="empty">
+              <div class="empty-illustration"><Icon name="users" /></div>
+              <h3>{{ state.accounts.length ? "没有符合条件的账号" : "还没有账号" }}</h3>
+              <p v-if="!state.accounts.length">添加账号后会立即登录验证，并按你设置的时间每天自动签到。</p>
+              <div class="row">
+                <button class="btn primary" type="button" @click="openAccount()"><Icon name="plus" />添加账号</button>
+                <button v-if="query || filter !== 'all'" class="btn" type="button" @click="query = ''; filter = 'all'">清除筛选</button>
+              </div>
+            </div>
+
+            <div v-else class="grid">
+              <AccountCard
+                v-for="account in visible"
+                :key="account.id"
+                :account="account"
+                @checkin="doCheckin(account)"
+                @status="doStatus(account)"
+                @edit="openAccount(account)"
+                @login="doLogin(account)"
+                @renew="doRenew(account)"
+                @toggle="doToggle(account)"
+                @remove="doRemove(account)"
+                @code="openCode(account)"
+                @detail="detailAccountId = account.id"
+              />
+            </div>
           </div>
+
+          <ActivityFeed />
         </div>
 
-        <div v-else-if="!visible.length" class="empty">
-          <div class="empty-illustration"><Icon name="users" /></div>
-          <h3>{{ state.accounts.length ? "没有符合条件的账号" : "还没有账号" }}</h3>
-          <p v-if="!state.accounts.length">添加账号后会立即登录验证，并按你设置的时间每天自动签到。</p>
-          <div class="row">
-            <button class="btn primary" type="button" @click="openAccount()"><Icon name="plus" />添加账号</button>
-            <button v-if="query || filter !== 'all'" class="btn" type="button" @click="query = ''; filter = 'all'">清除筛选</button>
-          </div>
-        </div>
-
-        <div v-else class="grid">
-          <AccountCard
-            v-for="account in visible"
-            :key="account.id"
-            :account="account"
-            @checkin="doCheckin(account)"
-            @status="doStatus(account)"
-            @edit="openAccount(account)"
-            @login="doLogin(account)"
-            @renew="doRenew(account)"
-            @toggle="doToggle(account)"
-            @remove="doRemove(account)"
-            @code="openCode(account)"
-            @detail="detailAccountId = account.id"
-          />
-        </div>
+        <footer v-if="state.meta?.version" class="page-footer">网关签到 v{{ state.meta.version }}</footer>
       </main>
-
-      <ActivityFeed />
     </div>
 
     <AccountDetail
