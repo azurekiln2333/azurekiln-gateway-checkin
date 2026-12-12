@@ -42,8 +42,66 @@ async function change(event) {
 </template>
 
 <style scoped>
-.panel-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.identity-name { max-width: 130px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
-.select { width: auto; max-width: 180px; }
-@media (max-width: 800px) { .identity-name { display: none; } .select { max-width: 120px; } }
+.panel-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-2);
+}
+
+.identity-name {
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-identity > .pill {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  font-size: 11px;
+}
+
+.select {
+  flex: 0 1 176px;
+  width: auto;
+  min-width: 0;
+  max-width: 176px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.panel-identity > [role="alert"] {
+  flex-basis: 100%;
+  min-width: 0;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 800px) {
+  .identity-name { display: none; }
+  .select { flex-basis: 124px; max-width: 124px; }
+}
+
+@media (max-width: 520px) {
+  .panel-identity { gap: 4px; }
+  .select { flex-basis: 116px; max-width: 116px; height: 32px; }
+}
 </style>

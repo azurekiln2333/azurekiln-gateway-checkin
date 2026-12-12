@@ -153,10 +153,50 @@ defineExpose({ save });
 
 <style scoped>
 .notification-settings { min-width: 0; }
-.notification-channel { border-top: 1px solid var(--border); padding-top: 10px; min-width: 0; }
-.notification-channel summary { cursor: pointer; font-weight: 600; }
-.notification-fields { display: grid; gap: 12px; padding-top: 12px; }
-.notification-fields textarea.input { height: auto; min-height: 76px; padding: 8px 12px; resize: vertical; }
-.notification-fields .field > .btn { justify-self: start; }
-.notification-event { display: flex; align-items: center; gap: 8px; }
+
+.notification-channel {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+
+.notification-channel summary {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.notification-channel summary:hover { background: var(--hover); }
+.notification-channel summary::marker { color: var(--muted); }
+.notification-channel[open] summary { border-bottom: 1px solid var(--border); border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+
+.notification-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.notification-fields textarea.input { height: auto; min-height: 80px; padding: 8px 12px; resize: vertical; }
+.notification-fields .field > .btn, .notification-fields > .btn { justify-self: start; }
+.notification-fields .alert { min-width: 0; overflow-wrap: anywhere; }
+
+.notification-event {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.notification-event input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.notification-channel summary:focus-visible, .notification-event input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

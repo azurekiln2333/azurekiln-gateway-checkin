@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted } from "vue";
+import { nextTick, onBeforeMount, onBeforeUnmount, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
 
 const props = defineProps({
@@ -11,29 +11,83 @@ const props = defineProps({
 });
 const emit = defineEmits(["close"]);
 
+const backdrop = ref(null);
+const dialog = ref(null);
 let pressedBackdrop = false;
+let opener = null;
+
+function isTopmost() {
+  // Teleports share the same stacking level; the last backdrop is on top.
+  const backdrops = document.querySelectorAll(".modal-backdrop");
+  return backdrops[backdrops.length - 1] === backdrop.value;
+}
+
+function focusableControls() {
+  return [...dialog.value.querySelectorAll("button, a[href], input, select, textarea, summary, [tabindex], [contenteditable='true']")]
+    .filter((element) => element instanceof HTMLElement && element.tabIndex >= 0
+      && !element.matches(":disabled") && !element.closest("[inert]") && element.getClientRects().length > 0);
+}
 
 function onDown(event) {
-  pressedBackdrop = event.target === event.currentTarget;
+  pressedBackdrop = isTopmost() && event.target === event.currentTarget;
 }
 
 function onBackdropClick(event) {
-  if (pressedBackdrop && event.target === event.currentTarget && props.dismissible && props.closeOnBackdrop) emit("close");
+  if (pressedBackdrop && isTopmost() && event.target === event.currentTarget && props.dismissible && props.closeOnBackdrop) emit("close");
   pressedBackdrop = false;
 }
 
 function onKey(event) {
-  if (event.key === "Escape" && props.dismissible) emit("close");
+  if (event.defaultPrevented || !isTopmost()) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (props.dismissible) emit("close");
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const controls = focusableControls();
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  const active = document.activeElement;
+  if (!first) {
+    event.preventDefault();
+    dialog.value.focus({ preventScroll: true });
+  } else if (!controls.includes(active) || (event.shiftKey ? active === first : active === last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus({ preventScroll: true });
+  }
 }
 
-onMounted(() => document.addEventListener("keydown", onKey));
-onBeforeUnmount(() => document.removeEventListener("keydown", onKey));
+onBeforeMount(() => { opener = document.activeElement; });
+onMounted(() => {
+  document.addEventListener("keydown", onKey);
+  nextTick(() => {
+    if (!isTopmost()) return;
+    const controls = focusableControls();
+    const autofocus = controls.find((element) => element.hasAttribute("autofocus"));
+    const target = autofocus || (dialog.value.contains(document.activeElement) ? null : controls[0] || dialog.value);
+    target?.focus({ preventScroll: true });
+  });
+});
+onBeforeUnmount(() => {
+  const wasTopmost = isTopmost();
+  document.removeEventListener("keydown", onKey);
+  nextTick(() => {
+    if (!wasTopmost || !(opener instanceof HTMLElement) || !opener.isConnected
+      || opener.matches(":disabled") || opener.closest("[inert]")) return;
+    const backdrops = document.querySelectorAll(".modal-backdrop");
+    const top = backdrops[backdrops.length - 1];
+    // Do not move focus behind a replacement dialog or into a cleared workspace.
+    if (!top || top.contains(opener)) opener.focus({ preventScroll: true });
+  });
+});
 </script>
 
 <template>
   <Teleport to="body">
-    <div class="modal-backdrop" @pointerdown="onDown" @click="onBackdropClick">
-      <section class="modal" :class="{ narrow }" role="dialog" aria-modal="true" :aria-label="title">
+    <div ref="backdrop" class="modal-backdrop" @pointerdown="onDown" @click="onBackdropClick">
+      <section ref="dialog" class="modal" :class="{ narrow }" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1">
         <header class="modal-head">
           <div class="grow">
             <h2>{{ title }}</h2>
