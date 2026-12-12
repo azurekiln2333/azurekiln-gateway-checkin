@@ -112,3 +112,15 @@ Gates:
 Each step above is an independent commit; reverting a single commit removes one
 feature without touching the rest. `state.json` only gains optional keys, so a
 rollback leaves existing data readable.
+
+## Console and activity follow-up, 2026-12-13
+
+1. Replace the nested-list assertion and add hosted tests for event identity,
+   details, layout, navigation and the metadata footer. Verify a red run first.
+2. Split the UI across four Pi workers for the console frame and sites,
+   summary and account cards, activity and account history, and dialogs/login.
+   The coordinator owns shared styles, event projection, integration and tests.
+3. Review preserved actions, filters and data boundaries. Run node tests, Vue
+   build, Playwright, extension checks, Docker and packaging on GitHub Actions.
+4. Merge a successful PR and check the main image digest and anonymous pull.
+   Follow the existing rollback procedure for UI regressions.

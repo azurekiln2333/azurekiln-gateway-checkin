@@ -147,3 +147,22 @@ site status ──► gateway.status() ──► engine.readStatus ──► eng
 Every change is additive or a small behavioural correction behind existing
 endpoints. Reverting the merge commit restores the previous state; `state.json`
 gains only optional keys (`checkins`, `lastCheckedInAt`), which older code ignores.
+
+## Console and activity follow-up, 2026-12-13
+
+`App.vue` owns the header, sidebar and white scrolling main area. Put the
+version footer in normal flow inside main using `state.meta.version`, the same
+value as Settings. Use the project's CSS token names with the blue-white
+console palette and retain system dark mode. Keep the existing Vue controls,
+site groups, keyboard focus outlines, operator feedback and disabled states.
+Let cards wrap across the available width. Put the single activity feed beside
+the account grid on wide screens and below it on small screens.
+
+`/api/state` returns the latest 60 events and a separate in-memory batch. Join
+only batch check-ins for the same account in the current batch interval. Keep
+independent manual, scheduled and earlier events. Supply unmatched batch
+results in the same timeline. Preserve the recorded name, outcome, reward and
+summary on drill-down. Use a shared fixed-height button for the feed and the
+account timeline with a separate detail dialog. Clear open detail on workspace
+change. Keep server, API, data and scheduling behavior unchanged. Reverting the
+UI merge restores the old presentation without a data migration.
