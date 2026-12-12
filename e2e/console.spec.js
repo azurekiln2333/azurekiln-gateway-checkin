@@ -22,6 +22,10 @@ async function showConsole(page, populated = true) {
 
 test("内嵌主体的版本随服务端更新，侧栏可收起并恢复", async ({ page }) => {
   await showConsole(page, false);
+  const icon = await page.locator('link[rel="icon"]').getAttribute("href");
+  const response = await page.request.get(icon);
+  expect(response.headers()["content-type"]).toMatch(/image\/svg\+xml/);
+  expect(await response.text()).not.toMatch(/gradient|filter|url\(/i);
   const main = page.getByRole("main");
   const footer = main.locator("footer.page-footer");
   await expect(footer).toContainText("v8.7.6-preview");
