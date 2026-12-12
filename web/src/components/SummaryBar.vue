@@ -23,29 +23,37 @@ function nameOf(account) {
 </script>
 
 <template>
-  <section class="summary">
-    <div class="panel stat">
-      <span class="k"><Icon name="checkCircle" /> 今日签到</span>
-      <span class="v">{{ done }}<small> / {{ enabled.length }}</small></span>
-      <div class="progress" aria-hidden="true"><i :style="{ width: `${percent}%` }"></i></div>
+  <section class="panel summary">
+    <div class="summary-stats">
+      <div class="stat">
+        <div class="stat-line">
+          <span class="k"><Icon name="checkCircle" /> 今日签到</span>
+          <span class="v">{{ done }}<small> / {{ enabled.length }}</small></span>
+        </div>
+        <div class="progress" aria-hidden="true"><i :style="{ width: `${percent}%` }"></i></div>
+      </div>
+      <div class="stat" :class="{ warn: attention }">
+        <div class="stat-line">
+          <span class="k"><Icon name="alert" /> 需要处理</span>
+          <span class="v">{{ attention }}</span>
+        </div>
+        <span class="sub" :title="attention ? '两步验证、人机验证或凭证失效' : '所有账号运行正常'">{{ attention ? "两步验证、人机验证或凭证失效" : "所有账号运行正常" }}</span>
+      </div>
+      <div class="stat next-run">
+        <div class="stat-line">
+          <span class="k"><Icon name="clock" /> 下次自动签到</span>
+          <span class="v">{{ next ? dayTime(next.nextRunAt, state.settings.timezone).split(" ")[1] : "—" }}</span>
+        </div>
+        <span class="sub" :title="next ? `${dayTime(next.nextRunAt, state.settings.timezone).split(' ')[0]} · ${nameOf(next)}` : '还没有开启定时签到的账号'">{{ next ? `${dayTime(next.nextRunAt, state.settings.timezone).split(" ")[0]} · ${nameOf(next)}` : "还没有开启定时签到的账号" }}</span>
+      </div>
     </div>
-    <div class="panel stat" :class="{ warn: attention }">
-      <span class="k"><Icon name="alert" /> 需要处理</span>
-      <span class="v">{{ attention }}</span>
-      <span class="sub">{{ attention ? "两步验证、人机验证或凭证失效" : "所有账号运行正常" }}</span>
-    </div>
-    <div class="panel stat">
-      <span class="k"><Icon name="clock" /> 下次自动签到</span>
-      <span class="v">{{ next ? dayTime(next.nextRunAt, state.settings.timezone).split(" ")[1] : "—" }}</span>
-      <span class="sub">{{ next ? `${dayTime(next.nextRunAt, state.settings.timezone).split(" ")[0]} · ${nameOf(next)}` : "还没有开启定时签到的账号" }}</span>
-    </div>
-    <div class="panel stat action">
+    <div class="stat action">
       <span class="k"><Icon name="zap" /> {{ renewing }} 个账号自动续期中</span>
-      <template v-if="batch?.running">
+      <div v-if="batch?.running" class="summary-batch" role="status" aria-live="polite">
         <span class="sub">正在签到 {{ batch.done }} / {{ batch.total }}</span>
         <div class="progress" aria-hidden="true"><i :style="{ width: `${batchPercent}%` }"></i></div>
-      </template>
-      <button class="btn block" type="button" :disabled="batch?.running || !enabled.length" @click="emit('checkin-all')">
+      </div>
+      <button class="btn primary block" type="button" :disabled="batch?.running || !enabled.length" @click="emit('checkin-all')">
         <Icon :name="batch?.running ? 'loader' : 'play'" />
         {{ batch?.running ? "签到中…" : "全部签到" }}
       </button>
