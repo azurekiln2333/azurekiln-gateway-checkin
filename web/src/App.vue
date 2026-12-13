@@ -16,7 +16,7 @@ import PanelIdentity from "./components/PanelIdentity.vue";
 import ToastStack from "./components/ToastStack.vue";
 import { del, post, put } from "./api.js";
 import {
-  state, refresh, startPolling, pollSoon, replaceAccount, act, toast, onBatchFinished, freshStatus,
+  state, refresh, startPolling, pollSoon, replaceAccount, act, toast, onBatchFinished, checkedToday,
 } from "./state.js";
 import HumanVerificationDialog from "./components/HumanVerificationDialog.vue";
 import { cancelVerification, requestVerification } from "./verification.js";
@@ -105,7 +105,7 @@ const visible = computed(() => {
   return state.accounts.filter((account) => {
     if (selected.value === "attention" && !account.attention) return false;
     if (currentSite.value && account.siteId !== currentSite.value.id) return false;
-    if (filter.value === "pending" && (!account.enabled || freshStatus(account)?.checkedIn)) return false;
+    if (filter.value === "pending" && (!account.enabled || checkedToday(account))) return false;
     if (filter.value === "scheduled" && !account.schedule?.enabled) return false;
     if (!text) return true;
     const haystack = [account.label, account.username, account.identity?.email, account.identity?.username, account.userId]
@@ -130,7 +130,7 @@ function openCode(account, action = pausedActions.get(account.id) || "login") {
   codeAccount.value = account;
 }
 
-async function runSaved(account, action) {
+async function runSaved(account, action, { automatic = false } = {}) {
   return act(account.id, action === "refresh" ? "renew" : action, async () => {
     const controller = new AbortController();
     controller.binding = operationBinding(account);
@@ -166,7 +166,7 @@ async function runSaved(account, action) {
         }
         const run = target.lastRun;
         if (action === "checkin") toast(`${label(target)}：${run?.message || "完成"}`, RESULT_KIND[run?.result] || "info");
-        else if (action !== "status" || !result.ok) toast(`${label(target)}：${result.message}`, result.ok ? "success" : "warning");
+        else if (!automatic || !result.ok) toast(`${label(target)}：${result.message}`, result.ok ? "success" : "warning");
         if (result.ok !== false && !target.attention) pausedActions.delete(target.id);
         return;
       }
@@ -180,7 +180,7 @@ async function runSaved(account, action) {
 }
 
 const doCheckin = (account) => runSaved(account, "checkin");
-const doStatus = (account) => runSaved(account, "status");
+const doStatus = (account, options) => runSaved(account, "status", options);
 const doLogin = (account) => runSaved(account, "login");
 const doRenew = (account) => runSaved(account, "refresh");
 const doVerification = (account) => runSaved(account, pausedActions.get(account.id)
@@ -466,7 +466,7 @@ onMounted(async () => {
       @close="closeDetail"
       @edit="openAccount(detailAccount); detailAccountId = ''"
       @checkin="doCheckin(detailAccount)"
-      @status="doStatus(detailAccount)"
+      @status="doStatus(detailAccount, $event)"
       @login="doLogin(detailAccount)"
       @renew="doRenew(detailAccount)"
       @code="openCode(detailAccount)"

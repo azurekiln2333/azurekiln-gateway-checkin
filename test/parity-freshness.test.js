@@ -6,18 +6,22 @@ import path from "node:path";
 import { createApp } from "../server/index.js";
 import { freshStatus, state } from "../web/src/state.js";
 
-function fixture(t, { resetAt = null } = {}) {
+function fixture(t, { resetAt = null, confirmation = "current" } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-parity-freshness-"));
   let checkedIn = true;
+  let posts = 0;
   const app = createApp({
     config: { dataDir, webDir: path.join(dataDir, "web"), adminPassword: "", secretKey: "", timezone: "Asia/Shanghai", renewAheadMinutes: 30, requestTimeoutMs: 5000 },
     log: { log() {}, warn() {}, error() {} },
     fetchImpl: async (input, init = {}) => {
       const url = new URL(input);
       if (init.method === "POST" && url.pathname === "/api/user/checkin") {
-        checkedIn = true;
+        posts += 1;
+        if (confirmation === "duplicate") return Response.json({ success: false, message: "已经签到" });
+        checkedIn = confirmation !== "delayed";
         return new Response(JSON.stringify({ success: true, data: { quota_awarded: 250000 } }), { headers: { "Content-Type": "application/json" } });
       }
+      if (posts && confirmation === "failed" && url.pathname === "/api/user/checkin") return new Response("offline", { status: 503 });
       const data = url.pathname === "/api/user/self"
         ? { success: true, data: { id: 7, username: "operator", quota: 1000000 } }
         : url.pathname === "/api/user/checkin"
@@ -32,7 +36,7 @@ function fixture(t, { resetAt = null } = {}) {
   app.store.setSecrets(account, { accessToken: "freshness-token" });
   app.store.accounts.push(account);
   t.after(() => { state.settings.timezone = "Asia/Shanghai"; });
-  return { app, account, setUnchecked: () => { checkedIn = false; } };
+  return { app, account, posts: () => posts, setUnchecked: () => { checkedIn = false; } };
 }
 
 test("verify to view never fabricates a reset in the dashboard timezone", async (t) => {
@@ -70,4 +74,39 @@ test("actual upstream reset remains authoritative beyond the fallback cache", as
   assert.equal(view.status.nextResetAt, resetAt);
   assert.equal(freshStatus(view, Date.parse(resetAt) - 1), view.status);
   assert.equal(freshStatus(view, Date.parse(resetAt)), null);
+});
+
+for (const confirmation of ["delayed", "failed", "duplicate"]) {
+  test(`a confirmed check-in keeps the account and calendar in sync (${confirmation})`, async (t) => {
+    const { app, account, posts, setUnchecked } = fixture(t, { confirmation });
+    setUnchecked();
+    await app.engine.checkin(account.id);
+    const view = app.engine.view(account);
+    assert.equal(view.lastRun.result, confirmation === "duplicate" ? "already" : "success");
+    assert.equal(view.checkins.length, 1);
+    assert.equal(view.status.checkedIn, true);
+    assert.equal(view.status.canCheckin, false);
+    assert.equal(view.status.checkedInAt, view.lastCheckedInAt);
+    assert.equal(view.status.nextResetAt, null);
+    assert.equal(posts(), 1);
+    if (confirmation === "delayed") {
+      await app.engine.status(account.id);
+      assert.equal(app.engine.view(account).status.checkedIn, false, "a later explicit read can reveal a new round");
+    }
+  });
+}
+
+test("a saved confirmation repairs a stale view only for its original account", async (t) => {
+  const { app, account, setUnchecked } = fixture(t);
+  setUnchecked();
+  await app.engine.checkin(account.id);
+  // Prior releases could save the pre-submit flag next to a confirmed check-in.
+  account.status.checkedIn = false;
+  account.status.canCheckin = true;
+  const restored = app.engine.view(account);
+  assert.equal(restored.status.checkedIn, true);
+  assert.equal(restored.status.canCheckin, false);
+  assert.equal(account.status.checkedIn, false, "reading the view does not mutate saved status");
+  account.userId = "8";
+  assert.equal(app.engine.view(account).status.checkedIn, false);
 });

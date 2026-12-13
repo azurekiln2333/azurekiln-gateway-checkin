@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from "vue";
 import Icon from "./Icon.vue";
-import { state, freshStatus } from "../state.js";
+import { state, checkedToday } from "../state.js";
 import { GATEWAY_LABEL } from "../format.js";
 
 const props = defineProps({
@@ -24,7 +24,7 @@ function health(siteId) {
   const accounts = accountsOf(siteId).filter((account) => account.enabled);
   if (!accounts.length) return "";
   if (accounts.some((account) => account.attention)) return "warn";
-  if (accounts.every((account) => freshStatus(account)?.checkedIn)) return "ok";
+  if (accounts.every((account) => checkedToday(account))) return "ok";
   return "accent";
 }
 </script>

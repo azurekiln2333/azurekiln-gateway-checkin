@@ -4,7 +4,7 @@ import BaseModal from "./BaseModal.vue";
 import ActivityEntry from "./ActivityEntry.vue";
 import Icon from "./Icon.vue";
 import { post } from "../api.js";
-import { state, siteOf, replaceAccount, toast, freshStatus } from "../state.js";
+import { state, siteOf, replaceAccount, toast, freshStatus, displayStatus } from "../state.js";
 import {
   GATEWAY_LABEL, dayKey, daysInMonth, firstWeekday, fromNow, stamp,
 } from "../format.js";
@@ -21,9 +21,8 @@ const sendingTurnstile = ref(false);
 const title = computed(() => props.account.label
   || props.account.identity?.email || props.account.identity?.username || props.account.username || "账号");
 
-// Shared freshness controls action availability; historical cycle/calendar facts
-// remain visible independently of the current eligibility cache.
-const status = computed(() => freshStatus(props.account));
+// Use the same period as the account card, independently of calendar history.
+const status = computed(() => displayStatus(props.account));
 const monthKey = computed(() => dayKey(Date.now(), tz.value).slice(0, 7));
 
 const RENEW_TEXT = {
@@ -85,9 +84,8 @@ const recentCount = computed(() => {
   return days.size;
 });
 
-// Re-query stale facts when this detail opens, rather than presenting a cached
-// checkedIn flag as a reason to disable the action indefinitely.
-watch(() => props.account.id, () => { if (!freshStatus(props.account)) emit("status"); }, { immediate: true });
+// Recheck on open without clearing the last confirmed result during the request.
+watch(() => props.account.id, () => { if (!freshStatus(props.account) || !status.value) emit("status", { automatic: true }); }, { immediate: true });
 
 const timeline = computed(() => (props.account.history || []).slice(0, 20).map((item) => ({
   ...item,
@@ -129,7 +127,7 @@ async function submitTurnstile() {
   <BaseModal :title="title" :subtitle="`${GATEWAY_LABEL[site?.gateway] || ''} · ${site?.name || ''} · 账号详情`" @close="emit('close')">
     <section class="detail-actions">
       <button class="btn primary sm" type="button" :disabled="!canCheckin" @click="emit('checkin')">
-        <Icon name="check" />{{ status?.checkedIn ? "今日已签" : "立即签到" }}
+        <Icon name="check" />{{ status?.checkedIn ? "已签到" : "立即签到" }}
       </button>
       <button class="btn sm" type="button" :disabled="!!busy || !props.account.enabled" @click="emit('status')">
         <Icon name="refresh" />刷新状态

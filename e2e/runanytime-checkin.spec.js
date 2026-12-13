@@ -296,7 +296,8 @@ for (const mode of ["card", "detail", "ephemeral"]) {
     else expect(view.lastRun.result).toBe("success");
     await expect(page.getByRole("dialog", { name: "人机验证", exact: true })).toBeHidden();
     await expect(page.locator("#gc-verification-request")).toHaveCount(0);
-    await expect(target).toContainText(ephemeral ? "临时签到成功（未保存任何内容）" : "今日已签");
+    if (ephemeral) await expect(target).toContainText("临时签到成功（未保存任何内容）");
+    else await expect(target.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
     bodies.push({ ...input, turnstile: "synthetic-checkin-B" });
     expect(posts).toEqual(bodies.map((body) => ({ path: endpoint, body })));
     retainedSession(f, "synthetic-login-A", checkinAnswers);
@@ -377,7 +378,8 @@ for (const ephemeral of [false, true]) {
     else expect(completed.account.lastRun.result).toBe("success");
     await expect(page.getByRole("dialog", { name: "人机验证", exact: true })).toBeHidden();
     await expect(page.locator("#gc-verification-request")).toHaveCount(0);
-    await expect(target).toContainText(ephemeral ? "临时签到成功（未保存任何内容）" : "今日已签");
+    if (ephemeral) await expect(target).toContainText("临时签到成功（未保存任何内容）");
+    else await expect(target.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
     expect(posts).toEqual([input, { ...input, turnstile: "synthetic-cancel-login-A" }, input,
       { ...input, turnstile: "synthetic-retry-checkin-C" }].map((body) => ({ path: endpoint, body })));
     retainedSession(f, "synthetic-cancel-login-A", [null, null, "synthetic-retry-checkin-C"]);
