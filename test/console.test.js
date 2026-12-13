@@ -35,6 +35,25 @@ test("only the current batch check-in belongs to the result, preserving other ac
   assert.equal(activityItems({ ...data, batch: null }).length, 4);
 });
 
+test("a final batch failure corrects a premature success but keeps matching failure details", () => {
+  const activity = [
+    { ...checkin("second", 14), accountId: "b", ok: false, message: "批量：站点维护中" },
+    { ...checkin("first", 11), message: "批量：签到成功 +10" },
+  ];
+  const before = structuredClone(activity);
+  const entries = activityItems({ activity, batch: { startedAt: moment(10), finishedAt: moment(16), results: [
+    { accountId: "a", siteId: "s", at: moment(12), result: "failed", message: "签到失败" },
+    { accountId: "b", siteId: "s", at: moment(15), result: "failed", message: "签到失败" },
+  ] } });
+  assert.deepEqual(entries.map((entry) => entry.id), ["second", "first"]);
+  assert.equal(entries[0].message, "批量：站点维护中");
+  assert.equal(entries[1].at, moment(11));
+  assert.equal(entries[1].result, "failed");
+  assert.equal(entries[1].message, "批量：签到失败");
+  assert.equal(entries[1].ok, false);
+  assert.deepEqual(activity, before);
+});
+
 test("the rolling activity window never truncates unmatched accounts in a running batch", () => {
   const results = Array.from({ length: 73 }, (_, i) => ({ accountId: `a${i}`, siteId: "site", label: `账号 ${i}`,
     result: "success", at: moment(15), message: "签到成功" }));
