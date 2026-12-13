@@ -101,3 +101,50 @@ selection again while formatting an earlier request's response.
 Correct: authorize selection on the server, capture the immutable session
 context at dispatch, then use its selected graph and metadata for the entire
 request. Only the dedicated admin selection endpoint changes future requests.
+
+## 8. Global SSO settings
+
+`server/panel.js` routes `GET` and partial `PUT /api/auth/sso-settings` to
+`server/panel-auth.js` (`ssoSettings` / `updateSsoSettings`), not a workspace
+Store. Require a password or OIDC administrator session in `legacy`. Gate the
+UI on authenticated `/api/state` `meta.canManageSso === true`, not `isAdmin`.
+
+Both return the same flat object: booleans `enabled`, `passwordEnabled`;
+strings `publicUrl`, `issuer`, `clientId`, `scope`, `providerName`, `adminRoleClaim`;
+`mode` (`admin-only` or `multiuser`); string arrays `adminSubjects`, `adminRoleValues`;
+and read-only booleans `passwordConfigured`, `canDisablePassword`, `hasClientSecret`.
+Omitted fields retain their values. Never return `clientSecret` or its ciphertext.
+A blank secret preserves it; changing `issuer` or `clientId` requires re-entering
+an existing secret. All writable fields except `providerName` and `passwordEnabled`
+are trust fields, including the write-only `clientSecret`.
+
+In `server/index.js`, `main()` resolves the data directory and validates
+runtime lifetimes before reading environment OIDC settings. Only use full
+environment validation when no snapshot exists. Otherwise the panel must
+decrypt and validate the snapshot before listening. A corrupt snapshot must
+stop startup, even when password login is configured.
+
+`loadSsoSettings` in `server/sso-settings.js` uses the global
+`DATA_DIR/sso-settings.json` snapshot over environment OIDC defaults. Only a
+missing file permits fallback. `ADMIN_PASSWORD` and both TTLs remain runtime
+inputs. Serialize PUTs: `buildSsoSettings` → `prepareProvider` (discovery) →
+recheck session and workspace → `saveSsoSettings` (SecretBox, atomic rename) →
+`applyProvider`. Never publish an uncommitted candidate.
+
+| Condition | Required result |
+| --- | --- |
+| Missing session / ordinary user or non-legacy workspace | 401 / 403 respectively |
+| Invalid patch or discovery / failed save | 400 `SSO_SETTINGS_INVALID` / 500 `SSO_SETTINGS_SAVE_FAILED`; keep prior settings |
+| Effective trust change | Revoke OIDC sessions, clear pending transactions and reject in-flight callbacks from the old revision; retain enabled password sessions |
+| Disable passwords | Keep passwords until an admin signs in via current SSO (`canDisablePassword`); PUT `{"passwordEnabled":false}` revokes password sessions only. A password session gets 403 |
+| Toggle passwords with any trust key, even unchanged, or remove the last login method | 400 |
+| SSO-only | Trust changes return 400. Restore passwords first with configured `ADMIN_PASSWORD` and a separate PUT; renaming the provider is allowed |
+
+`test/panel-startup.test.js` must spawn `server/index.js` and use loopback
+HTTP. Cover anonymous startup, first save, normal restart, stale invalid
+`OIDC_ISSUER` and `OIDC_ENABLED`, a changed password and invalid lifetimes.
+Calling `createPanel` directly skips the startup decision.
+
+Related tests include `test/sso-settings.test.js` (validation, encryption, restart),
+`test/tenancy-http.test.js` (permissions, discovery failure, session revocation)
+and `e2e/sso-settings.spec.js` (visibility, partial updates, secret clearing).

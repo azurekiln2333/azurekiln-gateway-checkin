@@ -1,6 +1,6 @@
 # 本地 HTTP API 契约
 
-Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JSON API。除静态页面外，接口请求体均为 JSON 对象；成功响应的 `Content-Type` 为 `application/json; charset=utf-8`。错误响应统一为：
+Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JSON API。接口请求体使用 JSON 对象；除 OIDC 登录与回调等浏览器重定向外，成功响应的 `Content-Type` 为 `application/json; charset=utf-8`。错误响应统一为：
 
 ```json
 { "error": { "code": "STRING_CODE", "message": "中文说明" } }
@@ -159,7 +159,7 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 
 ## 认证、元数据和错误
 
-`meta` 的完整字段为：
+`GET /api/state` 的 `meta` 基础字段为：
 
 ```text
 {
@@ -168,13 +168,14 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
   timezone: string,
   authRequired: boolean,
   authed: boolean,
+  canManageSso?: boolean,
   renewAheadMinutes: integer
 }
 ```
 
-当设置了 `ADMIN_PASSWORD` 时，除标记为开放的认证登录、认证退出和 `GET /api/state` 外，接口需要当前 `gc_session` HttpOnly Cookie；`GET /api/health` 也属于受保护接口。未登录的 `GET /api/state` 只返回 `{ meta }`；其他受保护接口返回 HTTP `401` 和 `AUTH_REQUIRED`。
+启用密码登录或 SSO 后，受保护接口（包括 `GET /api/health`）需要当前 `gc_session` HttpOnly Cookie。未登录时，`GET /api/state` 只返回 `{ meta }`，可通过公开的 `GET /api/auth/config` 查询登录方式；访问受保护接口返回 `401 AUTH_REQUIRED`。只启用 SSO 仍需登录。
 
-未设置 `ADMIN_PASSWORD` 时不建立登录门槛，但 Host 仍需是回环地址，或匹配 `ALLOWED_HOSTS`。非回环环境应设置管理密码。非 GET 的跨站 Origin 请求会返回 `ORIGIN_FORBIDDEN`。
+仅当 `ADMIN_PASSWORD` 为空、环境未启用 OIDC 且 `DATA_DIR/sso-settings.json` 不存在时，服务才进入本机匿名模式。此时 `meta` 不含 `canManageSso`，不提供下文的 OIDC、工作区和全局 SSO 设置路由（包括 `/api/auth/config` 和 `/api/auth/session`）。Host 仍需是回环地址或匹配 `ALLOWED_HOSTS`。非 GET 的跨站 Origin 请求会返回 `ORIGIN_FORBIDDEN`。
 
 常见错误状态：请求校验失败 `400 BAD_REQUEST`，请求体过大 `413 TOO_LARGE`，认证失败 `401`，资源不存在 `404 NOT_FOUND`，重复站点 `409 DUPLICATE`，上游或网关问题通常为 `422`，临时上游错误为 `503`，未捕获服务错误为 `500 INTERNAL`。
 
@@ -185,29 +186,69 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 | 方法 | 路径 | 请求体 | 成功响应 |
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | 无 | `{ ok: true, version }` |
-| `POST` | `/api/auth/login` | `{ password: string }` | `{ ok: true }`，启用管理密码时设置 `gc_session` HttpOnly、`SameSite=Strict` Cookie |
+| `POST` | `/api/auth/login` | `{ password: string }` | `{ ok: true }`，启用密码登录时设置 `gc_session` HttpOnly Cookie |
 | `POST` | `/api/auth/logout` | 无 | `{ ok: true }`，清除当前服务进程中的会话并过期 Cookie |
-| `GET` | `/api/state` | 无 | 已认证时 `{ meta, settings, sites, accounts, activity, batch }`；未认证时仅 `{ meta }` |
+| `GET` | `/api/state` | 无 | 已认证或本机匿名模式下返回 `{ meta, settings, sites, accounts, activity, batch }`；要求登录但未认证时仅返回 `{ meta }` |
 
-认证登录密码错误会延迟响应并返回 `401 BAD_PASSWORD`。管理会话只保存在当前服务进程内。
+密码错误时延迟响应并返回 `401 BAD_PASSWORD`。仅启用 SSO 时，密码登录返回 `401 PASSWORD_DISABLED`。管理会话只保存在当前服务进程内。
 
 ### OIDC 登录与用户工作区
 
-启用 `OIDC_ENABLED` 后，面板始终要求登录。`AUTH_MODE=admin-only` 只接纳配置的 SSO 管理员；`multiuser` 为每位 SSO 用户分配独立工作区。用户身份由已验证的 issuer + subject 确定，不使用邮箱作为权限标识。管理密码登录只进入原有 legacy 数据；SSO 管理员可切换到 legacy 或其他用户工作区。
+`admin-only` 只接纳配置的 SSO 管理员通过 SSO 登录；`multiuser` 也允许普通用户登录自己的独立工作区。用户身份由已验证的 issuer + subject 确定，不使用邮箱作为权限标识。密码管理员只能进入原有 `legacy` 工作区。SSO 管理员登录后默认进入 `legacy`，可切换到自己的工作区或其他用户工作区。
 
 | 方法 | 路径 | 请求 / 响应 |
 | --- | --- | --- |
 | `GET` | `/api/auth/config` | `{passwordEnabled,mode,sso:{enabled,providerName,loginUrl}}`，公开登录选项 |
-| `GET` | `/api/auth/oidc/login` | 建立一次性浏览器绑定事务并重定向至身份提供方 |
+| `GET` | `/api/auth/session` | `{authenticated,user,workspace,isSsoAdmin,canSelectWorkspace}`；未登录时 `user` 和 `workspace` 为 `null` |
+| `GET` | `/api/auth/oidc/login` | 建立一次性浏览器绑定事务并重定向至身份提供方；仅启用密码登录时返回 `404 SSO_DISABLED` |
 | `GET` | `/api/auth/oidc/callback` | 校验授权码、state、nonce、PKCE 和签名令牌后建立面板会话 |
 | `GET` | `/api/auth/workspaces` | 仅 SSO 管理员；返回 `{workspaces:[{id,kind,displayName}]}` |
 | `POST` | `/api/auth/workspace` | 仅 SSO 管理员；`{workspaceId}` → `{workspace:{id,kind,displayName}}` |
 
-原有密码登录和退出路径继续有效。SSO 会话仅保存在服务端，浏览器持有不透明的 HttpOnly Cookie；生产 HTTPS 下设置 Secure，SSO 模式使用 SameSite=Lax 以支持回调。回调地址固定为 `PUBLIC_URL/api/auth/oidc/callback`，不从代理请求头推导。
+密码登录入口由 `passwordEnabled` 控制，两种登录方式共用退出路径。面板会话 Cookie 使用 `HttpOnly` 和 `SameSite=Lax`，生效的 `publicUrl` 使用 HTTPS 时加上 `Secure`。回调地址为 `publicUrl` 去掉末尾斜杠后拼接 `/api/auth/oidc/callback`，不从代理请求头推导。
 
-SSO 模式的 `meta` 增加 `loginMethods:{password,oidc}`、`currentUser:{name,email,picture,provider}|null`、`isAdmin`、`workspace:{id,kind}|null`、`canSelectWorkspace`。未登录的 `/api/state` 仍只返回 `{meta}`，不含任何工作区数据。`isAdmin` 只代表 SSO 管理员，密码登录为 false。
+要求登录时（包括仅启用密码登录），`GET /api/state` 的 `meta` 还包含 `loginMethods:{password,oidc}`、`currentUser:{name,email,picture,provider}|null`、`isAdmin`、`workspace:{id,kind}|null`、`canSelectWorkspace` 和 `canManageSso`。未登录时仅返回 `{meta}`，不含工作区数据。`isAdmin` 仅表示 SSO 管理员，密码登录时为 `false`。
 
-账号、站点、设置、令牌、历史、最近动态、批量结果、通知、导入导出、定时任务和临时验证均按工作区隔离。普通用户不能通过请求头、查询参数或账号 ID 指定其他工作区。退出登录或切换工作区后，前端立即清空旧数据并丢弃旧请求的迟到响应。
+账号、站点、时区、令牌、历史、最近动态、批量结果、通知、导入导出、定时任务和临时验证均按工作区隔离。普通用户不能通过请求头、查询参数或账号 ID 指定其他工作区。退出登录或切换工作区后，前端立即清空旧数据并丢弃旧请求的迟到响应。
+
+### 全局 SSO 设置
+
+只有在 `legacy` 工作区的密码管理员或 SSO 管理员可以读写全局登录配置。前端仅在已认证的 `GET /api/state` 返回 `meta.canManageSso === true` 时显示“SSO 设置”，不能用 `isAdmin` 代替。两条路由均校验权限：未登录返回 `401 AUTH_REQUIRED`；普通用户或正在查看其他工作区的 SSO 管理员访问时返回 `403 FORBIDDEN`。
+
+| 方法 | 路径 | 请求体 | 成功响应 |
+| --- | --- | --- | --- |
+| `GET` | `/api/auth/sso-settings` | 无 | 当前生效的配置 |
+| `PUT` | `/api/auth/sso-settings` | 仅提交要修改的可写字段，可另传 `clientSecret: string` | 保存后的生效配置 |
+
+两者均直接返回以下平铺对象，不包裹 `settings` 或 `sso`。PUT 省略的可写字段保留当前值。
+
+```text
+{
+  enabled: boolean,
+  passwordEnabled: boolean,
+  passwordConfigured: boolean,
+  canDisablePassword: boolean,
+  hasClientSecret: boolean,
+  publicUrl: string,
+  issuer: string,
+  clientId: string,
+  scope: string,
+  providerName: string,
+  mode: "admin-only" | "multiuser",
+  adminSubjects: string[],
+  adminRoleClaim: string,
+  adminRoleValues: string[]
+}
+```
+
+- `enabled` 控制 SSO，`passwordEnabled` 控制密码登录。`passwordConfigured`（环境中已设置 `ADMIN_PASSWORD`）、`canDisablePassword`（当前会话可关闭密码登录）、`hasClientSecret`（已有客户端密钥）只读，**PUT 必须去掉这三项**。
+- `clientSecret` 只写，响应不含明文或密文。省略或留空保留原密钥；已有密钥时，修改 `issuer` 或 `clientId` 必须同时重填 `clientSecret`。
+- 启用 SSO 需要面板的外部 HTTPS 地址 `publicUrl`、提供方的 HTTPS 签发者标识 `issuer`、`clientId` 和有效的客户端密钥。`scope` 以空格分隔，`providerName` 用于登录按钮。
+- `adminSubjects` 匹配当前签发者下的精确 `sub`；也可指定签名 ID Token 的声明名 `adminRoleClaim` 和允许值 `adminRoleValues`。两者须成对配置。以 `admin-only` 模式启用 SSO 至少需要一种管理员授权规则。
+
+**切换为仅 SSO**：先保留密码登录，保存并启用 SSO。再用当前配置完成 SSO 管理员登录，在 `legacy` 重新读取配置。仅当 `canDisablePassword` 为 `true` 时，单独提交 `{"passwordEnabled":false}`。密码会话或旧配置下的 SSO 登录不能代替这次验证。
+
+切换 `passwordEnabled` 时，PUT 不得携带 `enabled`、`publicUrl`、`issuer`、`clientId`、`clientSecret`、`scope`、`mode`、`adminSubjects`、`adminRoleClaim` 或 `adminRoleValues`，即使值未变也会返回 `400 SSO_SETTINGS_INVALID`。仅 SSO 模式下可直接修改 `providerName`。要更改信任配置，先配置 `ADMIN_PASSWORD`，再单独提交 `{"passwordEnabled":true}` 恢复密码登录。信任配置生效后，原有 SSO 会话和待完成的登录事务失效。须用新配置重新登录验证才能再次关闭密码。每次保存必须至少保留一种可用的登录方式。
 
 ### 设置
 
@@ -295,7 +336,7 @@ SSO 模式的 `meta` 增加 `loginMethods:{password,oidc}`、`currentUser:{name,
 | GET | `/api/export` | 显式下载含明文凭据的 v2 JSON |
 | POST | `/api/import` | `{file:JSON字符串,policy?:"skip"或"replace"}`；`{added,updated,skipped,total}` |
 
-临时操作不保存账号、活动、history 或 state.json。五分钟/64 槽的进程内续接绑定管理会话（无密码时为 HttpOnly SameSite=Strict 的 `gc_ephemeral` Cookie）+网关+规范站点+原凭据；`code/turnstile` 不属于绑定。保持原凭据继续错误码或新的单次验证；已完成的登录不为签到答案重跑。一次签到完成即丢弃该绑定，不清其他绑定。临时 site 是深拷贝，路由能力学习不更改 live/disk site。容量耗尽返回 `503 EPHEMERAL_CAPACITY`。
+临时操作不保存账号、活动、history 或 state.json。五分钟/64 槽的进程内续接绑定管理会话（本机匿名模式下为 HttpOnly SameSite=Strict 的 `gc_ephemeral` Cookie）+网关+规范站点+原凭据；`code/turnstile` 不属于绑定。保持原凭据继续错误码或新的单次验证；已完成的登录不为签到答案重跑。一次签到完成即丢弃该绑定，不清其他绑定。临时 site 是深拷贝，路由能力学习不更改 live/disk site。容量耗尽返回 `503 EPHEMERAL_CAPACITY`。
 
 Account 公共视图另含 `needTurnstile:boolean,turnstileKind:"login"|"checkin"|null`、`checkins:[{at,day,periodKey,rewardText}]`（最近30天）和 `lastCheckedInAt`。Status 另含站点月记录 `monthRecords:[{date,rewardText}]` 和 `lastCheckinDate`。本地只为观察到的成功填写缺失 `checkedInAt`；未知 period/reset 保留 null，不按面板午夜伪造。真实 reset 决定新鲜度，未知站点时钟使用60秒资格缓存；历史日历仍保留。Batch 每条另含 siteId/label/siteName/gateway/currentLabel/rewardText/at。
 

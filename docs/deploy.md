@@ -89,15 +89,28 @@ proxy_set_header X-Forwarded-Proto $scheme;
 
 ## OIDC 单点登录与多用户
 
-`OIDC_ENABLED=false` 保留原有管理密码登录。启用后，面板同时提供配置好的 SSO 与管理密码入口；`ADMIN_PASSWORD` 留空时只提供 SSO。SSO 配置不完整会阻止启动，不会退回匿名访问。
+### 从后台启用 SSO
 
-在 OIDC 提供方创建能够保管 Client Secret 的机密客户端，启用授权码流程和 **S256 PKCE**，令牌端点认证使用 `client_secret_basic`。将回调地址精确登记为：
+1. **以管理员身份登录**。新部署先在私有 `.env` 中设置 `ADMIN_PASSWORD`，重建应用容器后用密码登录，无需先设置 `OIDC_ENABLED=true`。已有 OIDC 部署可直接用 SSO 管理员登录。两者默认都进入原有工作区（`legacy`）；若已切换到其他工作区，先切回 `legacy`，再打开“设置 → SSO 设置”。
+2. **登记回调地址**。在 OIDC 提供方创建机密客户端，启用授权码流程和 **S256 PKCE**，令牌端点认证使用 `client_secret_basic`。Public URL 填面板的外部 HTTPS 地址。去掉末尾斜杠，再加 `/api/auth/oidc/callback`，把完整地址登记到提供方。例如面板地址为 `https://checkin.azurekiln.cn` 时，回调地址为：
 
-```text
-https://checkin.azurekiln.cn/api/auth/oidc/callback
-```
+   ```text
+   https://checkin.azurekiln.cn/api/auth/oidc/callback
+   ```
 
-面板的 `PUBLIC_URL` 对应 `https://checkin.azurekiln.cn`；它决定回调地址和安全 Cookie，不从反代头推导。`OIDC_ISSUER` 填提供方发现文档中公布的精确 HTTPS issuer。登录提供方与签到面板使用不同域名时，分别填写各自地址。以下示例中的 issuer、客户端 ID、密钥与管理员 subject 都要替换成自己的配置：
+3. **配置登录和管理员**。Issuer 填提供方发现文档中的 HTTPS `issuer`，不是面板地址。填写 Client ID、Client Secret、Scope 和提供方名称，选择访问模式，按下文配置管理员 Subjects 或角色规则。已有密钥时留空保留原值；修改 Issuer 或 Client ID 必须重填密钥。
+4. **保留密码登录，启用 SSO**。勾选“启用 SSO”，点击“保存 SSO”。若仍在登录状态，先退出。从登录页选择对应的提供方，完成 SSO 管理员登录，确认当前工作区为 `legacy`。
+5. **可选：只使用 SSO**。用当前配置完成上一步登录后，重新打开“SSO 设置”，单独取消“启用密码登录”并保存。密码登录或旧配置下的 SSO 会话不能关闭密码。修改信任配置后，须先保存，再用新配置重新登录验证。
+
+每次保存至少保留一种登录方式。仅使用 SSO 时，可直接修改提供方名称。要停用 SSO 或修改地址、客户端凭据、Scope、访问模式或管理员规则，先确认服务器已设置 `ADMIN_PASSWORD`，单独启用密码登录并保存。验证密码可以登录后，再修改上述配置。
+
+仅当 `ADMIN_PASSWORD` 为空、环境未启用 OIDC 且数据目录中没有 `sso-settings.json` 时，服务才以本机匿名模式启动。匿名用户、普通用户和不在 `legacy` 的 SSO 管理员无权读写全局配置。只有已登录且 `GET /api/state` 返回 `meta.canManageSso === true` 时才显示入口。详见 [SSO 设置接口](api.md#全局-sso-设置)。
+
+### 通过环境变量初始化
+
+在首次后台保存前，应用读取环境中的 SSO 配置。`OIDC_ENABLED=false` 时保留已配置的密码登录。启用 OIDC 后，已设置 `ADMIN_PASSWORD` 时可选择密码或 SSO 登录；留空时只能通过 SSO 登录。启用的 SSO 配置不完整会阻止启动，不会退回匿名访问。
+
+`PUBLIC_URL` 决定固定回调地址和安全 Cookie，不从反代头推导。`OIDC_ISSUER` 填提供方的地址。将示例中的域名、客户端 ID、密钥与管理员 subject 替换成自己的配置：
 
 ```dotenv
 PUBLIC_URL=https://checkin.azurekiln.cn
@@ -112,22 +125,45 @@ OIDC_PROVIDER_NAME=AzureKiln
 OIDC_ADMIN_SUBJECTS=replace-with-exact-admin-sub
 ```
 
-`AUTH_MODE=admin-only` 仅允许配置中的 SSO 管理员进入；`AUTH_MODE=multiuser` 允许通过身份验证的普通用户进入自己的独立工作区。两种模式均支持管理密码入口，其权限只覆盖升级前的 `legacy` 工作区。SSO 管理员权限最高，可在面板切换和管理所有用户工作区及 `legacy`；普通用户固定管理自己的站点、账号、凭证、设置、通知、动态及定时任务。首次 SSO 登录不会接管原有数据。
+### 访问模式与管理员授权
 
-管理员授权采用下面任一明确配置：
+后台“访问模式”对应环境变量 `AUTH_MODE`。`AUTH_MODE=admin-only` 仅允许配置的管理员通过 SSO 登录；`AUTH_MODE=multiuser` 允许普通用户通过 SSO 进入独立工作区。两种模式均支持密码登录。密码管理员只能访问 `legacy` 的工作区数据，但可管理全局 SSO 设置。SSO 管理员可切换和管理所有用户工作区及 `legacy`；普通用户只管理自己的站点、账号、凭证、设置、通知、动态及定时任务。首次 SSO 登录不会接管原有数据。
 
-- `OIDC_ADMIN_SUBJECTS`：当前 issuer 下精确的 `sub`，多个值用逗号分隔。邮箱、昵称和用户名不能代替 `sub`。
-- `OIDC_ADMIN_ROLE_CLAIM` 与 `OIDC_ADMIN_ROLE_VALUES`：已验证签名的 ID Token 中的声明名和允许值，多个值用逗号分隔。仅设置显示资料或 UserInfo 角色不授予权限。
+满足以下任一规则即可获得 SSO 管理员权限。多个值用逗号分隔：
 
-对 `azurekiln-oauth2`，客户端必须获准并申请 `roles` scope 才会收到签名的 `role` / `isAdmin` 声明。若选择按提供方管理员角色授权，显式设置 `OIDC_ADMIN_ROLE_CLAIM=role`、`OIDC_ADMIN_ROLE_VALUES=admin`，并保留 `OIDC_SCOPE='openid profile email roles'`。也可只用精确 subject 列表；没有默认角色提升。其他提供方按其实际支持的 scope 配置；仅按 subject 授权且提供方不支持 `roles` 时，使用 `OIDC_SCOPE='openid profile email'`。`admin-only` 模式至少需要一项有效管理员策略。
+- **管理员 Subjects**（`OIDC_ADMIN_SUBJECTS`）：当前 issuer 下精确的 `sub`。邮箱、昵称和用户名不能代替 `sub`。
+- **管理员角色声明 / 管理员角色值**（`OIDC_ADMIN_ROLE_CLAIM` / `OIDC_ADMIN_ROLE_VALUES`）：已验证签名的 ID Token 中的声明名和允许值。仅设置显示资料或 UserInfo 角色不授予权限。
 
-Compose 将上述配置传入应用容器；源码构建 override 继承同一配置。修改 `.env` 后重建应用容器：
+使用 `azurekiln-oauth2` 的管理员角色授权时，按下表填写。授权范围 `roles` 决定签名 ID Token 是否包含 `role` 和 `isAdmin` 声明。
+
+| 位置 | 配置项 | 填写内容 |
+| --- | --- | --- |
+| AzureKiln OAuth2 客户端 | Scopes | `openid, profile, email, roles`，用逗号分隔或每行一项 |
+| 签到面板 → SSO 设置 | Scope | `openid profile email roles`，用空格分隔 |
+| 签到面板 → SSO 设置 | 管理员角色声明 | `role` |
+| 签到面板 → SSO 设置 | 管理员角色值 | `admin` |
+
+使用环境变量初始化时，对应设置为 `OIDC_SCOPE='openid profile email roles'`、`OIDC_ADMIN_ROLE_CLAIM=role` 和 `OIDC_ADMIN_ROLE_VALUES=admin`。也可只按精确的 `sub` 授权。若提供方不支持 `roles`，仅按 `sub` 授权时可使用 `OIDC_SCOPE='openid profile email'`。`admin-only` 模式至少需要一项有效管理员策略。
+
+### 配置优先级与恢复
+
+后台将全局配置保存到 `DATA_DIR/sso-settings.json`（默认 `data/sso-settings.json`，Compose 容器内为 `/data/sso-settings.json`）。`SecretBox` 使用应用现有密钥加密 Client Secret，后台不回显。文件中的 SSO 设置和密码登录开关优先于环境中的初始化配置；修改 `.env` 中的 `OIDC_*`、`PUBLIC_URL` 或 `AUTH_MODE` 不会覆盖已保存的设置。`ADMIN_PASSWORD`、`AUTH_SESSION_TTL_MS` 和 `AUTH_TRANSACTION_TTL_MS` 仍由环境提供。
+
+只要文件存在，启动时就会加载它，即使环境中没有管理密码且 `OIDC_ENABLED=false`。仅设置 `ADMIN_PASSWORD` 不会重新打开已关闭的密码入口；移除 `ADMIN_PASSWORD` 则会使密码登录不可用。若因此没有可用的登录方式，或文件无法解析、密钥无法解密，服务会停止启动，不会退回匿名模式。
+
+**管理员无法登录时**：
+
+1. 停止应用，备份持久卷和私有 `.env`。将卷内的 `sso-settings.json` 移到安全位置备份，保留原数据、工作区注册表和加密密钥。
+2. 在 `.env` 中设置强 `ADMIN_PASSWORD`，设 `OIDC_ENABLED=false`，并移除或更正已失效的 `OIDC_*`、`PUBLIC_URL` 和 `AUTH_MODE` 初始化配置。
+3. 使用原 Compose 项目名和数据卷重建应用容器。用密码登录 `legacy`，重新配置并验证 SSO，再决定是否关闭密码入口。
+
+Compose 将环境配置传入应用容器；源码构建 override 继承同一配置。修改 `.env` 后重建应用容器：
 
 ```sh
 docker compose up -d --force-recreate gateway-checkin
 ```
 
-源码构建部署继续使用前述两个 `-f` 参数。保留原 `gateway-data:/data`、Compose 项目名和加密密钥；工作区注册表及所有用户数据都保存在该持久卷中。服务重启后恢复各用户已启用的定时任务，无需保持浏览器登录。登录会话保存在服务端内存，重启后重新登录。SSO Client Secret 只放在私有 `.env`，不填写进浏览器页面或公开日志；包含字面 `$` 的值用单引号包裹。
+源码构建部署继续使用前述两个 `-f` 参数。保留原 `gateway-data:/data`、Compose 项目名和加密密钥；工作区注册表及所有用户数据都保存在该持久卷中。服务重启后恢复各用户已启用的定时任务，无需保持浏览器登录。登录会话保存在服务端内存，重启后重新登录。Client Secret 仅在可信的 HTTPS 后台或私有 `.env` 中填写，不写入公开日志；`.env` 中包含字面 `$` 的值用单引号包裹。
 
 ## 环境变量
 
@@ -141,11 +177,11 @@ docker compose up -d --force-recreate gateway-checkin
 | `PORT` | `8765` | 容器监听端口；端口映射目标与健康检查同步跟随 |
 | `GATEWAY_RESTART` | `unless-stopped` | 应用重启策略 |
 | `TZ_DEFAULT` | `Asia/Shanghai` | 新数据默认时区；已有数据仍用面板中保存的时区 |
-| `ADMIN_PASSWORD` | 空 | 管理密码；OIDC 模式下仅管理原有 `legacy` 工作区；留空关闭密码入口 |
+| `ADMIN_PASSWORD` | 空 | `legacy` 管理密码；留空无法启用密码登录，设置后仍受后台密码开关控制 |
 | `ALLOWED_HOSTS` | 空 | 服务端允许的额外 Host，逗号分隔；不能代替登录校验 |
 | `APP_SECRET` | 空 | 可选 Base64 编码 32 字节加密密钥；已有部署不要随意更换 |
 | `PUBLIC_URL` | 空 | OIDC 面板外部 HTTPS origin，决定固定回调与 Cookie |
-| `OIDC_ENABLED` | `false` | 启用通用 OIDC 登录；启用时配置错误阻止启动 |
+| `OIDC_ENABLED` | `false` | 初始化 OIDC 登录开关；后台保存后以 `sso-settings.json` 为准 |
 | `AUTH_MODE` | `admin-only` | `admin-only` 只接纳 SSO 管理员；`multiuser` 接纳独立工作区用户 |
 | `OIDC_ISSUER` | 空 | 提供方的精确 HTTPS issuer |
 | `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | 空 | 提供方登记的机密客户端凭据 |
@@ -186,7 +222,7 @@ docker compose up -d gateway-checkin
 
 ## 升级、备份与停止
 
-已有部署继续在**原目录、原 Compose 项目名**下操作，保留 `gateway-data` 命名卷和 `/data`，不要更换为 `./data` 等空目录。备份时先停止应用，避免读取写到一半的状态；按运行环境的 Docker 卷备份流程完整保存该卷，包括原有 `state.json`、`secret.key`、工作区注册表和全部用户工作区，再备份私有 `.env`。设置了 `APP_SECRET` 时也需安全保存同一密钥。恢复必须同时使用匹配的状态、注册表与密钥。
+已有部署继续在**原目录、原 Compose 项目名**下操作，保留 `gateway-data` 命名卷和 `/data`，不要更换为 `./data` 等空目录。备份时先停止应用，避免读取写到一半的状态；按运行环境的 Docker 卷备份流程完整保存该卷，包括原有 `state.json`、`secret.key`、已保存的 `sso-settings.json`、工作区注册表和全部用户工作区，再备份私有 `.env`。设置了 `APP_SECRET` 时也需安全保存同一密钥。恢复必须同时使用匹配的状态、注册表与密钥。
 
 ```sh
 docker compose stop gateway-checkin
