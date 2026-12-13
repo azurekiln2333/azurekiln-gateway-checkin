@@ -316,8 +316,12 @@ export class Engine {
   }
 
   confirmCheckin(account, at, rewardText) {
-    this.rememberCheckin(account, { checkedIn: true, nextResetAt: account.status?.nextResetAt,
-      todayRewardText: rewardText ?? account.status?.todayRewardText }, at);
+    // The POST confirmed the result even if the immediate read failed or lagged.
+    // A later explicit read replaces both this status and the background cache.
+    account.status.checkedIn = true;
+    account.status.canCheckin = false;
+    if (rewardText) account.status.todayRewardText = rewardText;
+    this.rememberCheckin(account, account.status, at);
     const timezone = this.store.settings.timezone;
     const day = dayKey(Date.parse(at) || Date.now(), timezone);
     const newest = account.checkins?.[0];
@@ -691,6 +695,16 @@ export class Engine {
     const state = !hasSession ? "none"
       : expiresMs && expiresMs <= now ? "expired"
         : expiresMs && expiresMs - now < this.aheadFor(expiresMs, issuedMs) ? "expiring" : "valid";
+    // Older saves could retain a pre-submit status beside a verified confirmation.
+    // Reuse it only for this account and period, without rewriting stored history.
+    let status = account.status || null;
+    let statusAt = account.statusAt || null;
+    if (status && !status.checkedIn && account.checkinCache?.checkedIn && this.checkedInForBackground(account, now)) {
+      const { at, rewardText } = account.checkinCache;
+      status = { ...status, checkedIn: true, canCheckin: false, checkedInAt: status.checkedInAt || at,
+        todayRewardText: rewardText ?? status.todayRewardText };
+      statusAt = at;
+    }
     const canLogin = Boolean(account.username) && has.password;
     let autoRenew = null;
     if (site?.gateway === "sub2api" && has.refreshToken) autoRenew = canLogin ? "refresh+password" : "refresh";
@@ -718,8 +732,8 @@ export class Engine {
       schedule: account.schedule || { enabled: false, time: "08:00", jitter: 0 },
       nextRunAt: account.nextRunAt || null,
       identity: account.identity || null,
-      status: account.status || null,
-      statusAt: account.statusAt || null,
+      status,
+      statusAt,
       lastRun: account.lastRun || null,
       attention: account.attention || null,
       needCode: Boolean(account.needCode) && Boolean(this.livePending(account.id)),
