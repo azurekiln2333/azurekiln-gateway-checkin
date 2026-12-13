@@ -1,8 +1,9 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import BaseModal from "./BaseModal.vue";
 import Icon from "./Icon.vue";
 import NotificationsSettings from "./NotificationsSettings.vue";
+import SsoSettings from "./SsoSettings.vue";
 import { put } from "../api.js";
 import { state, refresh, toast, logout as logoutSession } from "../state.js";
 
@@ -17,6 +18,11 @@ const timezone = ref(state.settings.timezone);
 const timezoneBaseline = state.settings.timezone;
 const saving = ref(false);
 const notifications = ref(null);
+
+// The server grants this capability only to administrators in the legacy workspace.
+const canManageSso = computed(() => state.meta?.authed === true && state.meta.canManageSso === true && !state.workspaceChanging);
+const ssoOpen = ref(false);
+watch(canManageSso, (allowed) => { if (!allowed) ssoOpen.value = false; });
 
 async function save() {
   saving.value = true;
@@ -57,6 +63,10 @@ async function logout() {
         令牌到期前 {{ state.meta?.renewAheadMinutes ?? 30 }} 分钟会在后台自动续期，失败时用密码重新登录。
       </p>
     </div>
+    <div v-if="canManageSso" class="form-section sso-entry">
+      <div class="section-title"><Icon name="shieldCheck" />单点登录</div>
+      <button class="btn" type="button" aria-haspopup="dialog" :disabled="saving" @click="ssoOpen = true">SSO 设置</button>
+    </div>
     <NotificationsSettings ref="notifications" :saving="saving" />
     <p class="small muted">版本 {{ state.meta?.version }}</p>
     <template #footer>
@@ -65,4 +75,14 @@ async function logout() {
       <button class="btn primary" type="button" :disabled="saving" @click="save">保存</button>
     </template>
   </BaseModal>
+  <SsoSettings v-if="ssoOpen && canManageSso" @close="ssoOpen = false" />
 </template>
+
+<style scoped>
+.sso-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+</style>
