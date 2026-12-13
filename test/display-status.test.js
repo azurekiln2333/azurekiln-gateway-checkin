@@ -2,13 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { state, freshStatus, displayStatus, checkedToday } from "../web/src/state.js";
 
-const SHANGHAI = "Asia/Shanghai";
+const useTimezone = (t, timezone = "Asia/Shanghai") => {
+  state.settings.timezone = timezone;
+  t.after(() => { state.settings.timezone = "Asia/Shanghai"; });
+};
 const row = (statusAt, status = { checkedIn: true }) => ({ id: "display-account", statusAt, status });
 const iso = (ms) => new Date(ms).toISOString();
 
 test("freshStatus keeps its 60s cache while displayStatus extends a same-day read", (t) => {
-  state.settings.timezone = SHANGHAI;
-  t.after(() => { state.settings.timezone = SHANGHAI; });
+  useTimezone(t);
   const readAt = Date.parse("2026-12-12T02:00:00.000Z");
   const account = row(iso(readAt), { checkedIn: true, nextResetAt: null });
   const before = structuredClone(account);
@@ -23,8 +25,7 @@ test("freshStatus keeps its 60s cache while displayStatus extends a same-day rea
 });
 
 test("the latest unchecked read wins over older same-day history", (t) => {
-  state.settings.timezone = SHANGHAI;
-  t.after(() => { state.settings.timezone = SHANGHAI; });
+  useTimezone(t);
   const now = Date.parse("2026-12-12T03:00:00.000Z");
   const account = { id: "display-account", statusAt: "2026-12-12T02:00:00.000Z",
     status: { checkedIn: false, canCheckin: true },
@@ -35,32 +36,37 @@ test("the latest unchecked read wins over older same-day history", (t) => {
   assert.equal(checkedToday(account, now + 3600000), false, "history cannot re-mark a later unchecked read as done");
 });
 
-test("an explicit valid reset bounds the displayed read", () => {
-  const resetAt = "2026-12-20T00:00:00.000Z";
-  const account = row("2026-12-10T02:00:00.000Z", { checkedIn: true, nextResetAt: resetAt });
-  assert.equal(displayStatus(account, Date.parse(resetAt) - 1), account.status, "a reset outlives the cache and day boundary");
-  assert.equal(checkedToday(account, Date.parse(resetAt) - 1), true);
-  assert.equal(displayStatus(account, Date.parse(resetAt)), null, "the reset boundary is exclusive");
-  assert.equal(checkedToday(account, Date.parse(resetAt) + 1), false);
-  const unknownReset = row("2026-12-10T02:00:00.000Z", { checkedIn: true, nextResetAt: "not-a-date" });
-  assert.equal(displayStatus(unknownReset, Date.parse("2026-12-10T03:00:00.000Z")), unknownReset.status,
-    "an unreadable reset is not a boundary, so the day rule applies");
-  assert.equal(displayStatus(unknownReset, Date.parse("2026-12-12T03:00:00.000Z")), null);
+test("an explicit valid reset bounds the displayed read", (t) => {
+  useTimezone(t);
+  const resetAt = Date.parse("2026-12-20T00:00:00.000Z");
+  const account = row("2026-12-10T02:00:00.000Z", { checkedIn: true, nextResetAt: iso(resetAt) });
+  assert.equal(displayStatus(account, resetAt - 1), account.status, "a reset outlives the cache and day boundary");
+  assert.equal(checkedToday(account, resetAt - 1), true);
+  assert.equal(displayStatus(account, resetAt), null, "the reset boundary is exclusive");
+  assert.equal(checkedToday(account, resetAt + 1), false);
+  const sameDayReset = row("2026-12-12T02:00:00.000Z", { checkedIn: true, nextResetAt: "2026-12-12T04:00:00.000Z" });
+  assert.equal(displayStatus(sameDayReset, Date.parse("2026-12-12T04:00:00.000Z")), null,
+    "an expired reset wins over the same-day rule");
+  assert.equal(checkedToday(sameDayReset, Date.parse("2026-12-12T05:00:00.000Z")), false);
+  const unreadableReset = row("2026-12-10T02:00:00.000Z", { checkedIn: true, nextResetAt: "not-a-date" });
+  assert.equal(displayStatus(unreadableReset, Date.parse("2026-12-10T03:00:00.000Z")), unreadableReset.status,
+    "an unreadable reset is no boundary, so the day rule applies");
+  assert.equal(displayStatus(unreadableReset, Date.parse("2026-12-12T03:00:00.000Z")), null);
 });
 
-test("missing, unreadable, expired and future reads are hidden", () => {
+test("missing, unreadable, expired and future reads are hidden", (t) => {
+  useTimezone(t);
   const now = Date.parse("2026-12-12T02:00:00.000Z");
   assert.equal(displayStatus({ id: "display-account", status: { checkedIn: true } }, now), null);
+  assert.equal(displayStatus({ id: "display-account", statusAt: iso(now) }, now), null);
   assert.equal(displayStatus(row("not-a-date"), now), null);
   assert.equal(displayStatus(row(iso(now + 1)), now), null, "a future statusAt is not a read");
-  assert.equal(displayStatus({ id: "display-account", statusAt: iso(now) }, now), null);
   assert.equal(displayStatus(row(iso(now - 86400000)), now), null, "the previous day without a reset expires");
   assert.equal(checkedToday(row("not-a-date"), now), false);
 });
 
 test("the same-day rule uses the configured settings time zone", (t) => {
-  state.settings.timezone = SHANGHAI;
-  t.after(() => { state.settings.timezone = SHANGHAI; });
+  useTimezone(t);
   const account = row("2026-12-12T15:30:00.000Z");
   const now = Date.parse("2026-12-12T16:30:00.000Z");
   assert.equal(displayStatus(account, now), null, "Shanghai has already crossed midnight");
