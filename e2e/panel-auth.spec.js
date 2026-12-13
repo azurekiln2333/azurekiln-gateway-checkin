@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 
 // UI boundary tests use synthetic auth/workspace HTTP responses. Protocol and
 // server-side tenancy security are covered by their real HTTP backend suites.
-async function panel(page, { authenticated = false, admin = false, password = true } = {}) {
+async function panel(page, { authenticated = false, admin = false, password = true, providerName = "AzureKiln" } = {}) {
   const model = { authenticated, admin, workspace: "legacy", logins: [], selections: [], stateWaiter: null };
   const workspaces = [
     { id: "legacy", kind: "legacy", displayName: "原有工作区" },
@@ -27,7 +27,7 @@ async function panel(page, { authenticated = false, admin = false, password = tr
     const pathname = new URL(route.request().url()).pathname;
     const send = (data, status = 200) => route.fulfill({ status, json: data });
     if (pathname === "/api/auth/config") return send({ passwordEnabled: password, mode: "multiuser",
-      sso: { enabled: true, providerName: "AzureKiln", loginUrl: "/api/auth/oidc/login" } });
+      sso: { enabled: true, providerName, loginUrl: "/api/auth/oidc/login" } });
     if (pathname === "/api/state") {
       const data = snapshot();
       if (model.stateWaiter) {
@@ -57,6 +57,45 @@ async function panel(page, { authenticated = false, admin = false, password = tr
     return send({ error: { code: "NOT_FOUND", message: "未模拟此接口" } }, 404);
   });
   return model;
+}
+
+for (const width of [390, 1440]) {
+  for (const password of [true, false]) {
+    test(`${width}px ${password ? "双登录" : "仅 SSO"}复用浏览器图标，长登录名称不溢出`, async ({ page }) => {
+      const providerName = "ExampleSSO".repeat(8); // 80 characters without a word break.
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.emulateMedia({ colorScheme: password ? "light" : "dark" });
+      await panel(page, { password, providerName });
+      await page.goto("/");
+
+      const shell = page.locator(".login-shell");
+      const brand = shell.locator(".login-brand img");
+      const sso = shell.getByRole("button", { name: `使用 ${providerName} 登录`, exact: true });
+      await expect(sso).toBeInViewport({ ratio: 1 });
+      await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/favicon.svg");
+      await expect(brand).toHaveAttribute("src", "/favicon.svg");
+      await expect(brand).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => brand.evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
+      if (width === 1440) {
+        const center = shell.locator(".network-center img");
+        await expect(center).toHaveAttribute("src", "/favicon.svg");
+        await expect(center).toBeInViewport({ ratio: 1 });
+      } else {
+        await expect(shell.locator(".story-content")).toBeHidden();
+      }
+      await expect(shell.getByLabel("管理密码", { exact: true })).toBeVisible({ visible: password });
+      await expect(shell.getByRole("button", { name: "进入", exact: true })).toBeVisible({ visible: password });
+      await expect(shell.locator(".login-divider")).toBeVisible({ visible: password });
+
+      expect(await page.locator(".login-shell, .login-shell *").evaluateAll((elements) => elements.filter((el) => {
+        const style = getComputedStyle(el);
+        return style.backgroundImage !== "none" || style.boxShadow !== "none";
+      }).map((el) => el.getAttribute("class") || el.tagName))).toEqual([]);
+      expect(await page.locator("html, .login-shell, .login-main, .login-form, .login-sso, .login-sso span")
+        .evaluateAll((elements) => elements.filter((el) => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)
+          .map((el) => el.className || el.tagName))).toEqual([]);
+    });
+  }
 }
 
 test("登录页同时保留管理密码和通用 SSO 入口", async ({ page }) => {
