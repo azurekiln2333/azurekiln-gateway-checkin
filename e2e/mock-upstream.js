@@ -11,8 +11,10 @@ export function createMockUpstream(gateway) {
   let accounts;
   let pending;
   let notifications;
+  let providers;
   const reset = () => {
     notifications = [];
+    providers = {};
     pending = new Map();
     accounts = new Map(USERS[gateway].map((user) => [user.username, {
       user, access: "", refresh: "", cookie: "", sid: "", checkedIn: false,
@@ -112,6 +114,11 @@ export function createMockUpstream(gateway) {
       if (route === "GET /__control") return send(res, 200, summary());
       if (route === "POST /__control") {
         const body = await bodyOf(req);
+        if (body.telegram !== undefined) {
+          providers.tg_login_enabled = body.telegram === true;
+          providers.tg_bot_username = "fixture_bot";
+        }
+        if (body.linuxdo !== undefined) providers.linuxdo_oauth_enabled = body.linuxdo === true;
         const targets = body.username ? [accounts.get(body.username)] : [...accounts.values()];
         if (targets.some((item) => !item)) return fail(res, 400, "unknown mock user");
         for (const account of targets) {
@@ -126,7 +133,7 @@ export function createMockUpstream(gateway) {
       return fail(res, 404, "unknown control");
     }
     if (gateway === "sub2api" && route === "GET /api/v1/settings/public") {
-      return ok(res, { site_name: UPSTREAMS.sub2api.name, turnstile_enabled: false });
+      return ok(res, { site_name: UPSTREAMS.sub2api.name, turnstile_enabled: false, ...providers });
     }
     if (gateway === "newapi" && route === "GET /api/status") {
       return ok(res, { system_name: UPSTREAMS.newapi.name, quota_per_unit: 500000,
