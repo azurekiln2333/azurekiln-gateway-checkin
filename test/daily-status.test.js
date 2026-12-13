@@ -304,3 +304,23 @@ test("a busy account is skipped and read once after its own operation ends", asy
   assert.equal(h.readCount("daily-busy"), 1, "the skipped day is not consumed, so it is read after the lock");
   assert.equal(h.readCount("daily-idle"), 1, "an already-read account is not queried twice");
 });
+
+test("a site reset on the same panel day starts exactly one new sweep cycle", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const h = fixture(t, { accounts: [{ id: "daily-reset", userId: "91" }] });
+  await h.app.engine.sweep();
+  const account = h.app.store.account("daily-reset");
+  const reset = new Date(NOW + 60000).toISOString();
+  account.status.nextResetAt = reset;
+  account.checkinCache.nextResetAt = reset;
+  t.mock.timers.setTime(NOW + 59999);
+  await h.app.engine.sweep();
+  assert.equal(h.readCount(account.id), 1);
+  t.mock.timers.setTime(NOW + 60000);
+  h.failing.add("91");
+  await h.app.engine.sweep();
+  assert.equal(h.readCount(account.id), 2);
+  await h.app.engine.sweep();
+  assert.equal(h.readCount(account.id), 2, "a failed read does not cause a retry storm");
+  assert.equal(h.postCount(), 0);
+});
