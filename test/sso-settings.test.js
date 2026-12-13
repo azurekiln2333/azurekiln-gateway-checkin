@@ -96,6 +96,27 @@ test("a saved candidate round-trips through the encrypted settings file", () => 
   assert.deepEqual(loaded.oidc.adminSubjects, ["admin-one", "admin-two"]);
 });
 
+test("admin-only SSO round-trips its role mapping and effective scope without subject grants", () => {
+  const { dir, env, config } = fixture();
+  const candidate = buildSsoSettings(config, {
+    mode: "admin-only",
+    adminSubjects: [],
+    adminRoleClaim: "access.roles",
+    adminRoleValues: ["panel-admin", "owner"],
+    scope: "openid profile",
+  });
+  assert.equal(candidate.oidc.scope, "openid profile roles");
+  saveSsoSettings(config, SecretBox.load(dir), candidate);
+
+  const loaded = loadSsoSettings(loadConfig(env, []), SecretBox.load(dir));
+  assert.equal(loaded.mode, "admin-only");
+  assert.equal(loaded.oidc.enabled, true);
+  assert.deepEqual(loaded.oidc.adminSubjects, []);
+  assert.equal(loaded.oidc.adminRoleClaim, "access.roles");
+  assert.deepEqual(loaded.oidc.adminRoleValues, ["panel-admin", "owner"]);
+  assert.equal(loaded.oidc.scope, "openid profile roles");
+});
+
 test("a disabled password persists across restart while SSO stays available", () => {
   const { dir, env, config } = fixture();
   const box = SecretBox.load(dir);
@@ -132,6 +153,17 @@ test("buildSsoSettings refuses read-only, unknown and mistyped patch fields", ()
   assert.throws(() => buildSsoSettings(config, { adminRoleValues: ["a,b"] }), /管理员角色值/);
   assert.throws(() => buildSsoSettings(config, { clientSecret: "x".repeat(4097) }), /Client Secret/);
   assert.throws(() => buildSsoSettings(config, null), /SSO/);
+});
+
+test("buildSsoSettings rejects explicit nulls rather than treating them as omitted fields", () => {
+  const { config } = fixture();
+  for (const field of [
+    "enabled", "passwordEnabled", "publicUrl", "issuer", "clientId", "clientSecret", "scope",
+    "providerName", "mode", "adminSubjects", "adminRoleClaim", "adminRoleValues",
+  ]) {
+    assert.throws(() => buildSsoSettings(config, { [field]: null }), { code: "SSO_SETTINGS_INVALID" }, field);
+  }
+  assert.throws(() => buildSsoSettings(config, { providerName: "Updated", unexpected: null }), /未知/);
 });
 
 test("enabled SSO requires HTTPS endpoints", () => {
@@ -212,6 +244,19 @@ test("loadSsoSettings fails closed on corrupt, undecryptable or incomplete setti
   saveSsoSettings(config, box, buildSsoSettings(config, {}));
   const other = new SecretBox(crypto.randomBytes(32));
   assert.throws(() => loadSsoSettings(loadConfig(env, []), other), /SSO/);
+});
+
+test("loadSsoSettings rejects null and unknown fields in an otherwise valid saved configuration", () => {
+  const { dir, config } = fixture();
+  const box = SecretBox.load(dir);
+  saveSsoSettings(config, box, buildSsoSettings(config, {}));
+  const { auth } = JSON.parse(fs.readFileSync(path.join(dir, SETTINGS), "utf8"));
+  for (const [field, value] of Object.entries({
+    passwordEnabled: null, clientSecret: null, scope: null, adminRoleValues: null, unexpected: true,
+  })) {
+    writeStored(dir, { ...auth, [field]: value });
+    assert.throws(() => loadSsoSettings(config, box), { code: "SSO_SETTINGS_INVALID" }, field);
+  }
 });
 
 test("session lifetimes come from configuration, not the saved settings", () => {
