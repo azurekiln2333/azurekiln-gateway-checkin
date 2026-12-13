@@ -69,7 +69,7 @@ async function submit() {
         <h1>把分散的站点，<br />交给每天的自动签到。</h1>
         <div class="network-art" aria-hidden="true">
           <svg viewBox="0 0 440 220"><path d="M110 110H210Q240 110 240 55T290 35H350M210 110H350M210 110Q240 110 240 165T290 185H350" /></svg>
-          <div class="network-center"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="M7 2h2v2h6V2h2v2h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h3V2ZM4 10v10h16V10H4Zm5.2 3.2 2.1 2.1 4.5-4.5 1.4 1.4-5.9 5.9-3.5-3.5 1.4-1.4Z" /></svg><span>网关签到</span></div>
+          <div class="network-center"><img class="login-glyph" src="/favicon.svg" alt="" /><span>网关签到</span></div>
           <div class="network-node node-1"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm-1 2.1V8H7.8A8 8 0 0 1 11 4.1ZM5.5 8a8 8 0 0 1 2.1-2.7A14 14 0 0 0 5.7 8h-.2Zm-.4 2H11v4H5.1a11 11 0 0 1 0-4Zm.6 6a14 14 0 0 0 1.9 2.7A8 8 0 0 1 5.5 16h.2Zm2.1 0H11v3.9A8 8 0 0 1 7.8 16ZM13 19.9V16h3.2a8 8 0 0 1-3.2 3.9Zm5.5-3.9a8 8 0 0 1-2.1 2.7 14 14 0 0 0 1.9-2.7h.2Zm.4-2H13v-4h5.9a11 11 0 0 1 0 4ZM16.2 8H13V4.1A8 8 0 0 1 16.2 8Zm2.1 0a14 14 0 0 0-1.9-2.7A8 8 0 0 1 18.5 8h-.2Z" /></svg>Sub2API<i /></div>
           <div class="network-node node-2"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="M3 3h18v7H3V3Zm3 2v3h3V5H6Zm-3 9h18v7H3v-7Zm3 2v3h3v-3H6Z" /></svg>New API<i /></div>
           <div class="network-node node-3"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="m12 2 9 4v6c0 5-6 9-9 10-3-1-9-5-9-10V6l9-4Zm-1.3 13.7 6.6-6.6-1.4-1.4-5.2 5.2-2.6-2.6-1.4 1.4 4 4Z" /></svg>独立工作区<i /></div>

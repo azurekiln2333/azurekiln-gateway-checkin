@@ -207,18 +207,14 @@
 }
 
 .login-brand-mark {
-  display: grid;
-  place-items: center;
+  display: block;
   flex: none;
   width: 34px;
   height: 34px;
   border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #fff;
 }
 
 .login-glyph { display: block; flex: none; width: 20px; height: 20px; }
-.login-brand-mark .login-glyph { width: 22px; height: 22px; }
 
 .login-brand small {
   padding-left: 12px;
@@ -331,15 +327,15 @@
 .login-divider { display: flex; align-items: center; gap: 12px; margin: 20px 0; color: var(--muted); font-size: 12px; }
 .login-divider::before, .login-divider::after { flex: 1; height: 1px; background: var(--border); content: ""; }
 
-.login-sso {
+.login-form .btn.login-sso {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) 16px;
   gap: 8px;
   width: 100%;
   min-width: 0;
-  min-height: 40px;
+  min-height: 42px;
   height: auto;
-  padding: 10px 14px;
+  padding: 8px 14px;
   text-align: center;
   white-space: normal;
 }
