@@ -34,24 +34,29 @@ function authList(value, name, maxLength = 512) {
   return [...new Set(values)];
 }
 
-function normalizePublicUrl(value) {
-  if (!value) return "";
-  if (typeof value !== "string" || value.length > 2048) throw new Error("PUBLIC_URL is invalid");
+function parseAuthUrl(value, name) {
   let parsed;
   try {
     parsed = new URL(value);
   } catch {
-    throw new Error("PUBLIC_URL is invalid");
+    throw new Error(`${name} is invalid`);
   }
   if (!["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password
     || parsed.search || parsed.hash || /[\u0000-\u0020\u007f]/.test(value)) {
-    throw new Error("PUBLIC_URL is invalid");
+    throw new Error(`${name} is invalid`);
   }
+  return parsed;
+}
+
+function normalizePublicUrl(value) {
+  if (!value) return "";
+  if (typeof value !== "string" || value.length > 2048) throw new Error("PUBLIC_URL is invalid");
+  const parsed = parseAuthUrl(value, "PUBLIC_URL");
   const pathname = parsed.pathname.replace(/\/+$/, "");
   return `${parsed.origin}${pathname}`;
 }
 
-function authConfig(env) {
+export function authConfig(env, { validateInactive = false } = {}) {
   const enabled = authBoolean(env.OIDC_ENABLED, false, "OIDC_ENABLED");
   const mode = env.AUTH_MODE || "admin-only";
   if (!["admin-only", "multiuser"].includes(mode)) throw new Error("AUTH_MODE must be admin-only or multiuser");
@@ -86,20 +91,15 @@ function authConfig(env) {
     throw new Error("OIDC_ADMIN_ROLE_CLAIM is invalid");
   }
   if (Boolean(adminRoleClaim) !== (adminRoleValues.length > 0)) {
-    if (adminRoleClaim || adminRoleValues.length) throw new Error("OIDC admin role claim and values must be configured together");
+    throw new Error("OIDC admin role claim and values must be configured together");
   }
+  // Saved drafts validate supplied endpoints even while SSO is off. Keep legacy env defaults.
+  const issuerParsed = (enabled || validateInactive) && issuer ? parseAuthUrl(issuer, "OIDC_ISSUER") : null;
   if (enabled) {
-    if (!publicUrl || !issuer || !clientId || !clientSecret) {
+    if (!publicUrl || !issuerParsed || !clientId || !clientSecret) {
       throw new Error("Enabled OIDC requires PUBLIC_URL, OIDC_ISSUER, OIDC_CLIENT_ID, and OIDC_CLIENT_SECRET");
     }
-    const publicParsed = new URL(publicUrl);
-    let issuerParsed;
-    try { issuerParsed = new URL(issuer); } catch { throw new Error("OIDC_ISSUER is invalid"); }
-    if (issuerParsed.username || issuerParsed.password || issuerParsed.search || issuerParsed.hash
-      || !["https:", "http:"].includes(issuerParsed.protocol) || /[\u0000-\u0020\u007f]/.test(issuer)) {
-      throw new Error("OIDC_ISSUER is invalid");
-    }
-    if (publicParsed.protocol !== "https:" || issuerParsed.protocol !== "https:") {
+    if (!publicUrl.startsWith("https://") || issuerParsed.protocol !== "https:") {
       throw new Error("Enabled OIDC requires HTTPS PUBLIC_URL and OIDC_ISSUER");
     }
     if (clientId.length > 1024 || clientSecret.length > 4096
