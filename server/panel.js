@@ -115,12 +115,12 @@ export async function createPanel(options = {}) {
   const allowedHosts = new Set([
     ...LOOPBACK,
     hostName(config.host),
-    publicHost(config),
     ...(process.env.ALLOWED_HOSTS || "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean),
   ].filter(Boolean));
   const authPaths = new Set([
     "/api/auth/config", "/api/auth/login", "/api/auth/logout", "/api/auth/oidc/login",
     "/api/auth/oidc/callback", "/api/auth/session", "/api/auth/workspaces", "/api/auth/workspace",
+    "/api/auth/sso-settings",
   ]);
   let closed = false;
   let closePromise;
@@ -136,12 +136,20 @@ export async function createPanel(options = {}) {
   }
 
   function hostAllowed(req) {
-    return allowedHosts.has(hostName(req.headers.host));
+    const host = hostName(req.headers.host);
+    return allowedHosts.has(host) || Boolean(host && host === publicHost(config));
   }
 
   async function authRoute(req, res, url) {
     if (url.pathname === "/api/auth/config" && req.method === "GET") {
       return send(res, 200, auth.publicConfig());
+    }
+    if (url.pathname === "/api/auth/sso-settings" && req.method === "GET") {
+      return send(res, 200, await auth.ssoSettings(req));
+    }
+    if (url.pathname === "/api/auth/sso-settings" && req.method === "PUT") {
+      const body = await readBody(req);
+      return send(res, 200, await auth.updateSsoSettings(req, body));
     }
     if (url.pathname === "/api/auth/login" && req.method === "POST") {
       const body = await readBody(req);

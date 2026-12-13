@@ -4,6 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadConfig } from "./config.js";
+import { ssoSettingsExist } from "./sso-settings.js";
 import { SecretBox, randomId, constantTimeEqual } from "./crypto.js";
 import { Store } from "./store.js";
 import { Engine, GATEWAYS, hasGateway } from "./engine.js";
@@ -192,17 +193,21 @@ export function createApp(options = {}) {
     if (trustedMode) {
       const context = trustedContexts.get(req) || null;
       const principal = context?.principal || null;
-      const oidc = config.auth?.oidc || {};
+      const password = config.auth?.passwordEnabled !== false && Boolean(config.adminPassword);
+      const oidc = config.auth?.oidc?.enabled === true;
+      const isAdmin = context?.authKind === "oidc" && context.isSsoAdmin === true;
       const workspace = context ? workspaceRegistry?.get(context.selectedWorkspaceId) || null : null;
       Object.assign(result, {
-        loginMethods: { password: config.auth?.passwordEnabled === true, oidc: oidc.enabled === true },
+        loginMethods: { password, oidc },
+        canManageSso: context?.selectedWorkspaceId === "legacy"
+          && ((context.authKind === "password" && password) || (isAdmin && oidc)),
         currentUser: principal ? {
           name: principal.name || "",
           email: principal.email || "",
           picture: principal.picture || "",
           provider: "oidc",
         } : context?.authKind === "password" ? { name: "本地管理员", email: "", picture: "", provider: "password" } : null,
-        isAdmin: context?.authKind === "oidc" && context.isSsoAdmin === true,
+        isAdmin,
         workspace: workspace ? { id: workspace.id, kind: workspace.kind } : null,
         canSelectWorkspace: context?.canSelectWorkspace === true,
       });
@@ -1251,7 +1256,7 @@ async function main() {
   const config = loadConfig();
   let panel = null;
   let app;
-  if (config.auth?.oidc?.enabled) {
+  if (config.adminPassword || config.auth?.oidc?.enabled || ssoSettingsExist(config.dataDir)) {
     const { createPanel } = await import("./panel.js");
     panel = await createPanel({ config });
   } else {
@@ -1261,13 +1266,13 @@ async function main() {
   const { server } = runtime;
   const scheduler = app?.scheduler;
   const store = app?.store;
-  if (!LOOPBACK.has(config.host) && !config.adminPassword && !config.auth?.oidc?.enabled) {
+  if (!panel && !LOOPBACK.has(config.host)) {
     console.warn("[warn] HOST 不是本机地址且未设置 ADMIN_PASSWORD：只有 Host 为 localhost/127.0.0.1 的请求会被接受。");
   }
   server.listen(config.port, config.host, () => {
     console.log(`网关签到 v${VERSION}  http://${LOOPBACK.has(config.host) ? config.host : "127.0.0.1"}:${config.port}`);
     if (store) console.log(`数据目录 ${config.dataDir} · ${store.sites.length} 个站点 · ${store.accounts.length} 个账号 · 时区 ${store.settings.timezone}`);
-    else console.log(`数据目录 ${config.dataDir} · 多用户 SSO 工作区已恢复`);
+    else console.log(`数据目录 ${config.dataDir} · 面板工作区已恢复`);
   });
   if (panel) await panel.start();
   else scheduler.start();
