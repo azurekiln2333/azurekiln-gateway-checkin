@@ -10,6 +10,7 @@ function fixture(t, { resetAt = null, confirmation = "current" } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-parity-freshness-"));
   let checkedIn = true;
   let posts = 0;
+  let reads = 0;
   const app = createApp({
     config: { dataDir, webDir: path.join(dataDir, "web"), adminPassword: "", secretKey: "", timezone: "Asia/Shanghai", renewAheadMinutes: 30, requestTimeoutMs: 5000 },
     log: { log() {}, warn() {}, error() {} },
@@ -21,6 +22,7 @@ function fixture(t, { resetAt = null, confirmation = "current" } = {}) {
         checkedIn = confirmation !== "delayed";
         return new Response(JSON.stringify({ success: true, data: { quota_awarded: 250000 } }), { headers: { "Content-Type": "application/json" } });
       }
+      if (url.pathname === "/api/user/checkin") reads += 1;
       if (posts && confirmation === "failed" && url.pathname === "/api/user/checkin") return new Response("offline", { status: 503 });
       const data = url.pathname === "/api/user/self"
         ? { success: true, data: { id: 7, username: "operator", quota: 1000000 } }
@@ -36,7 +38,7 @@ function fixture(t, { resetAt = null, confirmation = "current" } = {}) {
   app.store.setSecrets(account, { accessToken: "freshness-token" });
   app.store.accounts.push(account);
   t.after(() => { state.settings.timezone = "Asia/Shanghai"; });
-  return { app, account, posts: () => posts, setUnchecked: () => { checkedIn = false; } };
+  return { app, account, reads: () => reads, posts: () => posts, setUnchecked: () => { checkedIn = false; } };
 }
 
 test("verify to view never fabricates a reset in the dashboard timezone", async (t) => {
@@ -61,7 +63,7 @@ test("check-in to view retains unknown reset facts and exposes local confirmatio
   const view = app.engine.view(account);
   assert.equal(view.lastRun.result, "success");
   assert.ok(view.status.checkedInAt);
-  assert.equal(view.status.periodKey, "2026-12-07");
+  assert.equal(view.status.periodKey, null, "a successful POST need not report a period");
   assert.equal(view.status.nextResetAt, null);
   assert.equal(view.lastCheckedInAt, view.status.checkedInAt);
 });
@@ -109,4 +111,22 @@ test("a saved confirmation repairs a stale view only for its original account", 
   assert.equal(account.status.checkedIn, false, "reading the view does not mutate saved status");
   account.userId = "8";
   assert.equal(app.engine.view(account).status.checkedIn, false);
+});
+
+
+test("reuse a current status and stop reading after check-in until the user requests a refresh", async (t) => {
+  const { app, account, reads, posts, setUnchecked } = fixture(t);
+  setUnchecked();
+  await app.engine.status(account.id);
+  assert.equal(reads(), 1);
+  await app.engine.checkin(account.id);
+  assert.equal(posts(), 1);
+  assert.equal(reads(), 1);
+  assert.equal(app.engine.view(account).status.checkedIn, true);
+  await app.engine.checkin(account.id);
+  await app.engine.checkin(account.id, "schedule");
+  assert.equal(posts(), 1);
+  assert.equal(reads(), 1);
+  await app.engine.status(account.id);
+  assert.equal(reads(), 2);
 });

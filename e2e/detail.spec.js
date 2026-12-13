@@ -87,10 +87,13 @@ test("同日超过一分钟仍保持已签到、进度与筛选，跨日恢复�
   expect(account.status.nextResetAt).toBeNull();
   // Pin both observations to midday in Shanghai, including the detail auto-refresh.
   account.statusAt = "2026-12-12T04:00:00Z";
+  data.meta.now = "2026-12-12T04:02:00Z";
   await page.route("**/api/state", (route) => route.fulfill({ json: data }));
-  await page.route(`**/api/accounts/${account.id}/status`, (route) => route.fulfill({
-    json: { account, ok: true, message: "状态已更新" },
-  }));
+  let reads = 0;
+  await page.route(`**/api/accounts/${account.id}/status`, (route) => {
+    reads += 1;
+    return route.fulfill({ json: { account, ok: true, message: "状态已更新" } });
+  });
   await page.clock.setFixedTime(new Date("2026-12-12T04:02:00Z"));
   await page.reload();
   const progress = page.locator(".summary-stats .stat").first();
@@ -106,7 +109,9 @@ test("同日超过一分钟仍保持已签到、进度与筛选，跨日恢复�
   await expect(page.locator(".toast.success")).toContainText("状态已更新");
   await drawer.getByLabel("关闭", { exact: true }).click();
   await expect(card.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
-  await page.clock.setFixedTime(new Date("2026-12-12T16:00:00Z"));
+  expect(reads).toBe(1); // Only the explicit refresh should read upstream.
+  data.meta.now = "2026-12-12T16:00:00Z";
+  await page.clock.setFixedTime(new Date(data.meta.now));
   await page.reload();
   await expect(card.getByRole("button", { name: "立即签到", exact: true })).toBeEnabled();
   await expect(progress.locator(".v")).toHaveText(/0\s*\/\s*1/);
