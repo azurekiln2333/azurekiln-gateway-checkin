@@ -95,3 +95,18 @@ for (const confirmation of ["delayed", "failed", "duplicate"]) {
     }
   });
 }
+
+test("a saved confirmation repairs a stale view only for its original account", async (t) => {
+  const { app, account, setUnchecked } = fixture(t);
+  setUnchecked();
+  await app.engine.checkin(account.id);
+  // Prior releases could save the pre-submit flag next to a confirmed check-in.
+  account.status.checkedIn = false;
+  account.status.canCheckin = true;
+  const restored = app.engine.view(account);
+  assert.equal(restored.status.checkedIn, true);
+  assert.equal(restored.status.canCheckin, false);
+  assert.equal(account.status.checkedIn, false, "reading the view does not mutate saved status");
+  account.userId = "8";
+  assert.equal(app.engine.view(account).status.checkedIn, false);
+});

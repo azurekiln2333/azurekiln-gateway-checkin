@@ -77,18 +77,39 @@ test("首次打开详情时上游历史已签到日也计入日历与次数", as
   await expect(drawer).toContainText("最近 30 天已签到 1 次");
 });
 
-test("未知站点时钟的缓存过期后卡片和详情均恢复手动签到入口", async ({ page, request }) => {
+test("同日超过一分钟仍保持已签到、进度与筛选，跨日恢复签到", async ({ page, request }) => {
   await addSite(page, "newapi");
   await control(request, "newapi", { username: "alice", checkedIn: true });
-  const card = await addAccount(page, "newapi", { label: "过期缓存账号", totp: "" });
-  await expect(card.getByRole("button", { name: "今日已签", exact: true })).toBeDisabled();
-  await page.clock.install({ time: Date.now() });
-  await page.clock.setFixedTime(Date.now() + 120000);
+  const card = await addAccount(page, "newapi", { label: "已签状态账号", totp: "", schedule: false });
+  await expect(card).toContainText("今日已签");
+  const data = await (await request.get("/api/state")).json();
+  const account = data.accounts[0];
+  expect(account.status.nextResetAt).toBeNull();
+  // Pin both observations to midday in Shanghai, including the detail auto-refresh.
+  account.statusAt = "2026-12-12T04:00:00Z";
+  await page.route("**/api/state", (route) => route.fulfill({ json: data }));
+  await page.route(`**/api/accounts/${account.id}/status`, (route) => route.fulfill({
+    json: { account, ok: true, message: "状态已更新" },
+  }));
+  await page.clock.setFixedTime(new Date("2026-12-12T04:02:00Z"));
+  await page.reload();
+  const progress = page.locator(".summary-stats .stat").first();
+  await expect(progress.locator(".v")).toHaveText(/1\s*\/\s*1/);
+  await expect(card.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "未签到", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  await page.getByRole("group", { name: "账号筛选" }).getByRole("button", { name: "全部", exact: true }).click();
   await card.locator("h3").click();
-  const drawer = page.getByRole("dialog", { name: "过期缓存账号", exact: true });
-  await expect(drawer.getByRole("button", { name: "立即签到", exact: true })).toBeEnabled();
+  const drawer = page.getByRole("dialog", { name: "已签状态账号", exact: true });
+  await expect(drawer.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
   await drawer.getByRole("button", { name: "刷新状态", exact: true }).click();
+  await expect(page.locator(".toast.success")).toContainText("状态已更新");
+  await drawer.getByLabel("关闭", { exact: true }).click();
+  await expect(card.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
+  await page.clock.setFixedTime(new Date("2026-12-12T16:00:00Z"));
+  await page.reload();
   await expect(card.getByRole("button", { name: "立即签到", exact: true })).toBeEnabled();
+  await expect(progress.locator(".v")).toHaveText(/0\s*\/\s*1/);
 });
 
 // Export is the only path that hands out credentials, and it must be a download.

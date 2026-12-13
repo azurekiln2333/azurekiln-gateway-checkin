@@ -83,7 +83,7 @@ test("Sub2API 的 /api/v1/user/checkin 路线可以识别并签到", async ({ pa
   const card = await addAccount(page, "sub2api", { username: "alice", label: "单接口账号", totp: TOTP_SECRET, time: "08:20" });
   await card.getByRole("button", { name: "立即签到", exact: true }).click();
   await expect(card).toContainText("今日已签");
-  await expect(card.getByRole("button", { name: "今日已签", exact: true })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
   const state = await mockState(request, "sub2api");
   expect(state.alice.counts.checkin).toBe(1);
 });
@@ -94,7 +94,7 @@ test("「登录即签到」账号保留首次登录奖励且不重复登录", as
   await addSite(page, "newapi", { name: "重新登录站点" });
   const card = await addAccount(page, "newapi", { username: "carol", label: "登录即签到账号", totp: "", time: "08:25" });
   await expect(card).toContainText("今日已签");
-  await expect(card.getByRole("button", { name: "今日已签", exact: true })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
   const state = await mockState(request, "newapi");
   expect(state.carol.checkedIn).toBe(true);
   expect(state.carol.balance).toBe(1250000);
