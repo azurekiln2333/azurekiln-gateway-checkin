@@ -213,11 +213,16 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       });
       const panel = await context.newPage();
       await panel.goto(server.url);
-      await panel.locator("header.topbar").getByRole("button", { name: "添加账号", exact: true }).click();
+      // Creation lives in the toolbar group since 2026-12-13; the empty state has
+      // its own copy, so the toolbar is addressed structurally.
+      await panel.locator(".toolbar-add").getByRole("button", { name: "添加账号", exact: true }).click();
       const dialog = panel.getByRole("dialog", { name: "添加账号", exact: true });
-      await dialog.getByLabel(origin.includes("xingchi") ? "邮箱" : "用户名", { exact: true }).fill(origin.includes("xingchi") ? "fixture@example.invalid" : "fixture-user");
+      const identity = origin.includes("xingchi") ? "fixture@example.invalid" : "fixture-user";
+      await dialog.getByLabel("用户名/邮箱", { exact: true }).fill(identity);
       await dialog.locator("#acc-pass").fill("synthetic-fixture-password");
-      await dialog.getByRole("button", { name: "仅查询，不保存", exact: true }).click();
+      // Saving writes the account first; the rejected login then asks for one
+      // approved Turnstile answer, which the same dialog retries as an update.
+      await dialog.getByRole("button", { name: "保存", exact: true }).click();
       await expect(panel.locator("#gc-verification-request")).toHaveCount(1);
       const popup = await toolbar(panel);
       await expect(popup.locator("#approve")).toBeVisible({ timeout: 10000 });
@@ -270,7 +275,8 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       await bounded(upstream.getByRole("button", { name: "Complete synthetic owned widget" }).click({ timeout: 10000 }), "owned widget completion click");
       console.log("Hosted extension fixture: owned widget completion click returned");
       try {
-        await expect(dialog).toContainText("临时查询成功", { timeout: 10000 });
+        // The answered retry saves one account and closes the dialog.
+        await expect(panel.getByRole("dialog", { name: /添加账号|编辑账号/ })).toBeHidden({ timeout: 10000 });
         await expect(panel.locator("#gc-verification-request")).toHaveCount(0, { timeout: 10000 });
       } catch (error) {
         await logPopupStatus(approval, "upstream popup after failed panel continuation");
@@ -278,8 +284,12 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       }
       console.log("Hosted extension fixture: panel continuation completed");
       expect(server.loginPosts(), "one initial challenge and one approved continuation, no replay").toBe(2);
-      expect(server.app.store.accounts).toHaveLength(0);
-      expect(server.app.store.state.activity).toHaveLength(0);
+      expect(server.app.store.accounts, "the approved login saves exactly one account").toHaveLength(1);
+      expect(server.app.store.accounts[0]).toMatchObject({ siteId: server.site.id, username: identity, authMode: "password" });
+      expect(server.app.store.accounts[0].needTurnstile).toBe(false);
+      const persisted = JSON.stringify(server.app.store.state);
+      expect(persisted).not.toContain(answer);
+      expect(persisted).not.toContain("synthetic-fixture-password");
       expect(await bounded(panel.content(), "final panel markup read")).not.toContain(answer);
     } catch (error) {
       testError = error;
