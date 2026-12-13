@@ -108,7 +108,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run -d --name gateway-ci -p 127.0.0.1:8765:8765 gateway-checkin:ci
+          wait_healthy() {
+            local state
+            for _ in $(seq 1 30); do
+              state=$(docker inspect --format '{{.State.Health.Status}}' "$1")
+              if [[ "$state" == healthy ]]; then echo "$1 healthy"; return 0; fi
+              if [[ "$state" == unhealthy ]]; then break; fi
+              sleep 1
+            done
+            docker inspect --format '{{json .State.Health}}' "$1"
+            return 1
+          }
+          probe_options=(--health-interval=1s --health-start-period=1s -p 127.0.0.1:8765:8765)
+          docker run -d --name gateway-ci "${probe_options[@]}" gateway-checkin:ci
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8765/api/health > /dev/null; then break; fi
             sleep 1
@@ -116,8 +128,21 @@ jobs:
           curl -fsS http://127.0.0.1:8765/api/health
           curl -fsS http://127.0.0.1:8765/ | grep -q '<div id="app">'
           docker exec gateway-ci sh -c 'test "$(id -u)" != 0 && test -w /data && ls -la /data'
+          wait_healthy gateway-ci
           docker logs gateway-ci
           docker rm -f gateway-ci
+
+          # Password and SSO modes share the panel's protected health route.
+          docker run -d --name gateway-panel-ci "${probe_options[@]}" \
+            -e ADMIN_PASSWORD=ci-only gateway-checkin:ci
+          curl -fsS --retry-connrefused --retry 6 --retry-delay 1 \
+            http://127.0.0.1:8765/api/auth/config > /dev/null
+          status=$(curl -sS -o "$RUNNER_TEMP/panel-health.json" -w '%{http_code}' http://127.0.0.1:8765/api/health)
+          echo "Panel health without a session returned HTTP $status"
+          test "$status" = 401
+          jq -e '.error.code == "AUTH_REQUIRED"' "$RUNNER_TEMP/panel-health.json"
+          wait_healthy gateway-panel-ci
+          docker rm -f gateway-panel-ci
 
   e2e:
     name: Browser end-to-end tests
