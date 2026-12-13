@@ -4,7 +4,7 @@ import { Engine } from "../server/engine.js";
 import { GatewayError } from "../server/gateways/common.js";
 
 for (const uncertain of [false, true]) {
-  test(`a failed rotation checkpoint during ${uncertain ? "uncertain check-in confirmation" : "post-check-in refresh"} reaches the caller`, async () => {
+  test(`a failed ${uncertain ? "confirmation checkpoint" : "final save after a confirmed check-in"} reaches the caller`, async () => {
     const account = { id: "checkpoint-account", siteId: "checkpoint-site", authMode: "token", session: {}, history: [] };
     let saveFailed = false;
     let statusCalls = 0;
@@ -18,6 +18,7 @@ for (const uncertain of [false, true]) {
       secrets: () => ({ accessToken: "synthetic-old-access", refreshToken: "synthetic-old-refresh" }),
       setSecrets() {},
       record() { records += 1; },
+      markCheckin() {},
       save: async () => {
         writes += 1;
         if (!saveFailed) {
@@ -52,10 +53,15 @@ for (const uncertain of [false, true]) {
     engine.adapter = () => adapter;
 
     await assert.rejects(engine.checkin(account.id), { code: "STORE_WRITE_FAILED" });
-    assert.deepEqual(calls, ["status", "checkin", "status", "refresh"]);
+    assert.deepEqual(calls, uncertain ? ["status", "checkin", "status", "refresh"] : ["status", "checkin"]);
     assert.equal(writes, 1, "a later successful save cannot turn this failure into success");
-    assert.equal(records, 0, "no completed check-in is recorded after the failed checkpoint");
-    assert.equal(account.lastRun, undefined);
+    if (uncertain) {
+      assert.equal(records, 0, "no completed check-in is recorded after the failed checkpoint");
+      assert.equal(account.lastRun, undefined);
+    } else {
+      assert.equal(account.status.checkedIn, true);
+      assert.equal(records, 1);
+    }
     await store.save();
     assert.equal(writes, 2, "the failure was transient and a later save can recover");
   });

@@ -318,6 +318,7 @@ export class Engine {
   confirmCheckin(account, at, rewardText) {
     // The POST confirmed the result even if the immediate read failed or lagged.
     // A later explicit read replaces both this status and the background cache.
+    account.statusAt = at;
     account.status.checkedIn = true;
     account.status.canCheckin = false;
     if (rewardText) account.status.todayRewardText = rewardText;
@@ -359,6 +360,17 @@ export class Engine {
     account.checkinCache = { at, checkedIn: status.checkedIn === true,
       nextResetAt: status.nextResetAt || null, rewardText: status.todayRewardText || null,
       binding: this.checkinBinding(account, identity) };
+  }
+
+  currentStatus(account, now = Date.now()) {
+    const cached = account.checkinCache;
+    const readAt = Date.parse(account.statusAt || "");
+    if (!account.status || !Number.isFinite(readAt) || readAt > now) return null;
+    if (cached && (!cached.binding || cached.binding !== this.checkinBinding(account))) return null;
+    const resetAt = Date.parse(account.status.nextResetAt || "");
+    const valid = Number.isFinite(resetAt) ? now < resetAt
+      : dayKey(readAt, this.store.settings.timezone) === dayKey(now, this.store.settings.timezone);
+    return valid ? account.status : null;
   }
 
   /** Background suppression follows the configured scheduling day, not an inferred site clock. */
@@ -416,7 +428,7 @@ export class Engine {
       let confirmedAt = "";
       try {
         try {
-          if ((source === "batch" || source === "schedule") && this.checkedInForBackground(account)) {
+          if (this.checkedInForBackground(account)) {
             result = "already";
             rewardText = account.checkinCache.rewardText;
             message = "今天已签到，已跳过上游请求";
@@ -427,7 +439,8 @@ export class Engine {
             ctx.creds.turnstile = turnstile;
             ctx.rememberSecrets(turnstile);
             const adapter = this.adapter(ctx.site);
-            const before = await this.readStatus(account, ctx, adapter);
+            const cached = this.currentStatus(account);
+            const before = cached?.canCheckin && !cached.checkedIn ? cached : await this.readStatus(account, ctx, adapter);
             if (before.checkedIn) {
               result = "already";
               rewardText = before.todayRewardText;
@@ -439,14 +452,15 @@ export class Engine {
               try {
                 const done = await this.authed(ctx, adapter, () => adapter.checkin(ctx), { retryAuth: false });
                 result = "success";
+                if (done.periodKey) account.status.periodKey = ctx.safeMessage(done.periodKey);
                 rewardText = ctx.safeMessage(done.rewardText);
                 message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
-                confirmedAt = at;
+                confirmedAt = new Date().toISOString();
               } catch (error) {
                 if (error.kind === "already") {
                   result = "already";
                   message = "今天已签到";
-                  confirmedAt = at;
+                  confirmedAt = new Date().toISOString();
                 } else if (error.kind === "transient") {
                   // Outcome unknown: confirm by reading status instead of posting again.
                   const after = await this.confirmStatus(account, ctx, adapter);
@@ -454,17 +468,13 @@ export class Engine {
                     result = "success";
                     rewardText = after.todayRewardText;
                     message = "签到请求超时，但状态确认已签到";
-                    confirmedAt = at;
+                    confirmedAt = new Date().toISOString();
                   } else {
                     throw error;
                   }
                 } else {
                   throw error;
                 }
-              }
-              if (result === "success") {
-                const after = await this.confirmStatus(account, ctx, adapter);
-                if (after?.todayRewardText && !rewardText) rewardText = after.todayRewardText;
               }
             }
             this.clearAttention(account);
