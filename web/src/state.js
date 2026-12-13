@@ -1,4 +1,5 @@
 import { reactive } from "vue";
+import { dayKey } from "./format.js";
 import { api, post, onUnauthorized, invalidateRequests } from "./api.js";
 
 export const state = reactive({
@@ -177,12 +178,20 @@ export function freshStatus(account, now = Date.now()) {
   return now - readAt < 60000 ? status : null;
 }
 
-export function checkedToday(account) {
-  const status = freshStatus(account);
-  if (status) return Boolean(status.checkedIn);
-  // Without a fresh status the local clock alone must not claim a done check-in:
-  // the site no longer confirms it, so the card offers the action again.
-  return false;
+/** Keep the latest observation visible for the same period used by scheduled check-ins.
+ * The shorter freshStatus window only decides whether opening details needs a new read. */
+export function displayStatus(account, now = Date.now()) {
+  const { status, statusAt } = account;
+  const readAt = Date.parse(statusAt || "");
+  if (!status || !Number.isFinite(readAt) || !Number.isFinite(now) || now < readAt) return null;
+  const resetAt = Date.parse(status.nextResetAt || "");
+  if (Number.isFinite(resetAt)) return now < resetAt ? status : null;
+  const timezone = state.settings.timezone;
+  return dayKey(readAt, timezone) === dayKey(now, timezone) ? status : null;
+}
+
+export function checkedToday(account, now = Date.now()) {
+  return displayStatus(account, now)?.checkedIn === true;
 }
 
 onUnauthorized(() => {
