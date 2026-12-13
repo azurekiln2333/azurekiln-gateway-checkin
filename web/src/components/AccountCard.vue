@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, ref } from "vue";
 import Icon from "./Icon.vue";
-import { state, siteOf, freshStatus } from "../state.js";
+import { state, siteOf, displayStatus } from "../state.js";
 import { dayTime, fromNow, hueOf, hostOf } from "../format.js";
 
 const props = defineProps({ account: { type: Object, required: true } });
@@ -11,7 +11,7 @@ const menuOpen = ref(false);
 const site = computed(() => siteOf(props.account));
 const tz = computed(() => state.settings.timezone);
 const busy = computed(() => state.busy[props.account.id] || (props.account.busy ? "busy" : ""));
-const status = computed(() => freshStatus(props.account));
+const status = computed(() => displayStatus(props.account));
 
 const title = computed(() => props.account.label
   || props.account.identity?.email || props.account.identity?.username || props.account.username || "未命名账号");
@@ -89,7 +89,7 @@ const lastRun = computed(() => {
 });
 
 const canCheckin = computed(() => props.account.enabled && !busy.value && !status.value?.checkedIn);
-const checkinLabel = computed(() => (busy.value === "checkin" ? "签到中…" : status.value?.checkedIn ? "今日已签" : "立即签到"));
+const checkinLabel = computed(() => (busy.value === "checkin" ? "签到中…" : status.value?.checkedIn ? "已签到" : "立即签到"));
 
 function pick(action) {
   menuOpen.value = false;
