@@ -415,6 +415,7 @@ export class Engine {
         this.store.record(account, "status", false, error.message);
         throw error;
       } finally {
+        if (daily) account.dailyAttempt.binding = this.checkinBinding(account, ctx.session);
         const outcome = account.attention ? this.captureNotification(account, "attention", "status", ctx, account.attention) : null;
         await this.finish(account, ctx);
         this.notifyResult(account, "attention", "status", outcome);
@@ -592,6 +593,7 @@ export class Engine {
   /** Caller already owns this account's exclusive lock (e.g. an atomic edit). */
   async verifyUnlocked(accountId, { turnstile = "", code = "" } = {}) {
     const account = this.require(accountId);
+    const previousBinding = account.checkinCache?.binding || this.checkinBinding(account);
     let ctx = null;
     try {
       ctx = this.context(account);
@@ -606,7 +608,7 @@ export class Engine {
       await this.readStatus(account, ctx, adapter).catch((error) => {
         if (error.code === "STORE_WRITE_FAILED" || error.kind === "auth" || error.kind === "attention") throw error;
         const identity = { userId: ctx.session.userId, email: ctx.session.email, username: ctx.session.username };
-        if (account.checkinCache?.binding !== this.checkinBinding(account, identity)) {
+        if (previousBinding !== this.checkinBinding(account, identity)) {
           account.status = null;
           account.statusAt = null;
           delete account.checkinCache;

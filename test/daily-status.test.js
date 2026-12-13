@@ -195,6 +195,7 @@ test("a verification that resolves a different identity does not reuse the old s
   h.requests.length = 0;
 
   // The session now belongs to another upstream user, and the status route fails.
+  h.app.engine.rememberCheckin(account, account.status, account.statusAt);
   account.userId = "72";
   account.identity = { userId: "72", email: "new-72@example.invalid", username: "new-72" };
   h.failing.add("72");
