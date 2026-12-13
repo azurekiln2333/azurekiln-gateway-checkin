@@ -35,6 +35,8 @@ const CHECKIN_VARIANTS = {
 const DUPLICATE = /already|已签到|重复|今日已/i;
 const DISABLED = /not enabled|未启用|未开启|已关闭|没有签到/i;
 const TURNSTILE = /turnstile|captcha|人机|验证码/i;
+/** A Telegram bot username as the public settings may advertise it (4–32 chars). */
+const TELEGRAM_BOT = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
 
 function jwtExpiry(token) {
   const part = String(token || "").split(".")[1];
@@ -104,6 +106,16 @@ function rememberVariant(ctx, variant) {
   info.checkin = { variant };
   ctx.site.info = info;
   if (ctx.mark) ctx.mark.siteInfo = true;
+}
+
+/** Public settings control which site-hosted sign-in links to show. */
+function loginProviders(data) {
+  const telegram = data.tg_login_enabled === true;
+  const bot = typeof data.tg_bot_username === "string" ? data.tg_bot_username.trim() : "";
+  return {
+    telegram: { enabled: telegram, botUsername: telegram && TELEGRAM_BOT.test(bot) ? bot : "" },
+    linuxdo: { enabled: data.linuxdo_oauth_enabled === true },
+  };
 }
 
 /** Ask every known route family which one this site speaks (no credentials needed). */
@@ -294,6 +306,7 @@ export const sub2api = {
       turnstile: data.turnstile_enabled === true,
       // A public identifier, not proof that this panel's hostname is authorized.
       turnstileSiteKey: typeof data.turnstile_site_key === "string" ? data.turnstile_site_key.trim().slice(0, 256) : "",
+      ...loginProviders(data),
       checkin: await detectCheckin(ctx),
     };
     return { name, info };
