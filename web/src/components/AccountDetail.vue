@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import BaseModal from "./BaseModal.vue";
+import ActivityEntry from "./ActivityEntry.vue";
 import Icon from "./Icon.vue";
 import { post } from "../api.js";
 import { state, siteOf, replaceAccount, toast, freshStatus } from "../state.js";
@@ -88,11 +89,10 @@ const recentCount = computed(() => {
 // checkedIn flag as a reason to disable the action indefinitely.
 watch(() => props.account.id, () => { if (!freshStatus(props.account)) emit("status"); }, { immediate: true });
 
-const KIND_TEXT = { checkin: "签到", login: "登录", refresh: "续期", status: "查询" };
 const timeline = computed(() => (props.account.history || []).slice(0, 20).map((item) => ({
   ...item,
-  kindText: KIND_TEXT[item.kind] || item.kind,
-  when: stamp(item.at, tz.value),
+  name: title.value,
+  siteName: site.value?.name || "",
 })));
 
 const period = computed(() => props.account.status?.periodKey || "—");
@@ -203,12 +203,8 @@ async function submitTurnstile() {
     <section class="form-section">
       <div class="section-title"><Icon name="history" />history 时间线</div>
       <ul v-if="timeline.length" class="timeline">
-        <li v-for="(item, index) in timeline" :key="`${item.at}-${index}`" :class="item.ok ? 'ok' : 'fail'">
-          <span class="activity-icon" :class="item.ok ? 'ok' : 'fail'"><Icon :name="item.kind === 'checkin' ? 'checkCircle' : item.kind === 'login' ? 'login' : item.kind === 'refresh' ? 'refresh' : 'search'" /></span>
-          <div class="activity-body">
-            <div class="line">{{ item.kindText }} · {{ item.message }}</div>
-            <div class="who">{{ item.when }}</div>
-          </div>
+        <li v-for="(item, index) in timeline" :key="`${props.account.id}-${item.at}-${index}`" :class="item.ok ? 'ok' : 'fail'">
+          <ActivityEntry :item="item" />
         </li>
       </ul>
       <p v-else class="small muted">还没有记录。</p>
@@ -219,3 +215,21 @@ async function submitTurnstile() {
     </template>
   </BaseModal>
 </template>
+
+<style scoped>
+.timeline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.timeline > li {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+</style>

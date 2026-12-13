@@ -196,7 +196,9 @@ export class WorkspaceSupervisor {
   #createGraph(id, dataDir) {
     const existing = this.graphs.get(id);
     if (existing) return existing;
-    const config = { ...this.config, dataDir };
+    // Keep workspace paths and services fixed, but follow panel auth replacements.
+    const panelConfig = this.config;
+    const config = { ...panelConfig, dataDir, get auth() { return panelConfig.auth; } };
     const app = this.appFactory({
       config,
       log: this.log,

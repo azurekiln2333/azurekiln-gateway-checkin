@@ -17,7 +17,7 @@ export async function addSite(page, gateway, { detect = true, name = "" } = {}) 
   if (name) await dialog.getByLabel("显示名称").fill(name);
   await dialog.getByRole("button", { name: "添加站点", exact: true }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByText(name || UPSTREAMS[gateway].name, { exact: true })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("heading", { name: name || UPSTREAMS[gateway].name, exact: true })).toBeVisible();
 }
 
 export async function closeAccountDialog(page) {

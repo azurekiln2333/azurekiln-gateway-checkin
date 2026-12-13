@@ -133,6 +133,11 @@ test("未保存账号在同一弹窗内完成2FA后继续临时签到", async ({
 test("窄屏下仍能打开站点编辑入口", async ({ page }) => {
   await addSub2Account(page, { label: "窄屏账号" });
   await page.setViewportSize({ width: 390, height: 780 });
+  const openNav = page.getByRole("button", { name: "打开导航菜单", exact: true });
+  await openNav.click();
+  await page.keyboard.press("Escape");
+  await expect(openNav).toHaveAttribute("aria-expanded", "false");
+  await openNav.click();
   const nav = page.getByRole("navigation", { name: "站点", exact: true });
   const edit = nav.getByTitle("编辑站点", { exact: true }).first();
   await expect(edit).toBeVisible();

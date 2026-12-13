@@ -1,0 +1,551 @@
+/* Compact account overview; shared controls and theme tokens live in styles.css. */
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+  padding: 14px 16px;
+  grid-column: 1 / -1;
+  container-type: inline-size;
+}
+
+.summary-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  flex: 3 1 540px;
+  gap: 16px;
+  min-width: 0;
+  align-items: start;
+}
+
+.summary .stat {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  min-width: 0;
+}
+
+.stat-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.summary .k {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 20px;
+}
+
+.summary .k .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.summary .v {
+  flex: none;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 24px;
+}
+
+.summary .v small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.summary .sub {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary .stat.warn .v,
+.summary .stat.warn .k .icon {
+  color: var(--warn);
+}
+
+.progress {
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: var(--panel-3);
+}
+
+.progress > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+
+.summary > .stat.action {
+  flex: 1 1 200px;
+  align-content: center;
+  gap: 8px;
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--border);
+}
+
+.summary .action > .k {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary .action > .btn {
+  width: 100%;
+  min-width: 0;
+}
+
+.summary-batch {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.summary-batch .sub {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+@container (max-width: 780px) {
+  .summary-stats {
+    flex-basis: 100%;
+  }
+
+  .summary > .stat.action {
+    grid-template-columns: minmax(0, 1fr) minmax(150px, 200px);
+    flex-basis: 100%;
+    align-items: center;
+    padding-inline-start: 0;
+    padding-block-start: 12px;
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
+  }
+
+  .summary .action > .btn {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+  }
+
+  .summary-batch {
+    grid-column: 1;
+  }
+}
+
+@container (max-width: 500px) {
+  .summary-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 16px;
+  }
+
+  .summary .next-run {
+    grid-column: 1 / -1;
+  }
+
+  .summary > .stat.action {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .summary .action > .btn {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}
+
+/* Account cards adapt to their column, not the viewport or sidebar width. */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  align-items: stretch;
+  gap: 12px;
+  min-width: 0;
+}
+
+.account {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  transition: border-color 140ms ease;
+}
+
+.account:hover {
+  border-color: var(--border-strong);
+}
+
+.account[tabindex] {
+  cursor: pointer;
+}
+
+.account:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.account:focus-within,
+.account:has(.menu) {
+  z-index: 2;
+}
+
+.account.disabled {
+  background: var(--panel-2);
+}
+
+.account.disabled .avatar,
+.account.disabled .ident,
+.account.disabled > .facts,
+.account.disabled > .meta {
+  opacity: 0.65;
+}
+
+.account.attention {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+
+.account-head {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: hsl(var(--h, 218) 36% 40%);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.ident {
+  min-width: 0;
+}
+
+.ident h3 {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 21px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ident p {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin-block-start: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.account-subtitle {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-head > .pill {
+  max-width: 100%;
+}
+
+.account > .alert {
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+}
+
+.account > .alert .icon {
+  margin-block-start: 0;
+}
+
+.account-attention-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.facts {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+}
+
+.account > .facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.facts > div {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 18px;
+}
+
+.facts dd {
+  min-width: 0;
+  margin: 3px 0 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.facts dd.ok {
+  color: var(--ok);
+}
+
+/* Detail columns belong to shared dialog CSS; keep long detail values readable. */
+.facts.detail-facts dd {
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.meta {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.meta li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 19px;
+}
+
+.meta li > .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--faint);
+}
+
+.meta li > span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta .ok { color: var(--ok); }
+.meta .warn { color: var(--warn); }
+.meta .danger { color: var(--danger); }
+
+.meta li > .account-schedule-empty {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  overflow: visible;
+}
+
+.account-schedule-empty > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta .link {
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--accent-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.meta .link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.account-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-block-start: auto;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--border);
+}
+
+.account-foot > .btn {
+  flex: none;
+  padding-inline: 9px;
+}
+
+.account-foot > .spacer {
+  flex: 1 1 0;
+}
+
+.account-updated {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 11px;
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Keep the menu outside the card flow so no action can be clipped. */
+.menu-wrap {
+  position: relative;
+  flex: none;
+}
+
+.menu {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 30;
+  width: 184px;
+  max-width: calc(100vw - 48px);
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text-2);
+  cursor: default;
+}
+
+.menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.menu button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.menu button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.menu button.danger {
+  color: var(--danger);
+}
+
+.menu button.danger:hover:not(:disabled) {
+  background: var(--danger-weak);
+}
+
+.menu hr {
+  margin: 5px 3px;
+  border: 0;
+  border-block-start: 1px solid var(--border);
+}
+
+.account :is(button, a, input, select):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 520px) {
+  .summary {
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .account {
+    padding: 12px;
+  }
+
+  .account-foot > .spacer {
+    display: none;
+  }
+
+  .account-updated {
+    flex: 1 1 68px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .account,
+  .progress > i {
+    transition: none;
+  }
+}

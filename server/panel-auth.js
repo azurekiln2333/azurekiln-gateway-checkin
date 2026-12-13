@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { buildSsoSettings, loadSsoSettings, saveSsoSettings, ssoSettingsExist } from "./sso-settings.js";
 import { constantTimeEqual } from "./crypto.js";
 import {
   OidcError,
@@ -109,15 +110,17 @@ function sessionContext(session) {
 }
 
 export function createPanelAuth({ config, dataDir, box, log = console, fetchImpl = globalThis.fetch, now = Date.now, workspaces }) {
-  const authConfig = config?.auth || {};
-  const oidc = authConfig.oidc || {};
+  let authConfig = config?.auth || {};
+  let oidc = authConfig.oidc || {};
+
   const sessionTtlMs = authConfig.sessionTtlMs ?? 12 * 60 * 60 * 1000;
   const transactionTtlMs = authConfig.transactionTtlMs ?? 10 * 60 * 1000;
   const sessions = new Map();
   const transactions = new Map();
-  const secureCookies = typeof authConfig.publicUrl === "string" && authConfig.publicUrl.startsWith("https://");
-  const authRequired = Boolean(config?.adminPassword) || Boolean(oidc.enabled);
+  let secureCookies = typeof authConfig.publicUrl === "string" && authConfig.publicUrl.startsWith("https://");
+  let authRequired = Boolean(config?.adminPassword) || Boolean(oidc.enabled);
   let discovery = null;
+  let trustRevision = 0;
   let legacyWorkspace = { id: "legacy", kind: "legacy", displayName: "Legacy" };
   let closed = false;
 
@@ -195,46 +198,67 @@ export function createPanelAuth({ config, dataDir, box, log = console, fetchImpl
     return secureCookies;
   }
 
+  async function prepareProvider(candidate) {
+    const candidateOidc = candidate.oidc || {};
+    const candidateAuthRequired = Boolean(candidate.passwordEnabled !== false && config?.adminPassword) || Boolean(candidateOidc.enabled);
+    let candidateDiscovery = null;
+    let candidateLegacyWorkspace = legacyWorkspace;
+    if (!candidateAuthRequired) {
+      return { authConfig: candidate, oidc: candidateOidc, secureCookies: false,
+        authRequired: false, discovery: null, legacyWorkspace: candidateLegacyWorkspace };
+    }
+    if (candidateOidc.enabled) {
+      requireRegistry();
+      const legacy = await workspaces.get("legacy");
+      if (!legacy || legacy.id !== "legacy" || legacy.kind !== "legacy") throw new Error("Legacy workspace is unavailable");
+      candidateLegacyWorkspace = { id: legacy.id, kind: legacy.kind, displayName: safeText(legacy.displayName, 256) };
+      if (!candidate.publicUrl || !candidateOidc.issuer || !candidateOidc.clientId || !candidateOidc.clientSecret) {
+        throw new Error("Enabled OIDC provider configuration is incomplete");
+      }
+      const insecure = allowLocal(candidate);
+      if ((!candidate.publicUrl.startsWith("https://") || !candidateOidc.issuer.startsWith("https://")) && !insecure) {
+        throw new Error("Enabled OIDC requires HTTPS endpoints");
+      }
+      if (candidate.mode !== "admin-only" && candidate.mode !== "multiuser") throw new Error("Invalid OIDC mode");
+      if (candidate.mode === "admin-only" && !candidateOidc.adminSubjects?.length
+        && !(candidateOidc.adminRoleClaim && candidateOidc.adminRoleValues?.length)) {
+        throw new Error("admin-only OIDC requires an administrator policy");
+      }
+      try {
+        candidateDiscovery = await discoverProvider({ issuer: candidateOidc.issuer,
+          allowInsecureLocalTest: insecure }, { fetchImpl, allowLocal: insecure, now });
+      } catch {
+        throw new Error("OIDC provider discovery failed");
+      }
+    }
+    return { authConfig: candidate, oidc: candidateOidc,
+      secureCookies: typeof candidate.publicUrl === "string" && candidate.publicUrl.startsWith("https://"),
+      authRequired: candidateAuthRequired, discovery: candidateDiscovery,
+      legacyWorkspace: candidateLegacyWorkspace };
+  }
+
+  function applyProvider(prepared) {
+    config.auth = authConfig = prepared.authConfig;
+    oidc = authConfig.oidc || {};
+    secureCookies = prepared.secureCookies;
+    authRequired = prepared.authRequired;
+    discovery = prepared.discovery;
+    legacyWorkspace = prepared.legacyWorkspace;
+  }
+
   async function init() {
     if (closed) throw new Error("Auth instance is closed");
     if (!Number.isSafeInteger(sessionTtlMs) || sessionTtlMs < 300000 || sessionTtlMs > 2592000000
       || !Number.isSafeInteger(transactionTtlMs) || transactionTtlMs < 60000 || transactionTtlMs > 1800000) {
       throw new Error("Auth lifetimes are out of bounds");
     }
-    if (!authRequired && !oidc.enabled) return;
-    if (oidc.enabled) {
-      requireRegistry();
-      const legacy = await workspaces.get("legacy");
-      if (!legacy || legacy.id !== "legacy" || legacy.kind !== "legacy") throw new Error("Legacy workspace is unavailable");
-      legacyWorkspace = { id: legacy.id, kind: legacy.kind, displayName: safeText(legacy.displayName, 256) };
-      if (!authConfig.publicUrl || !oidc.issuer || !oidc.clientId || !oidc.clientSecret) {
-        throw new Error("Enabled OIDC provider configuration is incomplete");
-      }
-      const insecure = allowLocal(authConfig);
-      if ((!authConfig.publicUrl.startsWith("https://") || !oidc.issuer.startsWith("https://")) && !insecure) {
-        throw new Error("Enabled OIDC requires HTTPS endpoints");
-      }
-      if (authConfig.mode !== "admin-only" && authConfig.mode !== "multiuser") {
-        throw new Error("Invalid OIDC mode");
-      }
-      if (authConfig.mode === "admin-only" && !oidc.adminSubjects?.length
-        && !(oidc.adminRoleClaim && oidc.adminRoleValues?.length)) {
-        throw new Error("admin-only OIDC requires an administrator policy");
-      }
-      try {
-        discovery = await discoverProvider({
-          issuer: oidc.issuer,
-          allowInsecureLocalTest: insecure,
-        }, { fetchImpl, allowLocal: insecure, now });
-      } catch {
-        throw new Error("OIDC provider discovery failed");
-      }
-    }
+    const configured = ssoSettingsExist(dataDir) ? loadSsoSettings(config, box) : authConfig;
+    applyProvider(await prepareProvider(configured));
   }
 
   function publicConfig() {
     return Object.freeze({
-      passwordEnabled: Boolean(config.adminPassword),
+      passwordEnabled: authConfig.passwordEnabled !== false && Boolean(config.adminPassword),
       mode: authConfig.mode || "admin-only",
       sso: Object.freeze({
         enabled: Boolean(oidc.enabled),
@@ -244,17 +268,103 @@ export function createPanelAuth({ config, dataDir, box, log = console, fetchImpl
     });
   }
 
+  function canManageSso(context) {
+    return Boolean(context?.sessionId && context.selectedWorkspaceId === "legacy"
+      && (context.authKind === "password" && authConfig.passwordEnabled !== false && Boolean(config.adminPassword)
+        || context.authKind === "oidc" && context.isSsoAdmin === true));
+  }
+
+  function viewSsoSettings(context) {
+    const settings = authConfig.oidc || {};
+    return Object.freeze({
+      enabled: settings.enabled === true,
+      passwordEnabled: authConfig.passwordEnabled !== false && Boolean(config.adminPassword),
+      passwordConfigured: Boolean(config.adminPassword),
+      canDisablePassword: Boolean(context?.authKind === "oidc" && context.isSsoAdmin === true
+        && context.selectedWorkspaceId === "legacy"),
+      hasClientSecret: Boolean(settings.clientSecret),
+      publicUrl: authConfig.publicUrl || "",
+      issuer: settings.issuer || "",
+      clientId: settings.clientId || "",
+      scope: settings.scope || "openid profile email roles",
+      providerName: settings.providerName || "SSO",
+      mode: authConfig.mode || "admin-only",
+      adminSubjects: [...(settings.adminSubjects || [])],
+      adminRoleClaim: settings.adminRoleClaim || "",
+      adminRoleValues: [...(settings.adminRoleValues || [])],
+    });
+  }
+
+  let settingsQueue = Promise.resolve();
+  function updateSsoSettings(req, patch) {
+    const operation = settingsQueue.then(async () => {
+      const context = requireSession(req);
+      if (!canManageSso(context)) throw new PanelAuthError(403, "FORBIDDEN", "SSO settings require a legacy administrator session");
+      const passwordEnabled = authConfig.passwordEnabled !== false && Boolean(config.adminPassword);
+      const passwordChanged = typeof patch?.passwordEnabled === "boolean" && patch.passwordEnabled !== passwordEnabled;
+      const trustFields = ["enabled", "publicUrl", "issuer", "clientId", "scope", "mode",
+        "adminSubjects", "adminRoleClaim", "adminRoleValues", "clientSecret"];
+      if (passwordChanged && trustFields.some((key) => Object.prototype.hasOwnProperty.call(patch, key))) {
+        throw new PanelAuthError(400, "SSO_SETTINGS_INVALID", "Save trusted SSO changes separately from password login");
+      }
+      if (passwordChanged && !patch.passwordEnabled
+        && !(context.authKind === "oidc" && context.isSsoAdmin === true && context.selectedWorkspaceId === "legacy")) {
+        throw new PanelAuthError(403, "FORBIDDEN", "An authenticated SSO administrator must disable password login");
+      }
+      let candidate;
+      try {
+        candidate = buildSsoSettings(config, patch);
+      } catch (error) {
+        throw new PanelAuthError(400, "SSO_SETTINGS_INVALID", error.message);
+      }
+      const previous = authConfig;
+      const previousOidc = previous.oidc || {};
+      const trustChanged = trustFields.some((key) => {
+        const oldValue = key === "publicUrl" || key === "mode" ? previous[key] : previousOidc[key];
+        const newValue = key === "publicUrl" || key === "mode" ? candidate[key] : candidate.oidc?.[key];
+        return JSON.stringify(oldValue ?? "") !== JSON.stringify(newValue ?? "");
+      });
+      if (!passwordEnabled && trustChanged) {
+        throw new PanelAuthError(400, "SSO_SETTINGS_INVALID", "请先恢复密码登录并保存，再修改 SSO 信任配置。");
+      }
+      let prepared;
+      try {
+        prepared = await prepareProvider(candidate);
+      } catch {
+        throw new PanelAuthError(400, "SSO_SETTINGS_INVALID", "SSO provider validation failed; the saved configuration was not changed");
+      }
+      if (!canManageSso(requireSession(req))) throw new PanelAuthError(403, "FORBIDDEN", "请在原有工作区管理 SSO");
+      try {
+        saveSsoSettings(config, box, candidate);
+      } catch {
+        throw new PanelAuthError(500, "SSO_SETTINGS_SAVE_FAILED", "Unable to save SSO configuration");
+      }
+      applyProvider(prepared);
+      if (trustChanged) {
+        trustRevision++;
+        transactions.clear();
+      }
+      for (const [id, session] of sessions) {
+        if (session.authKind === "oidc" ? trustChanged : !candidate.passwordEnabled) sessions.delete(id);
+      }
+      return viewSsoSettings(resolveSession(req));
+    });
+    settingsQueue = operation.catch(() => {});
+    return operation;
+  }
+
   function meta(req) {
     const context = resolveSession(req);
     const authMeta = {
       authRequired,
       authed: !authRequired || Boolean(context),
     };
-    if (!oidc.enabled) return Object.freeze(authMeta);
+    if (!oidc.enabled) return Object.freeze({ ...authMeta, canManageSso: canManageSso(context) });
     const selected = context?.sessionId ? sessions.get(context.sessionId)?.selectedWorkspace : null;
     return Object.freeze({
       ...authMeta,
-      loginMethods: Object.freeze({ password: Boolean(config.adminPassword), oidc: true }),
+      loginMethods: Object.freeze({ password: authConfig.passwordEnabled !== false && Boolean(config.adminPassword), oidc: true }),
+      canManageSso: canManageSso(context),
       currentUser: context?.authKind === "oidc" && context.principal ? Object.freeze({
         name: context.principal.name,
         email: context.principal.email,
@@ -268,15 +378,15 @@ export function createPanelAuth({ config, dataDir, box, log = console, fetchImpl
   }
 
   async function loginPassword(req, res, password) {
-    if (!config.adminPassword) {
-      if (oidc.enabled) throw new PanelAuthError(401, "PASSWORD_DISABLED", "Password login is disabled");
-      return { ok: true };
+    if (!config.adminPassword || authConfig.passwordEnabled === false) {
+      throw new PanelAuthError(401, "PASSWORD_DISABLED", "Password login is disabled");
     }
     if (typeof password !== "string" || password.length > 8192
       || !constantTimeEqual(password, config.adminPassword)) {
       await new Promise((resolve) => setTimeout(resolve, 600));
       throw new PanelAuthError(401, "BAD_PASSWORD", "Management password is incorrect");
     }
+    if (authConfig.passwordEnabled === false) throw new PanelAuthError(401, "PASSWORD_DISABLED", "Password login is disabled");
     const id = rotateFromRequest(req, { authKind: "password", workspaceId: "legacy", selectedWorkspaceId: "legacy" });
     res.setHeader("Set-Cookie", sessionCookie(id, sessionTtlMs, cookieSecureFlag()));
     return { ok: true };
@@ -366,6 +476,7 @@ export function createPanelAuth({ config, dataDir, box, log = console, fetchImpl
   }
 
   async function completeOidc(req, res) {
+    const revision = trustRevision;
     const txId = cookieValue(req, TRANSACTION_COOKIE);
     const tx = transactions.get(txId);
     if (txId) transactions.delete(txId);
@@ -386,20 +497,24 @@ export function createPanelAuth({ config, dataDir, box, log = console, fetchImpl
         redirectUri: tx.redirectUri,
         codeVerifier: tx.verifier,
       }, { fetchImpl, allowLocal: allowLocal(authConfig) });
+      if (revision !== trustRevision) throw new OidcError("transaction_expired");
       const claims = await verifyIdTokenForConfig({
         issuer: oidc.issuer,
         clientId: oidc.clientId,
         allowInsecureLocalTest: allowLocal(authConfig),
       }, tokens.idToken, { discovery, fetchImpl, now, allowLocal: allowLocal(authConfig), nonce: tx.nonce });
+      if (revision !== trustRevision) throw new OidcError("transaction_expired");
       const userInfo = discovery.userinfoEndpoint
         ? await fetchUserInfo(discovery, tokens.accessToken, { fetchImpl, allowLocal: allowLocal(authConfig) })
         : null;
+      if (revision !== trustRevision) throw new OidcError("transaction_expired");
       const principal = identityFromClaims(claims, userInfo, { issuer: discovery.issuer });
       const subjectAdmin = oidc.adminSubjects?.includes(principal.sub) === true;
       const roleAdmin = roleMatches(claims, oidc.adminRoleClaim, oidc.adminRoleValues || []);
       const isSsoAdmin = subjectAdmin || roleAdmin;
       if (authConfig.mode === "admin-only" && !isSsoAdmin) throw new PanelAuthError(403, "NOT_ALLOWED", "This account is not authorized");
       const ownWorkspace = await workspaces.ensure(principal);
+      if (revision !== trustRevision) throw new OidcError("transaction_expired");
       if (!ownWorkspace || typeof ownWorkspace.id !== "string" || ownWorkspace.kind !== "user") {
         throw new Error("Workspace provisioning failed");
       }
@@ -471,6 +586,12 @@ export function createPanelAuth({ config, dataDir, box, log = console, fetchImpl
     loginPassword,
     beginOidc,
     completeOidc,
+    ssoSettings: (req) => {
+      const context = requireSession(req);
+      if (!canManageSso(context)) throw new PanelAuthError(403, "FORBIDDEN", "SSO settings require a legacy administrator session");
+      return viewSsoSettings(context);
+    },
+    updateSsoSettings,
     logout,
     workspaces: listWorkspaces,
     selectWorkspace,

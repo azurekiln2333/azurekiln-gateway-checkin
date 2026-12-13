@@ -68,3 +68,21 @@ done while any legacy feature is missing.
   two-approval validation and real user-completed Cloudflare/cross-egress
   redemption remain independently required; Xingchi check-in stays fail-closed.
 - CI stays green on ubuntu and windows, and the Docker/e2e/package jobs pass.
+
+## Console and activity follow-up, 2026-12-13
+
+The user requested a visual redesign of the existing account panel using the
+admin-console-design references from CNB, CodeArts and VaultSSO. Keep the
+site/account hierarchy, actions, status information, filters, import/export,
+settings, workspace isolation, login and verification flows. Use a blue-white
+inset console with a collapsible sidebar and a reachable mobile drawer. Use
+solid icons and avatars, no gradients or shadows, and 4/8/12/16 px MD3 corners.
+Display the current version at the bottom of the main content.
+
+This replaces the separate expandable batch list in requirement 4. Show one
+chronological feed titled 最新动态. Each check-in appears once with its account
+outcome, including results outside the activity window. Keep batch progress,
+totals and historical activity accessible. All event cards have equal height,
+truncate long text with an ellipsis on a single line and open the full entry in
+a dialog by pointer or keyboard. Closing a history entry preserves the account
+view. Verify the populated and empty layouts at phone and desktop widths.

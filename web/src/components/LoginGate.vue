@@ -60,26 +60,29 @@ async function submit() {
 <template>
   <div class="login-shell">
     <section class="login-story" aria-label="网关签到">
-      <div class="login-brand"><img src="/favicon.svg" alt="" /><span>网关签到</span><small>CONSOLE</small></div>
+      <div class="login-brand">
+        <img class="login-brand-mark" src="/favicon.svg" alt="" />
+        <span>网关签到</span><small>CONSOLE</small>
+      </div>
       <div class="story-content">
         <span class="eyebrow">YOUR SITES. YOUR WORKSPACE.</span>
         <h1>把分散的站点，<br />交给每天的自动签到。</h1>
         <div class="network-art" aria-hidden="true">
           <svg viewBox="0 0 440 220"><path d="M110 110H210Q240 110 240 55T290 35H350M210 110H350M210 110Q240 110 240 165T290 185H350" /></svg>
-          <div class="network-center"><Icon name="calendar" /><span>网关签到</span></div>
-          <div class="network-node node-1"><Icon name="globe" />Sub2API<i /></div>
-          <div class="network-node node-2"><Icon name="globe" />New API<i /></div>
-          <div class="network-node node-3"><Icon name="shieldCheck" />独立工作区<i /></div>
+          <div class="network-center"><img class="login-glyph" src="/favicon.svg" alt="" /><span>网关签到</span></div>
+          <div class="network-node node-1"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm-1 2.1V8H7.8A8 8 0 0 1 11 4.1ZM5.5 8a8 8 0 0 1 2.1-2.7A14 14 0 0 0 5.7 8h-.2Zm-.4 2H11v4H5.1a11 11 0 0 1 0-4Zm.6 6a14 14 0 0 0 1.9 2.7A8 8 0 0 1 5.5 16h.2Zm2.1 0H11v3.9A8 8 0 0 1 7.8 16ZM13 19.9V16h3.2a8 8 0 0 1-3.2 3.9Zm5.5-3.9a8 8 0 0 1-2.1 2.7 14 14 0 0 0 1.9-2.7h.2Zm.4-2H13v-4h5.9a11 11 0 0 1 0 4ZM16.2 8H13V4.1A8 8 0 0 1 16.2 8Zm2.1 0a14 14 0 0 0-1.9-2.7A8 8 0 0 1 18.5 8h-.2Z" /></svg>Sub2API<i /></div>
+          <div class="network-node node-2"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="M3 3h18v7H3V3Zm3 2v3h3V5H6Zm-3 9h18v7H3v-7Zm3 2v3h3v-3H6Z" /></svg>New API<i /></div>
+          <div class="network-node node-3"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="m12 2 9 4v6c0 5-6 9-9 10-3-1-9-5-9-10V6l9-4Zm-1.3 13.7 6.6-6.6-1.4-1.4-5.2 5.2-2.6-2.6-1.4 1.4 4 4Z" /></svg>独立工作区<i /></div>
         </div>
       </div>
       <p class="story-footer">多站点管理 · 自动续期 · 定时签到</p>
     </section>
     <main class="login-main">
-      <form class="login-form" @submit.prevent="submit">
-        <span class="login-lock"><Icon name="shieldCheck" /></span>
+      <form class="login-form" :aria-busy="busy" @submit.prevent="submit">
+        <span class="login-lock" aria-hidden="true"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="m12 2 9 4v6c0 5-6 9-9 10-3-1-9-5-9-10V6l9-4Zm-1.3 13.7 6.6-6.6-1.4-1.4-5.2 5.2-2.6-2.6-1.4 1.4 4 4Z" /></svg></span>
         <span class="eyebrow">WORKSPACE CONSOLE</span>
         <h2>登录网关签到</h2>
-        <p class="login-hint">{{ oidcEnabled ? '登录后进入你的签到工作区。' : '请输入管理密码（环境变量 ADMIN_PASSWORD）。' }}</p>
+        <p v-if="oidcEnabled || passwordEnabled" class="login-hint">{{ oidcEnabled ? '登录后进入你的签到工作区。' : '请输入管理密码（环境变量 ADMIN_PASSWORD）。' }}</p>
         <p v-if="error" class="alert danger" role="alert">{{ error }}</p>
         <template v-if="passwordEnabled">
           <div class="field">
@@ -89,48 +92,14 @@ async function submit() {
               <button type="button" class="btn ghost" :aria-label="showPassword ? '隐藏管理密码' : '显示管理密码'" @click="showPassword = !showPassword"><Icon :name="showPassword ? 'eyeOff' : 'eye'" /></button>
             </div>
           </div>
-          <button class="btn primary lg block" :disabled="!password || busy"><Icon :name="busy ? 'loader' : 'login'" />{{ busy ? "验证中…" : "进入" }}</button>
+          <button class="btn primary lg block login-submit" type="submit" :disabled="!password || busy"><Icon :name="busy ? 'loader' : 'login'" />{{ busy ? "验证中…" : "进入" }}</button>
         </template>
         <template v-if="oidcEnabled">
           <div v-if="passwordEnabled" class="login-divider"><span>或</span></div>
-          <button class="btn lg block login-sso" type="button" :disabled="busy" @click="signInSso"><Icon name="shieldCheck" />使用 {{ providerName }} 登录<Icon name="external" /></button>
+          <button class="btn lg block login-sso" type="button" :disabled="busy" @click="signInSso"><Icon name="shieldCheck" /><span>使用 {{ providerName }} 登录</span><Icon name="external" /></button>
         </template>
         <p v-if="!passwordEnabled && !oidcEnabled" class="alert danger" role="alert">登录方式未配置，请联系管理员。</p>
       </form>
     </main>
   </div>
 </template>
-
-<style scoped>
-.login-shell { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: 1.08fr 1fr; background: var(--panel); }
-.login-story { padding: 42px 50px 28px; display: flex; flex-direction: column; background: var(--panel-2); border-right: 1px solid var(--border); overflow: hidden; position: relative; }
-.login-story::before { content: ''; position: absolute; inset: 0; background-image: radial-gradient(var(--border-strong) .65px, transparent .65px); background-size: 21px 21px; opacity: .45; pointer-events: none; }
-.login-story > * { position: relative; }
-.login-brand { display: flex; align-items: center; gap: 12px; font-size: 18px; font-weight: 650; }
-.login-brand img { width: 34px; height: 34px; }
-.login-brand small { font-size: 10px; color: var(--muted); letter-spacing: 1.4px; border-left: 1px solid var(--border-strong); padding-left: 12px; }
-.story-content { width: 100%; max-width: 450px; margin: auto; padding: 70px 0 35px; }
-.eyebrow { display: block; color: var(--accent-text); font-size: 10px; letter-spacing: 1.7px; margin-bottom: 18px; }
-.story-content h1 { font-size: clamp(26px, 3vw, 38px); font-weight: 600; line-height: 1.65; letter-spacing: -1px; }
-.network-art { position: relative; width: 100%; height: 240px; margin-top: 35px; }
-.network-art > svg { position: absolute; width: 100%; height: 220px; }
-.network-art path { fill: none; stroke: var(--border-strong); stroke-width: 1.5; stroke-dasharray: 4 4; }
-.network-center { position: absolute; left: 10px; top: 70px; display: grid; justify-items: center; gap: 10px; width: 104px; padding: 23px 12px; border: 1px solid var(--border-strong); background: var(--panel); border-radius: var(--radius-sm); color: var(--accent); }
-.network-center span { font-size: 12px; color: var(--text); }
-.network-node { position: absolute; right: 10px; display: flex; align-items: center; gap: 10px; padding: 14px; width: 146px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--text-2); font-size: 12px; }
-.network-node .icon { color: var(--accent); }
-.network-node i { width: 5px; height: 5px; border-radius: 50%; background: var(--ok); margin-left: auto; }
-.node-1 { top: 12px; transform: rotate(-3deg); }.node-2 { top: 92px; right: 0; }.node-3 { top: 172px; transform: rotate(3deg); }
-.story-footer { font-size: 11px; color: var(--muted); letter-spacing: 1px; }
-.login-main { display: flex; justify-content: center; align-items: center; padding: 65px 30px; }
-.login-form { width: 100%; max-width: 340px; }
-.login-lock { display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 28px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--accent-weak); color: var(--accent); }
-.login-form h2 { font-size: 25px; font-weight: 600; letter-spacing: -.5px; }
-.login-hint { font-size: 14px; color: var(--muted); margin: 10px 0 28px; }
-.login-form .field { margin: 22px 0 18px; }.login-form .alert { margin: 16px 0; }
-.login-password { display: flex; position: relative; }.login-password .input { padding-right: 46px; }.login-password .btn { position: absolute; right: 3px; top: 3px; bottom: 3px; padding: 7px; }
-.login-divider { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 12px; margin: 22px 0; }
-.login-divider::before,.login-divider::after { content: ''; height: 1px; background: var(--border); flex: 1; }
-.login-sso { justify-content: center; }.login-sso .icon:last-child { margin-left: auto; }
-@media (max-width: 800px) { .login-shell { grid-template-columns: 1fr; }.login-story { display: none; }.login-main { padding: 50px 24px; } }
-</style>

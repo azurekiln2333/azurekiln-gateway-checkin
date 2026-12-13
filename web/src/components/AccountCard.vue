@@ -123,12 +123,12 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
         <h3 :title="title">{{ title }}</h3>
         <p :title="site?.baseUrl">
           <span class="gw-badge xs" :class="site?.gateway">{{ site?.gateway === "sub2api" ? "S" : "N" }}</span>
-          {{ subtitle }}
+          <span class="account-subtitle" :title="subtitle">{{ subtitle }}</span>
         </p>
       </div>
       <span class="pill" :class="pill.kind"><Icon :name="pill.icon" />{{ pill.text }}</span>
       <div class="menu-wrap">
-        <button class="icon-btn" type="button" aria-label="更多操作" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
+        <button class="icon-btn" type="button" aria-label="更多操作" aria-haspopup="menu" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
           <Icon name="more" />
         </button>
         <div v-if="menuOpen" class="menu" role="menu">
@@ -146,7 +146,7 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
 
     <div v-if="account.attention" class="alert">
       <Icon name="alert" />
-      <span class="grow">{{ account.attention }}</span>
+      <span class="grow account-attention-text" :title="account.attention">{{ account.attention }}</span>
       <button v-if="account.needCode" class="btn sm" type="button" @click="emit('code')">输入验证码</button>
       <button v-else class="btn sm" type="button" @click="emit('edit')">去处理</button>
     </div>
@@ -154,27 +154,27 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
     <dl class="facts">
       <div>
         <dt>余额</dt>
-        <dd>{{ balance }}</dd>
+        <dd :title="balance">{{ balance }}</dd>
       </div>
       <div>
         <dt>{{ rewardLabel }}</dt>
-        <dd :class="{ ok: status?.todayRewardText }">{{ reward }}</dd>
+        <dd :class="{ ok: status?.todayRewardText }" :title="reward">{{ reward }}</dd>
       </div>
     </dl>
 
     <ul class="meta">
       <li>
         <Icon name="shieldCheck" />
-        <span :class="credential.cls">{{ credential.text }}</span>
+        <span :class="credential.cls" :title="credential.text">{{ credential.text }}</span>
       </li>
       <li>
         <Icon name="clock" />
-        <span v-if="schedule">{{ schedule }}</span>
-        <span v-else class="muted">未开启定时签到 · <button class="link" type="button" @click="emit('edit')">设置</button></span>
+        <span v-if="schedule" :title="schedule">{{ schedule }}</span>
+        <span v-else class="muted account-schedule-empty"><span>未开启定时签到 ·</span> <button class="link" type="button" @click="emit('edit')">设置</button></span>
       </li>
-      <li v-if="lastRun">
+      <li v-if="lastRun" class="last-run">
         <Icon name="history" />
-        <span :class="lastRun.cls">{{ lastRun.text }}</span>
+        <span :class="lastRun.cls" :title="lastRun.text">{{ lastRun.text }}</span>
       </li>
     </ul>
 
@@ -186,7 +186,7 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
         <Icon :name="busy === 'status' ? 'loader' : 'refresh'" />刷新状态
       </button>
       <span class="spacer"></span>
-      <span v-if="account.statusAt" class="muted small" :title="dayTime(account.statusAt, tz)">{{ fromNow(account.statusAt) }}更新</span>
+      <span v-if="account.statusAt" class="account-updated muted small" :title="dayTime(account.statusAt, tz)">{{ fromNow(account.statusAt) }}更新</span>
     </footer>
   </article>
 </template>

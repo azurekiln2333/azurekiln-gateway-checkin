@@ -17,7 +17,7 @@ function sign(claims) {
   return `${input}.${crypto.sign("RSA-SHA256", Buffer.from(input), privateKey).toString("base64url")}`;
 }
 
-async function fixture(t) {
+async function fixture(t, { passwordOnly = false } = {}) {
   resetOidcCaches();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-tenant-http-"));
   const codes = new Map();
@@ -29,6 +29,10 @@ async function fixture(t) {
       sessionTtlMs: 43200000, transactionTtlMs: 600000,
       oidc: { enabled: true, issuer: ISSUER, clientId: "tenant-client", clientSecret: "tenant-secret",
         providerName: "Synthetic SSO", scope: "openid profile", adminSubjects: ["admin"], adminRoleValues: [] } } };
+  if (passwordOnly) {
+    config.auth.publicUrl = "";
+    config.auth.oidc = { enabled: false, adminSubjects: [], adminRoleValues: [], providerName: "SSO" };
+  }
   const fetchImpl = async (input, init = {}) => {
     const url = new URL(input);
     if (url.origin === ISSUER) {
@@ -214,4 +218,73 @@ test("ephemeral pending contexts are isolated even with the same site, credentia
     assert.equal(graph.store.accounts.length, 1);
     assert.equal(fs.readFileSync(graph.store.file, "utf8"), before[index]);
   }
+});
+
+const settingsUrl = "/api/auth/sso-settings";
+const provider = {
+  publicUrl: "https://panel.example.invalid", enabled: true, issuer: ISSUER,
+  clientId: "tenant-client", clientSecret: "tenant-secret", providerName: "VaultSSO",
+  adminSubjects: ["admin"], scope: "openid profile", mode: "multiuser",
+};
+
+test("a password administrator can enable SSO and a verified SSO admin can retire passwords", async (t) => {
+  const h = await fixture(t, { passwordOnly: true });
+  const password = h.client();
+  const credentials = { password: h.config.adminPassword };
+  assert.equal((await password.call("GET", settingsUrl)).status, 401);
+  assert.equal((await password.call("POST", "/api/auth/login", credentials)).status, 200);
+  assert.equal((await password.call("GET", "/api/state")).data.meta.canManageSso, true);
+  const initial = await password.call("GET", settingsUrl);
+  assert.equal(initial.data.enabled, false);
+  assert.equal(initial.data.hasClientSecret, false);
+  assert.equal(initial.data.passwordEnabled, true);
+  assert.equal(initial.data.canDisablePassword, false);
+  assert.equal((await password.call("PUT", settingsUrl, provider, { Origin: ISSUER })).status, 403);
+  const saved = await password.call("PUT", settingsUrl, provider);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.hasClientSecret, true);
+  assert.equal(saved.data.providerName, "VaultSSO");
+  assert.ok(!Object.hasOwn(saved.data, "clientSecret"));
+  assert.ok(!JSON.stringify(saved.data).includes(provider.clientSecret));
+  assert.equal((await password.call("PUT", settingsUrl, { passwordEnabled: false })).status, 403);
+  const renamed = await password.call("PUT", settingsUrl, { providerName: "Example", clientSecret: "" });
+  assert.equal(renamed.data.hasClientSecret, true);
+  assert.equal((await h.client().call("GET", "/api/auth/config")).data.sso.providerName, "Example");
+  const user = await h.login("alice");
+  assert.equal((await user.browser.call("GET", settingsUrl)).status, 403);
+  assert.equal((await user.browser.call("PUT", settingsUrl, { enabled: false })).status, 403);
+  assert.equal((await user.browser.call("GET", "/api/state")).data.meta.canManageSso, false);
+  const { browser: admin } = await h.login("admin");
+  assert.equal((await admin.call("GET", settingsUrl)).data.canDisablePassword, true);
+  await admin.call("POST", "/api/auth/workspace", { workspaceId: user.workspaceId });
+  assert.equal((await admin.call("GET", settingsUrl)).status, 403);
+  await admin.call("POST", "/api/auth/workspace", { workspaceId: "legacy" });
+  assert.equal((await admin.call("PUT", settingsUrl, { passwordEnabled: false, adminSubjects: ["other"] })).status, 400);
+  const only = await admin.call("PUT", settingsUrl, { passwordEnabled: false });
+  assert.equal(only.status, 200);
+  assert.equal(only.data.passwordEnabled, false);
+  assert.equal((await password.call("GET", "/api/state")).data.meta.authed, false);
+  assert.equal((await password.call("GET", settingsUrl)).status, 401);
+  assert.equal((await password.call("POST", "/api/auth/login", credentials)).data.error.code, "PASSWORD_DISABLED");
+  assert.deepEqual((await admin.call("GET", "/api/state")).data.meta.loginMethods, { password: false, oidc: true });
+  assert.equal((await admin.call("PUT", settingsUrl, { enabled: false })).status, 400);
+  assert.equal((await admin.call("PUT", settingsUrl, { adminSubjects: ["other"] })).status, 400);
+  assert.equal((await h.login("admin")).workspaceId, "legacy");
+  assert.equal((await admin.call("PUT", settingsUrl, { passwordEnabled: true })).status, 200);
+  assert.equal((await password.call("POST", "/api/auth/login", credentials)).status, 200);
+});
+
+test("failed discovery preserves the active provider and changes to trust expire old sessions", async (t) => {
+  const h = await fixture(t);
+  const { browser } = await h.login("admin");
+  const bad = await browser.call("PUT", settingsUrl, { issuer: "https://offline.example.invalid", clientSecret: "new-secret" });
+  assert.equal(bad.status, 400);
+  assert.ok(!JSON.stringify(bad.data).includes("new-secret"));
+  assert.equal((await browser.call("GET", settingsUrl)).data.issuer, ISSUER);
+  const password = h.client();
+  await password.call("POST", "/api/auth/login", { password: h.config.adminPassword });
+  assert.equal((await password.call("PUT", settingsUrl, { adminSubjects: ["new-admin"] })).status, 200);
+  assert.equal((await browser.call("GET", settingsUrl)).status, 401);
+  assert.equal((await h.login("new-admin")).workspaceId, "legacy");
+  assert.notEqual((await h.login("admin")).workspaceId, "legacy");
 });

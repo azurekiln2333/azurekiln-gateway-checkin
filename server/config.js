@@ -34,38 +34,44 @@ function authList(value, name, maxLength = 512) {
   return [...new Set(values)];
 }
 
-function normalizePublicUrl(value) {
-  if (!value) return "";
-  if (typeof value !== "string" || value.length > 2048) throw new Error("PUBLIC_URL is invalid");
+function parseAuthUrl(value, name) {
   let parsed;
   try {
     parsed = new URL(value);
   } catch {
-    throw new Error("PUBLIC_URL is invalid");
+    throw new Error(`${name} is invalid`);
   }
   if (!["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password
     || parsed.search || parsed.hash || /[\u0000-\u0020\u007f]/.test(value)) {
-    throw new Error("PUBLIC_URL is invalid");
+    throw new Error(`${name} is invalid`);
   }
+  return parsed;
+}
+
+function normalizePublicUrl(value) {
+  if (!value) return "";
+  if (typeof value !== "string" || value.length > 2048) throw new Error("PUBLIC_URL is invalid");
+  const parsed = parseAuthUrl(value, "PUBLIC_URL");
   const pathname = parsed.pathname.replace(/\/+$/, "");
   return `${parsed.origin}${pathname}`;
 }
 
-function authConfig(env) {
-  const enabled = authBoolean(env.OIDC_ENABLED, false, "OIDC_ENABLED");
-  const mode = env.AUTH_MODE || "admin-only";
+export function authConfig(env, { validateInactive = false, ignoreOidcEnvironment = false } = {}) {
+  const oidcEnv = ignoreOidcEnvironment ? {} : env;
+  const enabled = authBoolean(oidcEnv.OIDC_ENABLED, false, "OIDC_ENABLED");
+  const mode = oidcEnv.AUTH_MODE || "admin-only";
   if (!["admin-only", "multiuser"].includes(mode)) throw new Error("AUTH_MODE must be admin-only or multiuser");
-  const publicUrl = normalizePublicUrl(env.PUBLIC_URL || "");
-  const issuer = typeof env.OIDC_ISSUER === "string" ? env.OIDC_ISSUER.trim().replace(/\/+$/, "") : "";
-  const clientId = typeof env.OIDC_CLIENT_ID === "string" ? env.OIDC_CLIENT_ID.trim() : "";
-  const clientSecret = typeof env.OIDC_CLIENT_SECRET === "string" ? env.OIDC_CLIENT_SECRET : "";
-  const scope = typeof env.OIDC_SCOPE === "string" && env.OIDC_SCOPE.trim()
-    ? env.OIDC_SCOPE.trim() : "openid profile email roles";
-  const providerName = typeof env.OIDC_PROVIDER_NAME === "string" && env.OIDC_PROVIDER_NAME.trim()
-    ? env.OIDC_PROVIDER_NAME.trim() : "SSO";
-  const adminSubjects = authList(env.OIDC_ADMIN_SUBJECTS, "OIDC_ADMIN_SUBJECTS");
-  const adminRoleClaim = typeof env.OIDC_ADMIN_ROLE_CLAIM === "string" ? env.OIDC_ADMIN_ROLE_CLAIM.trim() : "";
-  const adminRoleValues = authList(env.OIDC_ADMIN_ROLE_VALUES, "OIDC_ADMIN_ROLE_VALUES");
+  const publicUrl = normalizePublicUrl(oidcEnv.PUBLIC_URL || "");
+  const issuer = typeof oidcEnv.OIDC_ISSUER === "string" ? oidcEnv.OIDC_ISSUER.trim().replace(/\/+$/, "") : "";
+  const clientId = typeof oidcEnv.OIDC_CLIENT_ID === "string" ? oidcEnv.OIDC_CLIENT_ID.trim() : "";
+  const clientSecret = typeof oidcEnv.OIDC_CLIENT_SECRET === "string" ? oidcEnv.OIDC_CLIENT_SECRET : "";
+  const scope = typeof oidcEnv.OIDC_SCOPE === "string" && oidcEnv.OIDC_SCOPE.trim()
+    ? oidcEnv.OIDC_SCOPE.trim() : "openid profile email roles";
+  const providerName = typeof oidcEnv.OIDC_PROVIDER_NAME === "string" && oidcEnv.OIDC_PROVIDER_NAME.trim()
+    ? oidcEnv.OIDC_PROVIDER_NAME.trim() : "SSO";
+  const adminSubjects = authList(oidcEnv.OIDC_ADMIN_SUBJECTS, "OIDC_ADMIN_SUBJECTS");
+  const adminRoleClaim = typeof oidcEnv.OIDC_ADMIN_ROLE_CLAIM === "string" ? oidcEnv.OIDC_ADMIN_ROLE_CLAIM.trim() : "";
+  const adminRoleValues = authList(oidcEnv.OIDC_ADMIN_ROLE_VALUES, "OIDC_ADMIN_ROLE_VALUES");
   const sessionTtlMs = authBoundedInt(env.AUTH_SESSION_TTL_MS, 12 * 60 * 60 * 1000,
     5 * 60 * 1000, 30 * 24 * 60 * 60 * 1000, "AUTH_SESSION_TTL_MS");
   const transactionTtlMs = authBoundedInt(env.AUTH_TRANSACTION_TTL_MS, 10 * 60 * 1000,
@@ -86,20 +92,15 @@ function authConfig(env) {
     throw new Error("OIDC_ADMIN_ROLE_CLAIM is invalid");
   }
   if (Boolean(adminRoleClaim) !== (adminRoleValues.length > 0)) {
-    if (adminRoleClaim || adminRoleValues.length) throw new Error("OIDC admin role claim and values must be configured together");
+    throw new Error("OIDC admin role claim and values must be configured together");
   }
+  // Saved drafts validate supplied endpoints even while SSO is off. Keep legacy env defaults.
+  const issuerParsed = (enabled || validateInactive) && issuer ? parseAuthUrl(issuer, "OIDC_ISSUER") : null;
   if (enabled) {
-    if (!publicUrl || !issuer || !clientId || !clientSecret) {
+    if (!publicUrl || !issuerParsed || !clientId || !clientSecret) {
       throw new Error("Enabled OIDC requires PUBLIC_URL, OIDC_ISSUER, OIDC_CLIENT_ID, and OIDC_CLIENT_SECRET");
     }
-    const publicParsed = new URL(publicUrl);
-    let issuerParsed;
-    try { issuerParsed = new URL(issuer); } catch { throw new Error("OIDC_ISSUER is invalid"); }
-    if (issuerParsed.username || issuerParsed.password || issuerParsed.search || issuerParsed.hash
-      || !["https:", "http:"].includes(issuerParsed.protocol) || /[\u0000-\u0020\u007f]/.test(issuer)) {
-      throw new Error("OIDC_ISSUER is invalid");
-    }
-    if (publicParsed.protocol !== "https:" || issuerParsed.protocol !== "https:") {
+    if (!publicUrl.startsWith("https://") || issuerParsed.protocol !== "https:") {
       throw new Error("Enabled OIDC requires HTTPS PUBLIC_URL and OIDC_ISSUER");
     }
     if (clientId.length > 1024 || clientSecret.length > 4096
@@ -126,7 +127,7 @@ function authConfig(env) {
  * Runtime configuration from the environment. Defaults keep the server private
  * to this machine; Docker sets HOST=0.0.0.0 and publishes the port on 127.0.0.1.
  */
-export function loadConfig(env = process.env, argv = process.argv.slice(2)) {
+export function loadConfig(env = process.env, argv = process.argv.slice(2), { ignoreOidcEnvironment = false } = {}) {
   const portArg = argv.find((item) => item.startsWith("--port="))?.slice(7)
     ?? (argv.includes("--port") ? argv[argv.indexOf("--port") + 1] : undefined);
   const dataDir = path.resolve(env.DATA_DIR || path.join(ROOT, "data"));
@@ -146,6 +147,6 @@ export function loadConfig(env = process.env, argv = process.argv.slice(2)) {
     // Background renewal sweep interval.
     renewIntervalMinutes: intFrom(env.RENEW_INTERVAL_MINUTES, 10, 1, 720),
     requestTimeoutMs: intFrom(env.REQUEST_TIMEOUT_MS, 20000, 2000, 120000),
-    auth: authConfig(env),
+    auth: authConfig(env, { ignoreOidcEnvironment }),
   };
 }
