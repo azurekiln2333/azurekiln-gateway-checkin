@@ -401,8 +401,13 @@ export class Engine {
         if (!this.store.hasSecret(account, "accessToken") && !this.store.hasSecret(account, "cookies")) return account;
         const day = dayKey(Date.now(), this.store.settings.timezone);
         const binding = this.checkinBinding(account);
-        if (account.dailyAttempt?.day === day && account.dailyAttempt.binding === binding) return account;
-        account.dailyAttempt = { day, binding };
+        const resetAt = Date.parse(account.status?.nextResetAt || "");
+        const previous = account.dailyAttempt;
+        // Only a reset after the last attempt can reopen the same scheduling day.
+        const crossedReset = resetAt > Date.parse(account.statusAt || "") && resetAt <= Date.now()
+          && resetAt > (previous?.at ?? 0);
+        if (previous?.day === day && previous.binding === binding && !crossedReset) return account;
+        account.dailyAttempt = { day, binding, at: Date.now() };
       }
       const ctx = this.context(account);
       const adapter = this.adapter(ctx.site);
