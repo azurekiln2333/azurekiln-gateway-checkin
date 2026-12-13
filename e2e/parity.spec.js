@@ -1,7 +1,30 @@
 import { test, expect } from "./fixtures.js";
-import { PASSWORD, TOTP_SECRET } from "./test-data.js";
+import { PASSWORD, TOTP_SECRET, UPSTREAMS } from "./test-data.js";
 import { totp } from "../server/totp.js";
 import { accountCard, addSite, addSub2Account } from "./helpers.js";
+
+// The account dialog only offers Cancel and Save since 2026-12-13, so the two
+// legacy one-off flows (query / single check-in) are exercised at the same HTTP
+// boundary the removed buttons used: POST /api/accounts/preview and
+// POST /api/accounts/checkin-once, against the loopback mock upstream.
+async function addSiteAndCloseDialog(page, gateway) {
+  await addSite(page, gateway);
+  await page.getByRole("dialog", { name: "添加账号", exact: true })
+    .getByRole("button", { name: "关闭", exact: true }).click();
+}
+async function stateOf(request) {
+  const response = await request.get("/api/state");
+  expect(response.ok()).toBeTruthy();
+  return response.json();
+}
+async function siteIdOf(request, baseUrl) {
+  const site = (await stateOf(request)).sites.find((entry) => entry.baseUrl === baseUrl);
+  expect(site, `the ${baseUrl} site exists`).toBeTruthy();
+  return site.id;
+}
+function oneOff(request, path, body) {
+  return request.post(path, { data: body });
+}
 
 // The previous page kept accounts in this browser. Upgrading must offer to move
 // them to the server instead of silently losing them.
@@ -85,47 +108,86 @@ test("旧浏览器账号导入失败时保留本地副本", async ({ page }) => 
 });
 
 // Credentials can be checked and checked in before anything is written to disk.
-test("仅查询不保存时账号不会出现在列表里", async ({ page }) => {
-  await addSite(page, "newapi");
-  const dialog = page.getByRole("dialog", { name: "添加账号", exact: true });
-  await dialog.getByLabel("用户名").fill("bob");
-  await dialog.locator("#acc-pass").fill(PASSWORD);
-  await dialog.getByLabel(/备注/).fill("临时查询账号");
-  await dialog.getByRole("button", { name: "仅查询，不保存", exact: true }).click();
-  await expect(dialog).toContainText("临时查询成功（未保存任何内容）");
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
-  await expect(dialog).toBeHidden();
+// The dialog entry is gone, so the same preview endpoint is called directly.
+test("仅查询不保存时账号不会出现在列表里", async ({ page, request }) => {
+  await addSiteAndCloseDialog(page, "newapi");
+  const siteId = await siteIdOf(request, UPSTREAMS.newapi.url);
+  const before = await stateOf(request);
+  const response = await oneOff(request, "/api/accounts/preview", {
+    siteId, authMode: "password", username: "bob", password: PASSWORD, label: "临时查询账号",
+    schedule: { enabled: false, time: "08:05", jitter: 0 },
+  });
+  expect(response.status()).toBe(200);
+  const preview = await response.json();
+  expect(preview).toMatchObject({ ok: true });
+  expect(preview.message).toContain("查询成功");
+  expect(preview.status).toMatchObject({ checkedIn: false });
+  expect(JSON.stringify(preview)).not.toContain(PASSWORD);
+  // Nothing was written: same account and activity lists, no transient id leak.
+  const after = await stateOf(request);
+  expect(after.accounts).toEqual(before.accounts);
+  expect(after.activity).toEqual(before.activity);
+  expect(after.accounts).toHaveLength(0);
+  expect(JSON.stringify(after)).not.toContain(PASSWORD);
   await expect(accountCard(page, "临时查询账号")).toHaveCount(0);
 });
 
 // The legacy page also allowed a single check-in without storing the account.
-test("临时签到一次后账号仍不会出现在列表里", async ({ page }) => {
-  await addSite(page, "newapi");
-  const dialog = page.getByRole("dialog", { name: "添加账号", exact: true });
-  await dialog.getByLabel("用户名").fill("alice");
-  await dialog.locator("#acc-pass").fill(PASSWORD);
-  await dialog.getByLabel(/备注/).fill("临时签到账号");
-  await dialog.getByRole("button", { name: "签到一次，不保存", exact: true }).click();
-  await expect(dialog).toContainText("临时签到成功（未保存任何内容）");
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
-  await expect(dialog).toBeHidden();
+test("临时签到一次后账号仍不会出现在列表里", async ({ page, request }) => {
+  await addSiteAndCloseDialog(page, "newapi");
+  const siteId = await siteIdOf(request, UPSTREAMS.newapi.url);
+  const before = await stateOf(request);
+  const response = await oneOff(request, "/api/accounts/checkin-once", {
+    siteId, authMode: "password", username: "alice", password: PASSWORD, label: "临时签到账号",
+    schedule: { enabled: false, time: "08:05", jitter: 0 },
+  });
+  expect(response.status()).toBe(200);
+  const checked = await response.json();
+  expect(checked).toMatchObject({ ok: true, status: { checkedIn: true, canCheckin: false } });
+  expect(checked.message).toContain("签到成功");
+  expect(Date.parse(checked.checkedInAt)).not.toBeNaN();
+  expect(JSON.stringify(checked)).not.toContain(PASSWORD);
+  const after = await stateOf(request);
+  expect(after.accounts).toEqual(before.accounts);
+  expect(after.activity).toEqual(before.activity);
+  expect(after.accounts).toHaveLength(0);
   await expect(accountCard(page, "临时签到账号")).toHaveCount(0);
 });
 
-test("未保存账号在同一弹窗内完成2FA后继续临时签到", async ({ page }) => {
-  await addSite(page, "sub2api");
-  const dialog = page.getByRole("dialog", { name: "添加账号", exact: true });
-  await dialog.getByLabel("邮箱").fill("alice@example.test");
-  await dialog.locator("#acc-pass").fill(PASSWORD);
-  await dialog.getByLabel(/备注/).fill("不保存的2FA账号");
-  await dialog.getByRole("button", { name: "签到一次，不保存", exact: true }).click();
-  await expect(dialog).toContainText("临时签到未完成（未保存任何内容）");
-  await expect(dialog).not.toContainText("账号已保存");
-  await dialog.getByLabel("验证码或恢复码", { exact: true }).fill(totp(TOTP_SECRET));
-  await dialog.getByRole("button", { name: "验证并继续", exact: true }).click();
-  await expect(dialog).toContainText("临时签到成功（未保存任何内容）");
-  await expect(dialog.getByLabel("验证码或恢复码", { exact: true })).toBeHidden();
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+// The same throwaway context answers 2FA with the caller's code and stores nothing.
+test("未保存账号在单次请求内完成2FA后继续临时查询", async ({ page, request }) => {
+  await addSiteAndCloseDialog(page, "sub2api");
+  const siteId = await siteIdOf(request, UPSTREAMS.sub2api.url);
+  const before = await stateOf(request);
+  const body = { siteId, authMode: "password", username: "alice@example.test", password: PASSWORD,
+    label: "不保存的2FA账号", schedule: { enabled: false, time: "08:05", jitter: 0 } };
+
+  // Step 1 keeps the pending 2FA challenge inside the bounded one-off context.
+  const loggedIn = await oneOff(request, "/api/accounts/preview", body);
+  expect(loggedIn.status()).toBe(200);
+  const challenge = await loggedIn.json();
+  expect(challenge).toMatchObject({ ok: false, needCode: true });
+  expect(challenge.status ?? null).toBeNull();
+  expect(JSON.stringify(challenge)).not.toContain(PASSWORD);
+  // The one-off path never reports a saved account.
+  expect(challenge.account).toBeUndefined();
+
+  // Step 2 sends one code on a later request and resumes the same challenge.
+  const verified = await oneOff(request, "/api/accounts/preview", { ...body, code: totp(TOTP_SECRET) });
+  expect(verified.status()).toBe(200);
+  const result = await verified.json();
+  expect(result).toMatchObject({ ok: true, needCode: false });
+  expect(result.message).toContain("查询成功");
+  expect(result.status).toMatchObject({ checkedIn: false });
+
+  // No code, password or account survives the request.
+  const after = await stateOf(request);
+  expect(after.accounts).toEqual(before.accounts);
+  expect(after.activity).toEqual(before.activity);
+  expect(after.accounts).toHaveLength(0);
+  const leaked = JSON.stringify(after);
+  expect(leaked).not.toContain(PASSWORD);
+  expect(leaked).not.toContain(totp(TOTP_SECRET));
   await expect(accountCard(page, "不保存的2FA账号")).toHaveCount(0);
 });
 
