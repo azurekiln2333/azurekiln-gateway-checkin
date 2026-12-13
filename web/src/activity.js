@@ -28,12 +28,17 @@ export function activityItems({ accounts = [], sites = [], activity = [], batch 
   }
   for (const result of results) {
     const { accountId, siteId, at } = result;
+    const ok = result.result === "success" || result.result === "already";
     let item = byAccount.get(accountId);
     if (!item || item.siteId !== siteId || item.at > at) {
       // The state endpoint returns only the latest 60 events, even for larger batches.
       item = { id: `batch:${batch.startedAt}:${accountId}`, kind: "checkin", at, accountId, siteId,
-        message: `批量：${result.message}`, ok: result.result === "success" || result.result === "already" };
+        message: `批量：${result.message}`, ok };
       items.push(item);
+    } else if (item.ok !== ok) {
+      // A save can fail after the activity has already recorded success.
+      item.message = `批量：${result.message}`;
+      item.ok = ok;
     }
     Object.assign(item, {
       name: result.label || result.currentLabel || item.name || "账号",
