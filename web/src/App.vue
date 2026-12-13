@@ -354,8 +354,6 @@ onMounted(async () => {
         <PanelIdentity v-if="state.meta?.currentUser" />
         <button class="btn ghost" type="button" aria-label="导入 / 导出" title="导入与导出" :disabled="state.workspaceChanging" @click="transferOpen = true"><Icon name="server" /><span class="hide-sm">导入 / 导出</span></button>
         <button class="btn ghost" type="button" aria-label="设置" title="设置" :disabled="state.workspaceChanging" @click="settingsOpen = true"><Icon name="settings" /><span class="hide-sm">设置</span></button>
-        <button class="btn" type="button" aria-label="添加站点" title="添加站点" :disabled="state.workspaceChanging" @click="openSite()"><Icon name="globe" /><span class="hide-sm">添加站点</span></button>
-        <button class="btn primary" type="button" :disabled="state.workspaceChanging" @click="openAccount()"><Icon name="plus" />添加账号</button>
       </div>
     </header>
 
@@ -405,10 +403,13 @@ onMounted(async () => {
             <button type="button" :class="{ active: filter === 'pending' }" :aria-pressed="filter === 'pending'" @click="filter = 'pending'">未签到</button>
             <button type="button" :class="{ active: filter === 'scheduled' }" :aria-pressed="filter === 'scheduled'" @click="filter = 'scheduled'">定时</button>
           </div>
-          <label class="search">
-            <Icon name="search" />
-            <input v-model="query" class="input" type="search" placeholder="搜索账号" aria-label="搜索账号" />
-          </label>
+          <div class="toolbar-add">
+            <label class="search">
+              <Icon name="search" />
+              <input v-model="query" class="input" type="search" placeholder="搜索账号" aria-label="搜索账号" />
+            </label>
+            <button class="btn primary" type="button" :disabled="state.workspaceChanging" @click="openAccount()"><Icon name="plus" />添加账号</button>
+          </div>
         </div>
 
         <div class="workspace-content">
