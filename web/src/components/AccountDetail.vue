@@ -1,10 +1,10 @@
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import BaseModal from "./BaseModal.vue";
 import ActivityEntry from "./ActivityEntry.vue";
 import Icon from "./Icon.vue";
 import { post } from "../api.js";
-import { state, siteOf, replaceAccount, toast, freshStatus, displayStatus } from "../state.js";
+import { state, siteOf, replaceAccount, toast, panelNow, displayStatus } from "../state.js";
 import {
   GATEWAY_LABEL, dayKey, daysInMonth, firstWeekday, fromNow, stamp,
 } from "../format.js";
@@ -23,7 +23,7 @@ const title = computed(() => props.account.label
 
 // Use the same period as the account card, independently of calendar history.
 const status = computed(() => displayStatus(props.account));
-const monthKey = computed(() => dayKey(Date.now(), tz.value).slice(0, 7));
+const monthKey = computed(() => dayKey(panelNow(), tz.value).slice(0, 7));
 
 const RENEW_TEXT = {
   refresh: "Refresh Token 自动续期",
@@ -44,7 +44,7 @@ const credential = computed(() => {
 
 const checkedDays = computed(() => new Set((props.account.checkins || []).map((item) => item.day)));
 const monthRecords = computed(() => new Map((props.account.status?.monthRecords || []).map((item) => [item.date, item])));
-const today = computed(() => dayKey(Date.now(), tz.value));
+const today = computed(() => dayKey(panelNow(), tz.value));
 
 /**
  * The calendar merges both sources: our own confirmed timeline and the month the
@@ -79,13 +79,10 @@ const calendar = computed(() => {
 
 const recentCount = computed(() => {
   const days = new Set(checkedDays.value);
-  const since = dayKey(Date.now() - 29 * 86400000, tz.value);
+  const since = dayKey(panelNow() - 29 * 86400000, tz.value);
   for (const date of monthRecords.value.keys()) if (date >= since && date <= today.value) days.add(date);
   return days.size;
 });
-
-// Recheck on open without clearing the last confirmed result during the request.
-watch(() => props.account.id, () => { if (!freshStatus(props.account) || !status.value) emit("status", { automatic: true }); }, { immediate: true });
 
 const timeline = computed(() => (props.account.history || []).slice(0, 20).map((item) => ({
   ...item,

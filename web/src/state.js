@@ -23,11 +23,18 @@ let toastSeq = 0;
 let lastBatchRunning = false;
 let batchListener = null;
 let refreshSequence = 0;
+const clock = reactive({ offset: 0 });
+
+// Account timestamps and the panel day belong to the server clock.
+export function panelNow() {
+  return Date.now() + clock.offset;
+}
 
 /** Clear before a boundary request; no previous workspace survives a slow response. */
 export function clearWorkspace() {
   invalidateRequests();
   refreshSequence += 1;
+  clock.offset = 0;
   state.contextVersion += 1;
   state.settings = { timezone: "Asia/Shanghai" };
   state.sites = [];
@@ -85,11 +92,15 @@ export function dismissToast(id) {
 export async function refresh() {
   const sequence = ++refreshSequence;
   try {
+    const started = Date.now();
     const data = await api("/api/state");
     if (sequence !== refreshSequence) return;
     const oldWorkspace = state.meta?.workspace?.id;
     if ((oldWorkspace && oldWorkspace !== data.meta?.workspace?.id)
       || (data.meta?.authRequired && !data.meta?.authed && state.meta?.authed)) clearWorkspace();
+    const serverTime = Date.parse(data.meta?.now || "");
+    const received = Date.now();
+    clock.offset = Number.isFinite(serverTime) ? Math.round(serverTime - (started + received) / 2) : 0;
     state.meta = data.meta;
     if (data.meta?.authRequired && !data.meta?.authed) {
       state.loadError = "";
@@ -146,6 +157,8 @@ export function pollSoon() {
 
 export function replaceAccount(account) {
   if (!account) return;
+  // A snapshot requested before this action can no longer replace its result.
+  refreshSequence += 1;
   const index = state.accounts.findIndex((item) => item.id === account.id);
   if (index >= 0) state.accounts.splice(index, 1, account);
   else state.accounts.push(account);
@@ -167,7 +180,7 @@ export function siteOf(account) {
 }
 
 /** A real upstream reset is authoritative; unknown site clocks use a short cache. */
-export function freshStatus(account, now = Date.now()) {
+export function freshStatus(account, now = panelNow()) {
   const status = account.status;
   const readAt = Date.parse(account.statusAt || "");
   if (!status || !Number.isFinite(readAt) || now < readAt) return null;
@@ -178,9 +191,8 @@ export function freshStatus(account, now = Date.now()) {
   return now - readAt < 60000 ? status : null;
 }
 
-/** Keep the latest observation visible for the same period used by scheduled check-ins.
- * The shorter freshStatus window only decides whether opening details needs a new read. */
-export function displayStatus(account, now = Date.now()) {
+/** Keep the latest observation visible for the same period used by scheduled check-ins. */
+export function displayStatus(account, now = panelNow()) {
   const { status, statusAt } = account;
   const readAt = Date.parse(statusAt || "");
   if (!status || !Number.isFinite(readAt) || !Number.isFinite(now) || now < readAt) return null;
@@ -190,7 +202,7 @@ export function displayStatus(account, now = Date.now()) {
   return dayKey(readAt, timezone) === dayKey(now, timezone) ? status : null;
 }
 
-export function checkedToday(account, now = Date.now()) {
+export function checkedToday(account, now = panelNow()) {
   return displayStatus(account, now)?.checkedIn === true;
 }
 
