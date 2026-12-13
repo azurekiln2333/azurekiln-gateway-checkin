@@ -392,9 +392,18 @@ export class Engine {
     return valid;
   }
 
-  async status(accountId) {
+  async status(accountId, { daily = false } = {}) {
     return this.exclusive(accountId, async () => {
       const account = this.require(accountId);
+      if (daily) {
+        if (account.enabled === false || account.attention || account.needCode || account.needTurnstile
+          || this.livePending(account.id) || this.currentStatus(account) || this.checkedInForBackground(account)) return account;
+        if (!this.store.hasSecret(account, "accessToken") && !this.store.hasSecret(account, "cookies")) return account;
+        const day = dayKey(Date.now(), this.store.settings.timezone);
+        const binding = this.checkinBinding(account);
+        if (account.dailyAttempt?.day === day && account.dailyAttempt.binding === binding) return account;
+        account.dailyAttempt = { day, binding };
+      }
       const ctx = this.context(account);
       const adapter = this.adapter(ctx.site);
       try {
@@ -596,7 +605,12 @@ export class Engine {
       await this.authed(ctx, adapter, () => adapter.identify(ctx), { code });
       await this.readStatus(account, ctx, adapter).catch((error) => {
         if (error.code === "STORE_WRITE_FAILED" || error.kind === "auth" || error.kind === "attention") throw error;
-        account.status = null;
+        const identity = { userId: ctx.session.userId, email: ctx.session.email, username: ctx.session.username };
+        if (account.checkinCache?.binding !== this.checkinBinding(account, identity)) {
+          account.status = null;
+          account.statusAt = null;
+          delete account.checkinCache;
+        }
       });
       this.clearAttention(account);
       const who = ctx.session.email || ctx.session.username || (ctx.session.userId ? `ID ${ctx.session.userId}` : "");
@@ -634,6 +648,16 @@ export class Engine {
         await this.renew(account.id);
       } catch (error) {
         this.log.warn?.(`[renew] ${account.id}: ${error.message}`);
+      }
+    }
+    // Recheck eligibility under the account lock, including after a manual action.
+    for (const account of [...this.store.accounts]) {
+      if (account.enabled === false || this.isBusy(account.id) || !this.store.site(account.siteId)) continue;
+      try {
+        await this.status(account.id, { daily: true });
+      } catch (error) {
+        if (error.code === "STORE_WRITE_FAILED") throw error;
+        this.log.warn?.(`[daily-status] ${account.id}: ${error.message}`);
       }
     }
     await this.store.save();

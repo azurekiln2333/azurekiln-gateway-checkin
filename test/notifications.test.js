@@ -990,17 +990,17 @@ test("failed daily captures cannot leak through an unrelated save, reload or sum
       }
       return rename(...args);
     });
-    const readStatus = h.app.engine.readStatus.bind(h.app.engine);
-    const statusMock = t.mock.method(h.app.engine, "readStatus", async (account, ctx, adapter) => {
-      const status = await readStatus(account, ctx, adapter);
+    const authed = h.app.engine.authed.bind(h.app.engine);
+    const rotation = t.mock.method(h.app.engine, "authed", async (ctx, ...args) => {
+      const result = await authed(ctx, ...args);
       ctx.session.accessToken = "synthetic-rotated-credential";
-      return status;
+      return result;
     });
     try {
       await assert.rejects(h.app.engine.checkin(entry.id, "schedule"), { code: "STORE_WRITE_FAILED" });
     } finally {
       renameMock.mock.restore();
-      statusMock.mock.restore();
+      rotation.mock.restore();
     }
     assert.equal(failed, true);
     assert.equal(pending.notifications.daily["2026-12-08"][entry.id].result, "success");
