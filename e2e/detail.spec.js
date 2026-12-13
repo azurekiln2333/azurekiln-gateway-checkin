@@ -19,14 +19,45 @@ test("账号详情抽屉显示签到日历、时间线和凭证详情", async ({
   await expect(drawer).toContainText("账号详情");
   await expect(drawer.locator(".calendar")).toBeVisible();
   await expect(drawer.locator(".calendar-cell.checked")).toHaveCount(1);
-  await expect(drawer.locator(".timeline li").first()).toContainText("签到");
-  const event = drawer.locator(".timeline li").first().getByRole("button");
+  const timeline = drawer.locator("ul.timeline");
+  await expect(timeline).toHaveCount(1);
+  await expect(timeline.locator("ul")).toHaveCount(0);
+  await expect(timeline.locator("li").first()).toContainText("签到");
+  const entries = timeline.locator("li > .activity-entry");
+  await expect(entries).not.toHaveCount(0);
+  const heights = await entries.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height));
+  expect(heights.every((height) => height === 72)).toBe(true);
+  expect(new Set(heights).size).toBe(1);
+  const event = entries.first();
+  const line = event.locator(".line");
+  await expect(line).toHaveCSS("height", "20px");
+  await expect(line).toHaveCSS("overflow", "hidden");
+  await expect(line).toHaveCSS("text-overflow", "ellipsis");
+  await expect(line).toHaveCSS("white-space", "nowrap");
+  const summary = await line.innerText();
+  const message = summary.replace(/^[^·]+ · /, "");
+
+  // Keyboard and pointer open the same complete history record without replacing the drawer.
   await event.press("Enter");
   const record = page.getByRole("dialog", { name: "动态详情", exact: true });
+  await expect(record.locator(".entry-message")).toHaveText(message);
   await expect(record).toContainText("签到成功");
+  await expect(record).toContainText("详情账号");
+  await expect(drawer).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(record).toHaveCount(0);
+  await expect(drawer).toBeVisible();
   await expect(event).toBeFocused();
+
+  await event.click();
+  await expect(record.locator(".entry-message")).toHaveText(message);
+  await expect(record).toContainText("签到成功");
+  await expect(drawer).toBeVisible();
+  await record.getByLabel("关闭", { exact: true }).click();
+  await expect(record).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  await expect(event).toBeFocused();
+
   await expect(drawer).toContainText("凭证详情");
   await expect(drawer).toContainText("到期时间");
   await expect(drawer).toContainText("上次续期");
