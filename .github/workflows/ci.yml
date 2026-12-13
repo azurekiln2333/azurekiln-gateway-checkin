@@ -135,7 +135,7 @@ jobs:
           # Password and SSO modes share the panel's protected health route.
           docker run -d --name gateway-panel-ci "${probe_options[@]}" \
             -e ADMIN_PASSWORD=ci-only gateway-checkin:ci
-          curl -fsS --retry-connrefused --retry 6 --retry-delay 1 \
+          curl -fsS --retry-all-errors --retry 10 --retry-delay 1 \
             http://127.0.0.1:8765/api/auth/config > /dev/null
           status=$(curl -sS -o "$RUNNER_TEMP/panel-health.json" -w '%{http_code}' http://127.0.0.1:8765/api/health)
           echo "Panel health without a session returned HTTP $status"
