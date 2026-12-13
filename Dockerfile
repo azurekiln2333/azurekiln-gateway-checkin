@@ -24,6 +24,17 @@ RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME ["/data"]
 EXPOSE 8765
+# Anonymous panels answer /api/health with 200. Panel mode protects it with the session
+# cookie, so a 401 whose body is { error: { code: "AUTH_REQUIRED" } } is the expected
+# login gate. Redirects, any other status and malformed or non-JSON 401 bodies fail.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8765)+'/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+  CMD node -e "const endpoint = 'http://127.0.0.1:' + (process.env.PORT || 8765) + '/api/health'; \
+const probe = async () => { \
+  const response = await fetch(endpoint, { redirect: 'manual' }); \
+  if (response.status === 200) return true; \
+  if (response.status !== 401) return false; \
+  const body = await response.json().catch(() => null); \
+  return Boolean(body && body.error && body.error.code === 'AUTH_REQUIRED'); \
+}; \
+probe().then((healthy) => process.exit(healthy ? 0 : 1), () => process.exit(1))"
 CMD ["node", "server/index.js"]
