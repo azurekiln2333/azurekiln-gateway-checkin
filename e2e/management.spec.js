@@ -71,7 +71,7 @@ test("搜索和筛选只显示符合条件的账号", async ({ page }) => {
   await dialog.getByLabel(/2FA 密钥/).fill("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
   await dialog.locator("label.switch").click();
   await dialog.getByLabel(/备注/).fill("其他账号");
-  await dialog.getByRole("button", { name: "保存并验证", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(dialog).toBeHidden();
   await page.getByLabel("搜索账号").fill("搜索目标");
   await expect(page.getByRole("article")).toHaveCount(1);
@@ -93,7 +93,7 @@ test("全部签到显示每个账号进度和完成提示", async ({ page, reque
   await dialog.locator("#acc-pass").fill("e2e-only-password");
   await dialog.getByLabel(/2FA 密钥/).fill("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
   await dialog.getByLabel(/备注/).fill("批量已签到");
-  await dialog.getByRole("button", { name: "保存并验证", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(dialog).toBeHidden();
   await control(request, "sub2api", { username: "bob", checkedIn: true });
   await page.getByRole("button", { name: "全部签到", exact: true }).click();

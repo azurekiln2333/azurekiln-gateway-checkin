@@ -24,7 +24,7 @@ for (const [name, username] of [["spaces", "   "], ["padded", "  legacy user  "]
     await openAccountMenu(card);
     await card.getByRole("menuitem", { name: "编辑账号", exact: true }).click();
     const editor = page.getByRole("dialog", { name: "编辑账号", exact: true });
-    await expect(editor.getByLabel("用户名", { exact: true })).toHaveValue(username);
+    await expect(editor.getByLabel("用户名/邮箱", { exact: true })).toHaveValue(username);
     await editor.getByLabel(/备注/).fill(`新备注-${name}`);
     await editor.getByRole("button", { name: "保存", exact: true }).click();
     await expect(editor).toBeHidden();

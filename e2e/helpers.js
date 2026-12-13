@@ -47,7 +47,7 @@ export async function addAccount(page, gateway, {
   if (!schedule) await dialog.getByText("每天自动签到", { exact: true }).click();
   if (schedule) await dialog.getByLabel("签到时间").fill(time);
   await dialog.getByLabel(/备注/).fill(label);
-  await dialog.getByRole("button", { name: "保存并验证", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(dialog).toBeHidden();
   return page.getByRole("article").filter({ hasText: label });
 }

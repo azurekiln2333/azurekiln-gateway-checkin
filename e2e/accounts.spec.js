@@ -58,7 +58,7 @@ test("未填写 2FA 密钥时弹出验证码对话框并完成登录", async ({ 
   await dialog.getByLabel("邮箱").fill("alice@example.test");
   await dialog.locator("#acc-pass").fill(PASSWORD);
   await dialog.getByLabel(/备注/).fill("人工验证码账号");
-  await dialog.getByRole("button", { name: "保存并验证", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(dialog).toBeHidden();
   const codeDialog = page.getByRole("dialog", { name: "两步验证", exact: true });
   await expect(codeDialog).toBeVisible();
