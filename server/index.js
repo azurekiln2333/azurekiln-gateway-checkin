@@ -1253,10 +1253,12 @@ export function createApp(options = {}) {
 }
 
 async function main() {
-  const config = loadConfig();
+  const runtimeConfig = loadConfig(process.env, process.argv.slice(2), { ignoreOidcEnvironment: true });
+  const hasSavedSsoSettings = ssoSettingsExist(runtimeConfig.dataDir);
+  const config = hasSavedSsoSettings ? runtimeConfig : loadConfig();
   let panel = null;
   let app;
-  if (config.adminPassword || config.auth?.oidc?.enabled || ssoSettingsExist(config.dataDir)) {
+  if (config.adminPassword || config.auth?.oidc?.enabled || hasSavedSsoSettings) {
     const { createPanel } = await import("./panel.js");
     panel = await createPanel({ config });
   } else {
