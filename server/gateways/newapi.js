@@ -112,6 +112,14 @@ async function call(ctx, method, path, { body, refresh = false, timeoutMs = ctx.
   }
 }
 
+// Only inspect a bounded prefix. Never put a site's HTML into logs or the panel.
+function htmlPage(res) {
+  const type = res.headers.get("content-type") || "";
+  const prefix = res.text.slice(0, 2048).trimStart();
+  return /^(?:<\?xml[\s\S]{0,200}?\?>\s*)?<(!doctype\s+html[\s>]|html[\s>])/i.test(prefix)
+    || (/^(?:text\/html|application\/xhtml\+xml)\s*(?:;|$)/i.test(type) && /<html[\s>]/i.test(prefix));
+}
+
 /** Unwrap {success:true,data}; map failures to GatewayError kinds. */
 function unwrap(res, fallback) {
   const { status, data } = res;
@@ -122,6 +130,9 @@ function unwrap(res, fallback) {
   if (status === 429 || status >= 500) throw new GatewayError("transient", message, { raw });
   if (!data) {
     if (status === 404) throw new GatewayError("missing", `${fallback}：站点没有这个接口（HTTP 404）`);
+    if (htmlPage(res)) {
+      throw new GatewayError("upstream", `${fallback}：站点返回了 HTML 页面（HTTP ${status}），请在浏览器中确认站点是否要求登录或验证`, { status });
+    }
     throw new GatewayError("upstream", `${fallback}：站点没有返回 JSON（HTTP ${status}）`);
   }
   if (/未登录|access token|not logged|无权进行此操作|New-Api-User/i.test(raw)) {
