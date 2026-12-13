@@ -9,13 +9,7 @@ const STORAGE_FIELDS = new Set([
   "enabled", "publicUrl", "issuer", "clientId", "clientSecret", "scope", "providerName",
   "mode", "adminSubjects", "adminRoleClaim", "adminRoleValues", "passwordEnabled",
 ]);
-const loadedAuth = new WeakMap();
-
 const READ_ONLY_FIELDS = new Set(["passwordConfigured", "canDisablePassword", "hasClientSecret"]);
-const WRITABLE_FIELDS = new Set([
-  "enabled", "publicUrl", "issuer", "clientId", "scope", "providerName", "mode",
-  "adminSubjects", "adminRoleClaim", "adminRoleValues", "clientSecret", "passwordEnabled",
-]);
 
 function invalid(message) {
   const error = new Error(message);
@@ -46,10 +40,6 @@ function listValue(value, name) {
     throw invalid(`${name} 无效`);
   }
   return value.join(",");
-}
-
-function activeAuth(config) {
-  return loadedAuth.get(config) || config.auth;
 }
 
 function fieldsFromAuth(auth) {
@@ -129,7 +119,7 @@ export function ssoSettingsExist(dataDir) {
 
 export function buildSsoSettings(config, patch) {
   if (!isPlainObject(patch)) throw invalid("SSO 配置格式无效");
-  const currentAuth = activeAuth(config);
+  const currentAuth = config.auth;
   const current = currentAuth.oidc;
   const fields = {
     issuer: "", clientId: "", clientSecret: "", scope: "", providerName: "",
@@ -139,8 +129,7 @@ export function buildSsoSettings(config, patch) {
   let providedSecret = "";
   for (const [key, value] of Object.entries(patch)) {
     if (READ_ONLY_FIELDS.has(key)) throw invalid("SSO 配置包含只读字段");
-    if (!WRITABLE_FIELDS.has(key)) throw invalid("SSO 配置包含未知字段");
-    if (value == null) continue;
+    if (!STORAGE_FIELDS.has(key)) throw invalid("SSO 配置包含未知字段");
     if (key === "clientSecret") providedSecret = textValue(value, 4096, "Client Secret").trim();
     else if (key === "publicUrl") fields[key] = textValue(value, 2048, "Public URL").trim();
     else fields[key] = value;
@@ -156,10 +145,7 @@ export function buildSsoSettings(config, patch) {
 
 export function loadSsoSettings(config, box) {
   const dataDir = config?.dataDir;
-  if (!dataDir || !ssoSettingsExist(dataDir)) {
-    if (config && config.auth) loadedAuth.set(config, config.auth);
-    return config?.auth;
-  }
+  if (!dataDir || !ssoSettingsExist(dataDir)) return config?.auth;
 
   let parsed;
   try {
@@ -179,9 +165,7 @@ export function loadSsoSettings(config, box) {
     throw invalid("SSO 密钥无法解密");
   }
   if (stored.passwordEnabled === true && !config.adminPassword) stored.passwordEnabled = false;
-  const auth = buildAuth(config, stored);
-  loadedAuth.set(config, auth);
-  return auth;
+  return buildAuth(config, stored);
 }
 
 export function saveSsoSettings(config, box, candidate) {
@@ -213,6 +197,5 @@ export function saveSsoSettings(config, box, candidate) {
     const dirFd = fs.openSync(dataDir, "r");
     try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
   } catch { /* best effort */ }
-  loadedAuth.set(config, auth);
   return auth;
 }
