@@ -25,6 +25,7 @@
   border-radius: var(--radius-lg);
   background: var(--panel);
   color: var(--text);
+  scrollbar-gutter: stable;
 }
 
 .modal.narrow { width: min(420px, 100%); }
@@ -76,6 +77,51 @@
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Every dialog scroll surface uses the same thin blue-gray scrollbar. */
+.modal,
+.modal * {
+  scrollbar-width: thin;
+  scrollbar-color: #93a5c0 transparent;
+}
+
+@media (prefers-color-scheme: dark) {
+  .modal,
+  .modal * { scrollbar-color: #55708c transparent; }
+}
+
+.modal::-webkit-scrollbar,
+.modal *::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.modal::-webkit-scrollbar-track,
+.modal *::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.modal::-webkit-scrollbar-thumb,
+.modal *::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: var(--radius-sm);
+  background: #93a5c0;
+  background-clip: padding-box;
+}
+
+.modal::-webkit-scrollbar-thumb:hover,
+.modal *::-webkit-scrollbar-thumb:hover {
+  background: #7489a8;
+  background-clip: padding-box;
+}
+
+@media (prefers-color-scheme: dark) {
+  .modal::-webkit-scrollbar-thumb,
+  .modal *::-webkit-scrollbar-thumb { background: #55708c; background-clip: padding-box; }
+
+  .modal::-webkit-scrollbar-thumb:hover,
+  .modal *::-webkit-scrollbar-thumb:hover { background: #6b8aa8; background-clip: padding-box; }
 }
 
 .modal-foot {
