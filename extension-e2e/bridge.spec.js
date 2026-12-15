@@ -213,6 +213,9 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       });
       const panel = await context.newPage();
       await panel.goto(server.url);
+      // The dialog reads state on mount, so wait for the site list before opening it.
+      const nav = panel.getByRole("navigation", { name: "站点", exact: true });
+      await expect(nav.getByText("Extension upstream", { exact: true })).toBeVisible();
       // Creation lives in the toolbar group since 2026-12-13; the empty state has
       // its own copy, so the toolbar is addressed structurally.
       await panel.locator(".toolbar-add").getByRole("button", { name: "添加账号", exact: true }).click();
@@ -275,8 +278,9 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       await bounded(upstream.getByRole("button", { name: "Complete synthetic owned widget" }).click({ timeout: 10000 }), "owned widget completion click");
       console.log("Hosted extension fixture: owned widget completion click returned");
       try {
-        // The answered retry saves one account and closes the dialog.
+        // The answered retry saves one account, closes the dialog and renders it.
         await expect(panel.getByRole("dialog", { name: /添加账号|编辑账号/ })).toBeHidden({ timeout: 10000 });
+        await expect(panel.getByRole("article")).toHaveCount(1, { timeout: 10000 });
         await expect(panel.locator("#gc-verification-request")).toHaveCount(0, { timeout: 10000 });
       } catch (error) {
         await logPopupStatus(approval, "upstream popup after failed panel continuation");
@@ -287,6 +291,7 @@ for (const origin of ["https://xingchiapi.com", "https://runanytime.hxi.me"]) {
       expect(server.app.store.accounts, "the approved login saves exactly one account").toHaveLength(1);
       expect(server.app.store.accounts[0]).toMatchObject({ siteId: server.site.id, username: identity, authMode: "password" });
       expect(server.app.store.accounts[0].needTurnstile).toBe(false);
+      expect(server.app.store.accounts[0].attention, "the approved answer clears the login attention").toBeNull();
       const persisted = JSON.stringify(server.app.store.state);
       expect(persisted).not.toContain(answer);
       expect(persisted).not.toContain("synthetic-fixture-password");
