@@ -1,16 +1,18 @@
 import { test, expect } from "./fixtures.js";
 import { PASSWORD, TOTP_SECRET, UPSTREAMS } from "./test-data.js";
 import { totp } from "../server/totp.js";
-import { accountCard, addSite, addSub2Account } from "./helpers.js";
+import { accountCard, addSite, addSub2Account, closeAccountDialog } from "./helpers.js";
 
 // The account dialog only offers Cancel and Save since 2026-12-13, so the two
 // legacy one-off flows (query / single check-in) are exercised at the same HTTP
 // boundary the removed buttons used: POST /api/accounts/preview and
-// POST /api/accounts/checkin-once, against the loopback mock upstream.
+// POST /api/accounts/checkin-once, against the loopback mock upstream. The site
+// itself is still created through the UI, and the auto-opened dialog is closed.
+// One APIRequestContext keeps its own ephemeral caller binding across calls, so a
+// pending 2FA challenge resumes exactly like it did from the removed dialog.
 async function addSiteAndCloseDialog(page, gateway) {
   await addSite(page, gateway);
-  await page.getByRole("dialog", { name: "添加账号", exact: true })
-    .getByRole("button", { name: "关闭", exact: true }).click();
+  await closeAccountDialog(page);
 }
 async function stateOf(request) {
   const response = await request.get("/api/state");
@@ -24,6 +26,12 @@ async function siteIdOf(request, baseUrl) {
 }
 function oneOff(request, path, body) {
   return request.post(path, { data: body });
+}
+// The one-off calls bypass the page, so reload before asserting on the card list.
+async function expectNoCard(page, label) {
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "还没有账号", exact: true })).toBeVisible();
+  await expect(accountCard(page, label)).toHaveCount(0);
 }
 
 // The previous page kept accounts in this browser. Upgrading must offer to move
@@ -42,7 +50,7 @@ test("旧浏览器里的账号可以一键导入服务端", async ({ page }) => 
     window.localStorage.setItem("gateway-checkin.accounts.v2", JSON.stringify(accounts));
   }, legacy);
   await page.reload();
-  await expect(page.getByRole("heading", { name: "网关签到", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "还没有账号", exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "导入与导出", exact: true });
@@ -129,7 +137,7 @@ test("仅查询不保存时账号不会出现在列表里", async ({ page, reque
   expect(after.activity).toEqual(before.activity);
   expect(after.accounts).toHaveLength(0);
   expect(JSON.stringify(after)).not.toContain(PASSWORD);
-  await expect(accountCard(page, "临时查询账号")).toHaveCount(0);
+  await expectNoCard(page, "临时查询账号");
 });
 
 // The legacy page also allowed a single check-in without storing the account.
@@ -151,44 +159,50 @@ test("临时签到一次后账号仍不会出现在列表里", async ({ page, re
   expect(after.accounts).toEqual(before.accounts);
   expect(after.activity).toEqual(before.activity);
   expect(after.accounts).toHaveLength(0);
-  await expect(accountCard(page, "临时签到账号")).toHaveCount(0);
+  await expectNoCard(page, "临时签到账号");
 });
 
-// The same throwaway context answers 2FA with the caller's code and stores nothing.
-test("未保存账号在单次请求内完成2FA后继续临时查询", async ({ page, request }) => {
+// The throwaway caller context answers 2FA with the caller's code and stores nothing.
+test("未保存账号完成2FA后继续临时签到", async ({ page, request }) => {
   await addSiteAndCloseDialog(page, "sub2api");
   const siteId = await siteIdOf(request, UPSTREAMS.sub2api.url);
   const before = await stateOf(request);
+  const code = totp(TOTP_SECRET);
   const body = { siteId, authMode: "password", username: "alice@example.test", password: PASSWORD,
     label: "不保存的2FA账号", schedule: { enabled: false, time: "08:05", jitter: 0 } };
 
   // Step 1 keeps the pending 2FA challenge inside the bounded one-off context.
-  const loggedIn = await oneOff(request, "/api/accounts/preview", body);
+  const loggedIn = await oneOff(request, "/api/accounts/checkin-once", body);
   expect(loggedIn.status()).toBe(200);
   const challenge = await loggedIn.json();
-  expect(challenge).toMatchObject({ ok: false, needCode: true });
-  expect(challenge.status ?? null).toBeNull();
+  expect(challenge).toMatchObject({ ok: false, needCode: true, status: null });
   expect(JSON.stringify(challenge)).not.toContain(PASSWORD);
   // The one-off path never reports a saved account.
   expect(challenge.account).toBeUndefined();
 
-  // Step 2 sends one code on a later request and resumes the same challenge.
-  const verified = await oneOff(request, "/api/accounts/preview", { ...body, code: totp(TOTP_SECRET) });
+  // Step 2 sends one code on a later call and resumes the same challenge.
+  const verified = await oneOff(request, "/api/accounts/checkin-once", { ...body, code });
   expect(verified.status()).toBe(200);
   const result = await verified.json();
-  expect(result).toMatchObject({ ok: true, needCode: false });
-  expect(result.message).toContain("查询成功");
-  expect(result.status).toMatchObject({ checkedIn: false });
+  expect(result).toMatchObject({ ok: true, needCode: false, status: { checkedIn: true, canCheckin: false } });
+  expect(result.message).toContain("签到成功");
+  expect(Date.parse(result.checkedInAt)).not.toBeNaN();
+  expect(JSON.stringify(result)).not.toContain(PASSWORD);
+  // The one-off path never reports a saved account, even after 2FA succeeds.
+  expect(result.account).toBeUndefined();
 
-  // No code, password or account survives the request.
+  // No code, password or account survives the request. A third call without a
+  // code must start a brand-new challenge instead of replaying the spent one.
   const after = await stateOf(request);
   expect(after.accounts).toEqual(before.accounts);
   expect(after.activity).toEqual(before.activity);
   expect(after.accounts).toHaveLength(0);
-  const leaked = JSON.stringify(after);
-  expect(leaked).not.toContain(PASSWORD);
-  expect(leaked).not.toContain(totp(TOTP_SECRET));
-  await expect(accountCard(page, "不保存的2FA账号")).toHaveCount(0);
+  expect(JSON.stringify(after)).not.toContain(PASSWORD);
+  expect(JSON.stringify(after)).not.toContain(code);
+  const again = await oneOff(request, "/api/accounts/checkin-once", body);
+  expect(again.status()).toBe(200);
+  expect(await again.json()).toMatchObject({ ok: false, needCode: true, status: null });
+  await expectNoCard(page, "不保存的2FA账号");
 });
 
 // The sidebar edit affordance must stay reachable on a narrow viewport.
