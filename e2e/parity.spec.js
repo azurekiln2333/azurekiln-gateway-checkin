@@ -50,7 +50,7 @@ test("旧浏览器里的账号可以一键导入服务端", async ({ page }) => 
     window.localStorage.setItem("gateway-checkin.accounts.v2", JSON.stringify(accounts));
   }, legacy);
   await page.reload();
-  await expect(page.getByRole("heading", { name: "还没有账号", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "欢迎使用网关签到", exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "导入与导出", exact: true });
