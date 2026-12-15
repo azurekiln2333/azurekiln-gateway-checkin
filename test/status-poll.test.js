@@ -30,3 +30,26 @@ test("an older poll cannot undo a manual refresh or check-in", async (t) => {
   await poll;
   assert.deepEqual(state.accounts.map(a => checkedToday(a)), [true, true]);
 });
+
+test("an action response corrects a slow clock before rendering the new status", async (t) => {
+  t.after(clearWorkspace);
+  const server = Date.parse("2026-12-13T16:00:00.000Z");
+  let local = server - 120000;
+  t.mock.method(Date, "now", () => local);
+  t.mock.method(globalThis, "fetch", async () => {
+    // Most of this round trip is spent receiving the initial snapshot.
+    local += 100;
+    return snapshot(server, [row("a", server, false), row("b", server)]);
+  });
+  await refresh();
+  local += 100;
+  const confirmed = row("a", server + 200);
+  const responseTime = new Date(server + 201).toISOString();
+  replaceAccount(confirmed, responseTime);
+  assert.deepEqual(state.accounts.map(account => checkedToday(account)), [true, true]);
+  assert.equal(checkedToday(row("future", server + 5000)), false);
+  replaceAccount(row("b", server + 50), new Date(server + 60).toISOString());
+  assert.equal(checkedToday(state.accounts[0]), true, "a late response cannot roll back the clock");
+  local += 86400000;
+  assert.equal(checkedToday(state.accounts[0]), false);
+});
