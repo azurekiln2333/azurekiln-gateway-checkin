@@ -155,8 +155,12 @@ export function pollSoon() {
   }, 1200);
 }
 
-export function replaceAccount(account) {
+export function replaceAccount(account, serverNow) {
   if (!account) return;
+  // A snapshot's midpoint estimate can lag behind a just-completed action.
+  // Advance only from the server's response time, never an account's statusAt.
+  const sentAt = Date.parse(serverNow || "");
+  if (Number.isFinite(sentAt)) clock.offset = Math.max(clock.offset, sentAt - Date.now());
   // A snapshot requested before this action can no longer replace its result.
   refreshSequence += 1;
   const index = state.accounts.findIndex((item) => item.id === account.id);

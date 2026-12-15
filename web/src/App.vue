@@ -144,7 +144,7 @@ async function runSaved(account, action, { automatic = false } = {}) {
         const result = await post(`/api/accounts/${target.id}/${endpoint}`, body);
         body = {}; // A returned answer is never retained for another POST.
         controller.binding = operationBinding(result.account);
-        replaceAccount(result.account);
+        replaceAccount(result.account, result.serverNow);
         target = result.account;
         if (controller.signal.aborted) return;
         if (target.needTurnstile) {

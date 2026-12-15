@@ -106,7 +106,7 @@ async function submitTurnstile() {
     const result = props.account.turnstileKind === "checkin"
       ? await post(`/api/accounts/${props.account.id}/checkin`, { turnstile: value })
       : await post(`/api/accounts/${props.account.id}/login`, { turnstile: value });
-    replaceAccount(result.account);
+    replaceAccount(result.account, result.serverNow);
     turnstile.value = "";
     const ok = result.ok ?? result.account?.lastRun?.result === "success";
     toast(ok ? "人机验证已通过" : (result.message || result.account?.lastRun?.message || "人机验证未通过"),
