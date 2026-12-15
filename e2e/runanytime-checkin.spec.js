@@ -204,6 +204,13 @@ async function cancelHuman(page) {
   await expect(dialog).toBeHidden();
   await expect(page.locator("#gc-verification-request")).toHaveCount(0);
 }
+async function expectCheckedInButton(target) {
+  const button = target.locator(".account-foot > button.btn.primary, .detail-actions > button.btn.primary");
+  await expect(button).toHaveRole("button");
+  await expect(button).toHaveText("已签到");
+  await expect(button).toHaveAccessibleName("已签到");
+  await expect(button).toBeDisabled();
+}
 async function createSite(request, f) {
   const created = await request.post(f.url + "/api/sites", { data: { gateway: "newapi", baseUrl: "https://runanytime.hxi.me" } });
   expect(created.ok()).toBeTruthy();
@@ -305,7 +312,7 @@ for (const mode of ["card", "detail"]) {
     expect(view.lastRun.result).toBe("success");
     await expect(page.getByRole("dialog", { name: "人机验证", exact: true })).toBeHidden();
     await expect(page.locator("#gc-verification-request")).toHaveCount(0);
-    await expect(target.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
+    await expectCheckedInButton(target);
     bodies.push({ turnstile: "synthetic-checkin-B" });
     expect(posts).toEqual(bodies.map((body) => ({ path: endpoint, body })));
     retainedSession(f, "synthetic-login-A", checkinAnswers);
@@ -347,7 +354,7 @@ test("Runanytime saved cancels B and retries with fresh C without replaying A", 
   expect(completed.account.lastRun.result).toBe("success");
   await expect(page.getByRole("dialog", { name: "人机验证", exact: true })).toBeHidden();
   await expect(page.locator("#gc-verification-request")).toHaveCount(0);
-  await expect(target.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
+  await expectCheckedInButton(target);
   expect(posts).toEqual([{}, { turnstile: "synthetic-cancel-login-A" }, {},
     { turnstile: "synthetic-retry-checkin-C" }].map((body) => ({ path: endpoint, body })));
   retainedSession(f, "synthetic-cancel-login-A", [null, null, "synthetic-retry-checkin-C"]);
