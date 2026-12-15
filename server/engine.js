@@ -318,6 +318,7 @@ export class Engine {
   confirmCheckin(account, at, rewardText) {
     // The POST confirmed the result even if the immediate read failed or lagged.
     // A later explicit read replaces both this status and the background cache.
+    account.statusAt = at;
     account.status.checkedIn = true;
     account.status.canCheckin = false;
     if (rewardText) account.status.todayRewardText = rewardText;
@@ -361,6 +362,17 @@ export class Engine {
       binding: this.checkinBinding(account, identity) };
   }
 
+  currentStatus(account, now = Date.now()) {
+    const cached = account.checkinCache;
+    const readAt = Date.parse(account.statusAt || "");
+    if (!account.status || !Number.isFinite(readAt) || readAt > now) return null;
+    if (cached && (!cached.binding || cached.binding !== this.checkinBinding(account))) return null;
+    const resetAt = Date.parse(account.status.nextResetAt || "");
+    const valid = Number.isFinite(resetAt) ? now < resetAt
+      : dayKey(readAt, this.store.settings.timezone) === dayKey(now, this.store.settings.timezone);
+    return valid ? account.status : null;
+  }
+
   /** Background suppression follows the configured scheduling day, not an inferred site clock. */
   checkedInForBackground(account, now = Date.now()) {
     // Existing installations already have confirmed status/statusAt. Bind that
@@ -380,9 +392,23 @@ export class Engine {
     return valid;
   }
 
-  async status(accountId) {
+  async status(accountId, { daily = false } = {}) {
     return this.exclusive(accountId, async () => {
       const account = this.require(accountId);
+      if (daily) {
+        if (account.enabled === false || account.attention || account.needCode || account.needTurnstile
+          || this.livePending(account.id) || this.currentStatus(account) || this.checkedInForBackground(account)) return account;
+        if (!this.store.hasSecret(account, "accessToken") && !this.store.hasSecret(account, "cookies")) return account;
+        const day = dayKey(Date.now(), this.store.settings.timezone);
+        const binding = this.checkinBinding(account);
+        const resetAt = Date.parse(account.status?.nextResetAt || "");
+        const previous = account.dailyAttempt;
+        // Only a reset after the last attempt can reopen the same scheduling day.
+        const crossedReset = resetAt > Date.parse(account.statusAt || "") && resetAt <= Date.now()
+          && resetAt > (previous?.at ?? 0);
+        if (previous?.day === day && previous.binding === binding && !crossedReset) return account;
+        account.dailyAttempt = { day, binding, at: Date.now() };
+      }
       const ctx = this.context(account);
       const adapter = this.adapter(ctx.site);
       try {
@@ -394,6 +420,7 @@ export class Engine {
         this.store.record(account, "status", false, error.message);
         throw error;
       } finally {
+        if (daily) account.dailyAttempt.binding = this.checkinBinding(account, ctx.session);
         const outcome = account.attention ? this.captureNotification(account, "attention", "status", ctx, account.attention) : null;
         await this.finish(account, ctx);
         this.notifyResult(account, "attention", "status", outcome);
@@ -416,7 +443,7 @@ export class Engine {
       let confirmedAt = "";
       try {
         try {
-          if ((source === "batch" || source === "schedule") && this.checkedInForBackground(account)) {
+          if (this.checkedInForBackground(account)) {
             result = "already";
             rewardText = account.checkinCache.rewardText;
             message = "今天已签到，已跳过上游请求";
@@ -427,7 +454,8 @@ export class Engine {
             ctx.creds.turnstile = turnstile;
             ctx.rememberSecrets(turnstile);
             const adapter = this.adapter(ctx.site);
-            const before = await this.readStatus(account, ctx, adapter);
+            const cached = this.currentStatus(account);
+            const before = cached?.canCheckin && !cached.checkedIn ? cached : await this.readStatus(account, ctx, adapter);
             if (before.checkedIn) {
               result = "already";
               rewardText = before.todayRewardText;
@@ -439,14 +467,15 @@ export class Engine {
               try {
                 const done = await this.authed(ctx, adapter, () => adapter.checkin(ctx), { retryAuth: false });
                 result = "success";
+                if (done.periodKey) account.status.periodKey = ctx.safeMessage(done.periodKey);
                 rewardText = ctx.safeMessage(done.rewardText);
                 message = rewardText ? `签到成功 ${rewardText}` : "签到成功";
-                confirmedAt = at;
+                confirmedAt = new Date().toISOString();
               } catch (error) {
                 if (error.kind === "already") {
                   result = "already";
                   message = "今天已签到";
-                  confirmedAt = at;
+                  confirmedAt = new Date().toISOString();
                 } else if (error.kind === "transient") {
                   // Outcome unknown: confirm by reading status instead of posting again.
                   const after = await this.confirmStatus(account, ctx, adapter);
@@ -454,17 +483,13 @@ export class Engine {
                     result = "success";
                     rewardText = after.todayRewardText;
                     message = "签到请求超时，但状态确认已签到";
-                    confirmedAt = at;
+                    confirmedAt = new Date().toISOString();
                   } else {
                     throw error;
                   }
                 } else {
                   throw error;
                 }
-              }
-              if (result === "success") {
-                const after = await this.confirmStatus(account, ctx, adapter);
-                if (after?.todayRewardText && !rewardText) rewardText = after.todayRewardText;
               }
             }
             this.clearAttention(account);
@@ -573,6 +598,7 @@ export class Engine {
   /** Caller already owns this account's exclusive lock (e.g. an atomic edit). */
   async verifyUnlocked(accountId, { turnstile = "", code = "" } = {}) {
     const account = this.require(accountId);
+    const previousBinding = account.checkinCache?.binding || this.checkinBinding(account);
     let ctx = null;
     try {
       ctx = this.context(account);
@@ -586,7 +612,12 @@ export class Engine {
       await this.authed(ctx, adapter, () => adapter.identify(ctx), { code });
       await this.readStatus(account, ctx, adapter).catch((error) => {
         if (error.code === "STORE_WRITE_FAILED" || error.kind === "auth" || error.kind === "attention") throw error;
-        account.status = null;
+        const identity = { userId: ctx.session.userId, email: ctx.session.email, username: ctx.session.username };
+        if (previousBinding !== this.checkinBinding(account, identity)) {
+          account.status = null;
+          account.statusAt = null;
+          delete account.checkinCache;
+        }
       });
       this.clearAttention(account);
       const who = ctx.session.email || ctx.session.username || (ctx.session.userId ? `ID ${ctx.session.userId}` : "");
@@ -624,6 +655,16 @@ export class Engine {
         await this.renew(account.id);
       } catch (error) {
         this.log.warn?.(`[renew] ${account.id}: ${error.message}`);
+      }
+    }
+    // Recheck eligibility under the account lock, including after a manual action.
+    for (const account of [...this.store.accounts]) {
+      if (account.enabled === false || this.isBusy(account.id) || !this.store.site(account.siteId)) continue;
+      try {
+        await this.status(account.id, { daily: true });
+      } catch (error) {
+        if (error.code === "STORE_WRITE_FAILED") throw error;
+        this.log.warn?.(`[daily-status] ${account.id}: ${error.message}`);
       }
     }
     await this.store.save();

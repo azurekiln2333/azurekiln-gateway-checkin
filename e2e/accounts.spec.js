@@ -20,8 +20,8 @@ test("账号表单点击弹窗外不会丢失内容且取消仍可关闭", async
   await expect(dialog).toBeHidden();
 });
 
-// Protects AccountCard's visible "立即签到" action and the complete verified-card flow.
-test("Sub2API 自动识别、账号验证、自动续期、立即签到和奖励", async ({ page }) => {
+// Protects the verified account's successful check-in across list, summary, detail and reload.
+test("Sub2API 自动识别、账号验证、自动续期、立即签到和奖励", async ({ page, request }) => {
   await page.getByRole("button", { name: "添加 Sub2API 站点", exact: true }).last().click();
   const siteDialog = page.getByRole("dialog", { name: "添加站点", exact: true });
   await siteDialog.getByLabel("站点地址").fill(UPSTREAMS.sub2api.url);
@@ -33,11 +33,39 @@ test("Sub2API 自动识别、账号验证、自动续期、立即签到和奖励
   await expect(page.getByText(/已保存 · 验证通过/)).toBeVisible();
   await expect(card).toContainText("凭证有效");
   await expect(card).toContainText("自动续期");
+  const progress = page.locator(".summary-stats .stat").first().locator(".v");
+  await expect(progress).toHaveText(/0\s*\/\s*1/);
   await expect(card.getByRole("button", { name: "立即签到", exact: true })).toBeVisible();
   await card.getByRole("button", { name: "立即签到", exact: true }).click();
   await expect(card).toContainText("今日已签");
   await expect(card).toContainText("+50");
   await expect(card).toContainText("签到成功");
+  await expect(progress).toHaveText(/1\s*\/\s*1/);
+  await expect(card.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
+
+  await card.locator("h3").click();
+  let detail = page.getByRole("dialog", { name: "Sub2API 主账号", exact: true });
+  await expect(detail).toBeVisible();
+  await expect(detail.locator(".detail-facts")).toContainText("+50");
+  await expect(detail.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
+  await detail.getByLabel("关闭", { exact: true }).click();
+  await expect(detail).toBeHidden();
+
+  await page.reload();
+  await expect(page.getByText("加载中…", { exact: true })).toBeHidden();
+  const persistedCard = accountCard(page, "Sub2API 主账号");
+  await expect(persistedCard).toBeVisible();
+  await expect(persistedCard).toContainText("今日已签");
+  await expect(persistedCard.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
+  await expect(page.locator(".summary-stats .stat").first().locator(".v")).toHaveText(/1\s*\/\s*1/);
+
+  await persistedCard.locator("h3").click();
+  detail = page.getByRole("dialog", { name: "Sub2API 主账号", exact: true });
+  await expect(detail.locator(".detail-facts")).toContainText("+50");
+  await expect(detail.getByRole("button", { name: "已签到", exact: true })).toBeDisabled();
+  await detail.getByLabel("关闭", { exact: true }).click();
+  const { alice } = await mockState(request, "sub2api");
+  expect(alice.counts.checkin).toBe(1);
 });
 
 // Protects the New API branch of the fixed gateway → site → account hierarchy.
@@ -58,7 +86,7 @@ test("未填写 2FA 密钥时弹出验证码对话框并完成登录", async ({ 
   await dialog.getByLabel("邮箱").fill("alice@example.test");
   await dialog.locator("#acc-pass").fill(PASSWORD);
   await dialog.getByLabel(/备注/).fill("人工验证码账号");
-  await dialog.getByRole("button", { name: "保存并验证", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(dialog).toBeHidden();
   const codeDialog = page.getByRole("dialog", { name: "两步验证", exact: true });
   await expect(codeDialog).toBeVisible();

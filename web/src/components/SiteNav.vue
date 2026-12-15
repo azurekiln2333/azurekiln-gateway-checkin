@@ -58,6 +58,18 @@ function health(siteId) {
       <span class="count">{{ state.accounts.filter((a) => a.attention).length }}</span>
     </button>
 
+    <button
+      class="nav-item nav-add"
+      type="button"
+      aria-label="添加站点"
+      :disabled="state.workspaceChanging"
+      :title="props.collapsed ? '添加站点' : undefined"
+      @click="emit('add-site', '')"
+    >
+      <Icon name="plus" />
+      <span class="name">添加站点</span>
+    </button>
+
     <div v-for="group in groups" :key="group.gateway" class="nav-group">
       <div class="nav-group-head">
         <span class="nav-group-label">{{ group.label }}</span>

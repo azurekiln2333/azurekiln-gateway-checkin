@@ -12,11 +12,11 @@ dropped, without adding new product surface. Only the two gateways
 | R08 | Legacy browser accounts never migrated | `web/src/components/TransferDialog.vue` (`readLegacy`, `migrateLegacy`) reusing `POST /api/import` |
 | R10 | New API one-shot Turnstile input and forwarding removed | `server/gateways/newapi.js` (`withTurnstile`, `turnstileRequired`), `server/index.js` (`turnstileValue`, `actionTurnstile`), `web/src/components/AccountDetail.vue` |
 | R11 | Recovery code rejected before reaching the site | `server/index.js` (`/api/accounts/:id/login` code validation), `web/src/components/CodeDialog.vue` |
-| R16 | New API status staleness judged by the panel time zone | `web/src/state.js` (`freshStatus`, `checkedToday`) |
+| R16 | New API status staleness judged by the panel time zone | `web/src/state.js` (`freshStatus`, `displayStatus`, `checkedToday`) |
 | R19 | Upstream cycle / check-in time / next reset not rendered | `web/src/components/AccountDetail.vue`, `server/engine.js` (`completePeriod`, upstream-only reset facts) |
 | R20 | Narrow screen hides the only site edit entry | `web/src/styles.css` (`@media (max-width: 900px)` `.nav-item .edit`) |
 | R21 | Import / export and duplicate policy missing | `GET /api/export`, `POST /api/import` in `server/index.js`, `web/src/components/TransferDialog.vue` |
-| R22 | One-off “query / manual check-in without saving” removed | `POST /api/accounts/preview`, `POST /api/accounts/checkin-once`, `web/src/components/AccountDialog.vue` (`queryOnce`, `checkinOnce`) |
+| R22 | One-off “query / manual check-in without saving” removed | `POST /api/accounts/preview`, `POST /api/accounts/checkin-once` (API only; covered in `e2e/parity.spec.js`) |
 
 Out of scope by ownership: R09, R17, R18 belong to p5; the
 `server/gateways/sub2api.js` reward-text hunk was withdrawn from this branch.
@@ -82,10 +82,24 @@ One canonical path, so no branch invents a second shape:
   Request-local pending never enters Engine.pending. Completion of one-off
   check-in discards the context; wrong-code retries retain an unexpired challenge.
 - **Timezone authority.** Only a real upstream `nextResetAt` bounds freshness;
-  unknown reset/period facts stay null. Without a reset, current eligibility has
-  a deliberate 60-second cache rather than treating historical day keys as a
-  timezone declaration. Detail/card use the same decision; historical calendar
-  facts stay visible and upstream/local marks are deduplicated by day.
+  unknown reset/period facts stay null. A site reset always wins; only when the
+  site publishes no reset does the same panel day bound the reading. The server
+  applies that rule in `Engine.currentStatus`, and the panel's display helpers
+  reuse the resulting view instead of inventing a reset from panel midnight.
+  The 60-second value is not the product query cycle: it is only a bounded
+  client-side eligibility cache used by `freshStatus`, not a second source of
+  truth. Detail/card/pending filter show the server-confirmed reading through
+  `displayStatus`/`checkedToday`, so card, detail and summary agree for the whole
+  period. Historical calendar facts stay visible and upstream/local marks are
+  deduplicated by day.
+- **Query cycle.** An account is queried by the background only when it is due:
+  once per panel day, or again after a real upstream reset, and never when the
+  account is disabled, waiting for a human, has an operation in flight, or is
+  already confirmed checked in for that day. A successful check-in therefore
+  ends automatic querying for that period instead of polling afterwards, and a
+  failed read keeps the previous reading with one attempt per period rather than
+  retrying in a loop. Manual status, login, renew and check-in keep their
+  explicit upstream behaviour.
 - **Installed-browser helper.** MV3 `activeTab` + `scripting`, without
   `host_permissions`, storage/cookie access or browser-core packaging. A normal
   upstream `/login` window preserves the second trusted toolbar approval. Nine
@@ -123,8 +137,10 @@ legacy browser key ──► readLegacy() ──► POST /api/import { file, pol
 site status ──► gateway.status() ──► engine.readStatus ──► engine.view()
                                             │                    │
                                             ▼                    ▼
-                              completePeriod (only       AccountCard/detail
-                              observed confirmation)     share freshStatus
+                              completePeriod (only       AccountCard/detail share
+                              observed confirmation)     displayStatus (period)
+                                                         eligibility: server currentStatus
+                                                         (site reset, else same day)
 ```
 
 ## Trade-offs

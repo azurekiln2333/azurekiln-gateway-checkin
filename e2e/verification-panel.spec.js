@@ -94,7 +94,7 @@ async function openForm(page, fixture) {
   await site.getByRole("button", { name: "添加站点", exact: true }).click();
   await expect(site).toBeHidden();
   const form = page.getByRole("dialog", { name: "添加账号", exact: true });
-  await form.getByLabel("用户名", { exact: true }).fill("alice");
+  await form.getByLabel("用户名/邮箱", { exact: true }).fill("alice");
   await form.locator("#acc-pass").fill("verification-password");
   await form.getByLabel(/备注/).fill("保留的验证表单");
   await form.getByText("每天自动签到", { exact: true }).click();
@@ -121,7 +121,7 @@ function expectNoTransient(fixture, ...tokens) {
 
 test("save continuation keeps its first ID, ignores a forged binding and never creates twice", async ({ page, verificationApp: f }) => {
   const form = await openForm(page, f);
-  await form.getByRole("button", { name: "保存并验证", exact: true }).click();
+  await form.getByRole("button", { name: "保存", exact: true }).click();
   const request = await complete(page, "save-answer", { forged: true });
   expect(request.action).toBe("save");
   expect(f.app.store.accounts).toHaveLength(1);
@@ -138,43 +138,53 @@ test("save continuation keeps its first ID, ignores a forged binding and never c
   expectNoTransient(f, "save-answer");
 });
 
+// The one-off endpoints still support existing API clients. They no longer have
+// buttons in the account editor, so exercise their public HTTP contract here.
+async function oneOff(page, fixture, action, extra = {}) {
+  const response = await page.request.post(`${fixture.url}/api/accounts/${action}`, { data: {
+    siteId: fixture.app.store.sites[0].id, username: "alice", password: "verification-password",
+    authMode: "password", schedule: { enabled: false }, ...extra,
+  } });
+  expect(response.ok()).toBeTruthy();
+  return response.json();
+}
+
 for (const action of ["preview", "checkin-once"]) {
-  test(`${action} resumes the same unsaved operation and keeps all durable state untouched`, async ({ page, verificationApp: f }) => {
+  test(`${action} resumes without writing an account`, async ({ page, verificationApp: f }) => {
     const form = await openForm(page, f);
     const before = fs.readFileSync(f.app.store.file, "utf8");
-    await form.getByRole("button", { name: action === "preview" ? "仅查询，不保存" : "签到一次，不保存", exact: true }).click();
-    const request = await complete(page, `${action}-answer`);
-    expect(request.action).toBe(action);
-    expect(request.accountId).toMatch(/^temporary_/);
-    await expect(form).toContainText(action === "preview" ? "临时查询成功（未保存任何内容）" : "临时签到成功（未保存任何内容）");
+    expect(await oneOff(page, f, action)).toMatchObject({ ok: false, needTurnstile: true });
+    expect(await oneOff(page, f, action, { turnstile: `${action}-answer` })).toMatchObject({ ok: true });
     expect(f.model.logins).toBe(1);
     expect(f.model.checkins).toBe(action === "preview" ? 0 : 1);
     expect(f.app.store.accounts).toHaveLength(0);
     expect(f.app.engine.pending.size).toBe(0);
     expect(fs.readFileSync(f.app.store.file, "utf8")).toBe(before);
-    await expect(form.getByLabel("用户名", { exact: true })).toHaveValue("alice");
+    await expect(form.getByLabel("用户名/邮箱", { exact: true })).toHaveValue("alice");
     await expect(form.locator("#acc-pass")).toHaveValue("verification-password");
   });
 }
 
-test("cancel preserves the form, removes the intent and permits a fresh verification retry", async ({ page, verificationApp: f }) => {
+test("cancel preserves the form and retry verifies the first saved account", async ({ page, verificationApp: f }) => {
   const form = await openForm(page, f);
-  await form.getByRole("button", { name: "仅查询，不保存", exact: true }).click();
+  await form.getByRole("button", { name: "保存", exact: true }).click();
   const verification = page.getByRole("dialog", { name: "人机验证", exact: true });
   await verification.getByRole("button", { name: "取消验证", exact: true }).click();
   await expect(verification).toBeHidden();
+  const editor = page.getByRole("dialog", { name: "编辑账号", exact: true });
+  const savedId = f.app.store.accounts[0].id;
   await expect(page.locator("#gc-verification-request")).toHaveCount(0);
-  await expect(form.locator("#acc-pass")).toHaveValue("verification-password");
+  await expect(editor.locator("#acc-pass")).toHaveValue("verification-password");
   expect(f.model.logins).toBe(0);
-  await form.getByRole("button", { name: "仅查询，不保存", exact: true }).click();
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
   await complete(page, "after-cancel-answer");
-  await expect(form).toContainText("临时查询成功（未保存任何内容）");
+  await expect(editor).toBeHidden();
+  expect(f.app.store.accounts.map((account) => account.id)).toEqual([savedId]);
   expect(f.model.logins).toBe(1);
 });
-
 test("saved check-in continues after login verification and recovery code without another password login", async ({ page, verificationApp: f }) => {
   const form = await openForm(page, f);
-  await form.getByRole("button", { name: "保存并验证", exact: true }).click();
+  await form.getByRole("button", { name: "保存", exact: true }).click();
   await page.getByRole("dialog", { name: "人机验证", exact: true }).getByRole("button", { name: "取消验证", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "编辑账号", exact: true })).toContainText("已取消人机验证");
   await page.getByRole("dialog", { name: "编辑账号", exact: true }).getByRole("button", { name: "取消", exact: true }).click();
@@ -200,17 +210,12 @@ test("saved check-in continues after login verification and recovery code withou
 test("unsaved factor asks for a fresh answer B, retains its pending session and never replays A", async ({ page, verificationApp: f }) => {
   f.model.require2fa = true;
   f.model.protectFactor = true;
-  const form = await openForm(page, f);
-  await form.getByRole("button", { name: "签到一次，不保存", exact: true }).click();
-  const first = await complete(page, "unsaved-login-A");
-  await expect(form.getByLabel("验证码或恢复码", { exact: true })).toBeVisible();
-  await form.getByLabel("验证码或恢复码", { exact: true }).fill("ABCD-EF12");
-  await form.getByRole("button", { name: "验证并继续", exact: true }).click();
-  const second = await complete(page, "unsaved-factor-B");
-  expect(second.action).toBe("checkin-once");
-  expect(second.accountId).toBe(first.accountId);
-  expect(second.requestNonce).not.toBe(first.requestNonce);
-  await expect(form).toContainText("临时签到成功（未保存任何内容）");
+  await openForm(page, f);
+  const submit = (extra) => oneOff(page, f, "checkin-once", extra);
+  expect(await submit({ turnstile: "unsaved-login-A" })).toMatchObject({ needCode: true });
+  expect(await submit({ code: "ABCD-EF12" })).toMatchObject({ needTurnstile: true });
+  expect(await submit({ code: "ABCD-EF12", turnstile: "unsaved-factor-B" })).toMatchObject({ ok: true });
+  expectNoTransient(f, "unsaved-login-A", "unsaved-factor-B", "ABCD-EF12");
   expect([...f.model.used]).toEqual(["unsaved-login-A", "unsaved-factor-B"]);
   expect(f.model.logins).toBe(1);
   expect(f.model.factors).toBe(1);
@@ -222,7 +227,7 @@ test("unsaved factor asks for a fresh answer B, retains its pending session and 
 for (const [action, recovery] of [["status", false], ["status", true], ["refresh", false], ["refresh", true]]) {
   test(`saved ${action} resumes its original action after verification${recovery ? " and recovery" : ""} without another login or check-in`, async ({ page, verificationApp: f }) => {
     const form = await openForm(page, f);
-    await form.getByRole("button", { name: "保存并验证", exact: true }).click();
+    await form.getByRole("button", { name: "保存", exact: true }).click();
     const human = page.getByRole("dialog", { name: "人机验证", exact: true });
     await expect(human).toBeVisible();
     const id = f.app.store.accounts[0].id;
@@ -320,7 +325,7 @@ for (const change of ["public identity", "deletion"]) {
   for (const dialogKind of ["recovery", "saved editor"]) {
     test(`${dialogKind} cancels a stale answer after another client's ${change} reaches the real poll`, async ({ page, request, verificationApp: f }) => {
       const form = await openForm(page, f);
-      await form.getByRole("button", { name: "保存并验证", exact: true }).click();
+      await form.getByRole("button", { name: "保存", exact: true }).click();
       const human = page.getByRole("dialog", { name: "人机验证", exact: true });
       await expect(human).toBeVisible();
       const savedId = f.app.store.accounts[0].id;
@@ -369,7 +374,7 @@ for (const change of ["public identity", "deletion"]) {
         await expect(target).toBeVisible();
         await expect(target).toContainText("账号信息或站点已改变");
         if (dialogKind === "saved editor") {
-          await expect(target.getByLabel("用户名", { exact: true })).toHaveValue("alice");
+          await expect(target.getByLabel("用户名/邮箱", { exact: true })).toHaveValue("alice");
           await expect(target.locator("#acc-pass")).toHaveValue("verification-password");
         }
         const loginAttempts = f.model.loginAttempts;

@@ -717,6 +717,8 @@ export const newapi = {
       throw error;
     }
     const amount = finiteNumber(data.quota_awarded ?? data.amount);
-    return { rewardText: amount === null ? null : `+${quotaText(amount, ctx.site.info)}` };
+    const result = { rewardText: amount === null ? null : `+${quotaText(amount, ctx.site.info)}` };
+    if (typeof data.checkin_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.checkin_date)) result.periodKey = data.checkin_date;
+    return result;
   },
 };

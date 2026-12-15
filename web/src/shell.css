@@ -264,6 +264,30 @@
   overflow-wrap: anywhere;
 }
 
+/* The one sidebar action; kept above the gateway groups so it survives both
+   the collapsed rail and the mobile drawer. */
+.nav .nav-add {
+  margin-top: 2px;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.nav .nav-add > .icon {
+  color: inherit;
+}
+
+.nav .nav-add:hover {
+  background: var(--accent-weak);
+}
+
+.nav.is-collapsed .nav-add {
+  justify-content: center;
+}
+
+.nav.is-collapsed .nav-add > .icon {
+  color: var(--accent-text);
+}
+
 .nav.is-collapsed .name,
 .nav.is-collapsed .count,
 .nav.is-collapsed .dot,
@@ -388,13 +412,29 @@
   white-space: nowrap;
 }
 
+.toolbar-add {
+  display: flex;
+  flex: 1 1 320px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.toolbar-add > .btn {
+  flex: 0 0 auto;
+  height: 36px;
+  padding-inline: 12px;
+}
+
 .search {
   position: relative;
-  flex: 1 1 220px;
+  flex: 1 1 180px;
   width: 100%;
   min-width: 0;
   max-width: 360px;
-  margin-left: auto;
+  margin-left: 0;
 }
 
 .search > .icon {
@@ -440,7 +480,7 @@
   color: var(--muted);
   font-size: 11px;
   line-height: 20px;
-  text-align: center;
+  text-align: left;
   overflow-wrap: anywhere;
 }
 
@@ -580,6 +620,11 @@
 
   .toolbar-controls {
     padding: 10px;
+  }
+
+  .toolbar-add {
+    flex: 1 1 100%;
+    margin-left: 0;
   }
 
   .search {

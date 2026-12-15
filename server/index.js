@@ -1089,12 +1089,12 @@ export function createApp(options = {}) {
         ok = false;
         message = error.message;
       });
-      return { account: engine.view(store.account(id)), ok, message };
+      return { account: engine.view(store.account(id)), ok, message, serverNow: new Date().toISOString() };
     }],
     ["POST", /^\/api\/accounts\/([\w-]+)\/checkin$/, async (req, res, body, [, id]) => {
       const account = store.account(id);
       if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      return { account: engine.view(await engine.checkin(id, "manual", { turnstile: actionTurnstile(body) })) };
+      return { account: engine.view(await engine.checkin(id, "manual", { turnstile: actionTurnstile(body) })), serverNow: new Date().toISOString() };
     }],
     ["POST", /^\/api\/accounts\/([\w-]+)\/login$/, async (req, res, body, [, id]) => {
       const account = store.account(id);
