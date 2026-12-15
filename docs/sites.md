@@ -42,6 +42,17 @@ Detection is anonymous: a route family is recognised when its status endpoint an
 on an external page therefore yields `info.checkin = null`, which the UI shows as
 "未发现签到接口" and the account reports as a human step instead of guessing a POST.
 
+#### Public login providers
+
+The existing public settings read records `info.telegram` (`enabled`, `botUsername`) and
+`info.linuxdo` (`enabled`). Only a boolean `true` in `tg_login_enabled` or
+`linuxdo_oauth_enabled` enables the corresponding link. For existing sites, edit and save
+the site to refresh its settings.
+
+The account dialog opens the site's login page for Telegram or starts the site's LinuxDO
+flow in a new tab. Choose Telegram on the login page. The browser signs in to that site.
+This does not bind an account to the panel or give it delegated access.
+
 ### New API
 
 - standard site: `GET /api/user/checkin?month=YYYY-MM` → `{enabled, min_quota, max_quota,

@@ -297,6 +297,17 @@ async function removeTotp() {
         <span v-if="!editing" class="hint">没有想要的站点？<a href="#" @click.prevent="emit('add-site', '')">添加站点</a></span>
       </div>
 
+      <div v-if="gateway === 'sub2api' && (site?.info?.telegram?.enabled === true || site?.info?.linuxdo?.enabled === true)" class="field">
+        <span class="label">站点登录</span>
+        <div class="input-row">
+          <a v-if="site.info.telegram?.enabled === true" class="btn" :href="`${site.baseUrl}/login`"
+            target="_blank" rel="noopener noreferrer">Telegram 登录</a>
+          <a v-if="site.info.linuxdo?.enabled === true" class="btn" :href="`${site.baseUrl}/api/v1/auth/oauth/linuxdo/start`"
+            target="_blank" rel="noopener noreferrer">LinuxDO 登录</a>
+        </div>
+        <span class="hint">在新标签页完成站点登录。登录后仍需在这里单独保存账号凭证。</span>
+      </div>
+
       <div class="field">
         <span class="label">凭证方式</span>
         <div class="segmented full" role="tablist">
