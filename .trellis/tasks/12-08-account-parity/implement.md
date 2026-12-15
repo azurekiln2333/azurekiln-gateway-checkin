@@ -23,8 +23,17 @@ against new ideas.
 
 - [x] `engine.completePeriod` fills missing `checkedInAt` only from an observed
   confirmation; unknown `periodKey` / `nextResetAt` remain null. It never invents
-  upstream reset or cycle facts from the panel time zone. Card/detail share
-  `freshStatus`: a real upstream reset, otherwise a 60-second eligibility cache.
+  upstream reset or cycle facts from the panel time zone. Card/detail/summary show
+  `displayStatus` over the server view: a site reset always wins, and only an
+  unpublished reset falls back to the same panel day. Eligibility is decided only
+  by the server (`Engine.currentStatus`); `freshStatus` is a bounded 60-second
+  client cache, not a query cycle and not a second eligibility rule.
+- [x] Background queries follow the period, not a timer: one `daily` status read per
+  panel day (or again after a real reset) for enabled, interrupt-free accounts that
+  hold a session and are not confirmed checked in. A confirmed check-in ends that
+  period’s automatic querying; a failed read keeps the prior reading and is not
+  retried within the period. Scheduled check-in, manual status/login/renew and batch
+  behaviour are unchanged.
 - [x] `store.markCheckin` keeps a capped confirmed timeline; `engine.recentCheckins`
   exposes the last 30 days.
 - [x] Drawer: 30-day calendar, history timeline, credential detail, balance,
@@ -45,9 +54,10 @@ against new ideas.
 - [x] Recovery codes (R11): `/login` accepts 6–8 digits or an alphanumeric
   recovery code.
 - [x] One-off flows (R22): `POST /api/accounts/preview` and
-  `POST /api/accounts/checkin-once` use five-minute / 64-slot, caller/site/original
-  credential-bound process memory; no Store.save/account/activity/state writes.
-  The account dialog retains “仅查询，不保存” and “签到一次，不保存”.
+  `POST /api/accounts/checkin-once` remain available only as APIs. They use five-minute / 64-slot,
+  caller/site/original credential-bound process memory and make no
+  Store.save/account/activity/state writes. The account dialog footer keeps only
+  two buttons, “取消” and “保存”. Saving does not invoke the one-off endpoints.
 - [x] Shared dialog/controller resumes original saved actions, first-created save
   IDs and unsaved operations with fresh one-use answers, preserving code/recovery
   continuation and the existing detail manual-input fallback.
