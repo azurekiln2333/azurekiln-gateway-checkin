@@ -16,6 +16,10 @@ import { PASSWORD, UPSTREAMS } from "./test-data.js";
 
 const accountDialog = (page) => page.getByRole("dialog", { name: /添加账号|编辑账号/ });
 const settingsDialog = (page) => page.getByRole("dialog", { name: "设置", exact: true });
+const verifiedSaveMessage = "已保存 · 验证通过：alice@example.test";
+const verifiedSaveToast = (page) => page.locator(".toast.success").filter({
+  has: page.getByText(verifiedSaveMessage, { exact: true }),
+});
 
 // Issue genuine credentials from the loopback mock of the synthetic Sub2API upstream.
 // The app then verifies the pasted token against that same mock, exactly as a real site.
@@ -151,7 +155,8 @@ test("切换凭证方式保留两套输入并在一次保存中一起提交", as
 
   // The untouched save path verifies without interception and closes the dialog.
   await expect(dialog).toBeHidden();
-  await expect(page.locator(".toast.success")).toContainText("已保存");
+  await expect(verifiedSaveToast(page)).toHaveCount(1);
+  await expect(verifiedSaveToast(page).locator(".grow")).toHaveText(verifiedSaveMessage, { exact: true });
   const account = await storedAccount(page, (entry) => entry.authMode === "password");
   expect(account).toBeTruthy();
   expect(account.has.password).toBe(true);
@@ -181,7 +186,8 @@ test("只填令牌再从密码页保存仍按令牌账号提交", async ({ page,
 
   // The mock signed these tokens, so the ordinary verification succeeds unchanged.
   await expect(dialog).toBeHidden();
-  await expect(page.locator(".toast.success")).toContainText("已保存 · 验证通过");
+  await expect(verifiedSaveToast(page)).toHaveCount(1);
+  await expect(verifiedSaveToast(page).locator(".grow")).toHaveText(verifiedSaveMessage, { exact: true });
   const account = await storedAccount(page, (entry) => entry.authMode === "token");
   expect(account).toBeTruthy();
   expect(account.has.accessToken).toBe(true);
