@@ -1,14 +1,24 @@
 import fs from "node:fs";
-import { test, expect } from "./fixtures.js";
+import { test, expect, control } from "./fixtures.js";
 import { accountCard, openAccountMenu } from "./helpers.js";
 import { PASSWORD, TOTP_SECRET, UPSTREAMS } from "./test-data.js";
 
 for (const [name, username] of [["spaces", "   "], ["padded", "  legacy user  "], ["255", "u".repeat(255)], ["8192", "u".repeat(8192)]]) {
-  test(`imported New API username survives a real label edit byte-for-byte (${name})`, async ({ page }) => {
+  test(`imported New API username survives a real label edit byte-for-byte (${name})`, async ({ page, request }) => {
+    await control(request, "newapi", { username: "alice", mode: "session" });
+    const login = await request.post(`${UPSTREAMS.newapi.url}/api/user/login`, {
+      data: { username: "alice", password: PASSWORD },
+    });
+    expect(login.ok()).toBeTruthy();
+    const { data } = await login.json();
+    expect(data.access_token).toMatch(/^mock-access-/);
+    // Import cannot carry the session ID; cookie mode still accepts this issued
+    // bearer token, keeping startup status polling from consuming the fixture data.
+    await control(request, "newapi", { username: "alice", mode: "cookie" });
     const original = {
       provider: "newapi", site: UPSTREAMS.newapi.url, id: "7", name: `原备注-${name}`,
       auth_mode: "password", username, password: ` ${PASSWORD} `,
-      token: "synthetic-legacy-access", refresh_token: "synthetic-legacy-refresh", totp: TOTP_SECRET,
+      token: data.access_token, refresh_token: "synthetic-legacy-refresh", totp: TOTP_SECRET,
     };
     await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
     let transfer = page.getByRole("dialog", { name: "导入与导出", exact: true });
