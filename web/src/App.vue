@@ -89,6 +89,10 @@ function onNavigationKey(event) {
 }
 
 const needsLogin = computed(() => state.meta?.authRequired && !state.meta?.authed);
+// Until the first /api/state resolves the console shell must not mount; mounting
+// it would flash an empty topbar/sidebar before the login gate takes over.
+const booting = computed(() => !state.meta && !state.ready);
+const bootFailed = computed(() => !state.meta && state.ready);
 const currentSite = computed(() => state.sites.find((site) => site.id === selected.value) || null);
 const detailAccount = computed(() => state.accounts.find((account) => account.id === detailAccountId.value) || null);
 
@@ -299,6 +303,14 @@ function closeDetail() {
   detailAccountId.value = "";
 }
 
+// Reset the neutral boot screen before retrying so the placeholder is shown
+// again instead of leaving the previous failure text on screen.
+async function retryBoot() {
+  state.ready = false;
+  state.loadError = "";
+  await refresh();
+}
+
 function editFromCode() {
   const account = codeAccount.value;
   codeAccount.value = null;
@@ -314,7 +326,16 @@ onMounted(async () => {
 </script>
 
 <template>
-  <LoginGate v-if="needsLogin" />
+  <div v-if="booting" class="boot-screen" role="status" aria-live="polite">
+    <img class="boot-mark" src="/favicon.svg" alt="" />
+    <span class="boot-status"><Icon name="loader" /><span>正在加载…</span></span>
+  </div>
+  <div v-else-if="bootFailed" class="boot-screen" role="alert">
+    <img class="boot-mark" src="/favicon.svg" alt="" />
+    <p class="boot-error">{{ state.loadError || "无法连接到服务，请稍后重试。" }}</p>
+    <button class="btn primary" type="button" @click="retryBoot"><Icon name="refresh" />重试</button>
+  </div>
+  <LoginGate v-else-if="needsLogin" />
   <div v-else class="app" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <header class="topbar" :inert="isMobile && navOpen">
       <div class="topbar-start">
@@ -363,7 +384,7 @@ onMounted(async () => {
       <Icon name="loader" /><p>正在切换工作区…</p>
     </div>
     <div v-else class="layout">
-      <div v-if="isMobile && navOpen" class="nav-overlay" aria-hidden="true" @click="closeNavigation()"></div>
+      <div v-if="isMobile" class="nav-overlay" :class="{ 'is-visible': navOpen }" aria-hidden="true" @click="closeNavigation()"></div>
       <aside
         id="site-navigation"
         ref="sidebar"
