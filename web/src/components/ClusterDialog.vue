@@ -411,10 +411,6 @@ const roleTone = (node) => (node.isCore ? "accent" : "warn");
           </div>
         </div>
 
-        <p v-if="error" class="alert danger" role="alert">
-          <Icon name="alert" /><span class="grow">{{ error }}</span>
-        </p>
-
         <ul class="node-list">
           <li v-for="node in nodes" :key="node.nodeId" class="node-card" :data-node-id="node.nodeId">
             <div class="node-head">

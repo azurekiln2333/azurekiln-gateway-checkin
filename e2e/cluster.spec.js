@@ -248,7 +248,7 @@ async function assertNoHorizontalOverflow(page) {
   expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   const clippedControls = await dialog.evaluate((element) => {
     const limit = element.getBoundingClientRect();
-    return [...element.querySelectorAll("button, input")]
+    return [...element.querySelectorAll("button, input, textarea")]
       .filter((control) => {
         const box = control.getBoundingClientRect();
         return box.width > 0 && (box.left < limit.left - 1 || box.right > limit.right + 1);
@@ -256,10 +256,15 @@ async function assertNoHorizontalOverflow(page) {
       .map((control) => `${control.tagName}${control.className ? `.${control.className}` : ""}`);
   });
   expect(clippedControls).toEqual([]);
-  const overflowing = await dialog.evaluate((element) => [...element.querySelectorAll("button, input, .node-card, .section-title")]
-    .filter((child) => child.scrollWidth > child.clientWidth + 1)
+  // Single-line inputs and textareas scroll their own long value horizontally by design, so
+  // their scrollWidth is not container overflow; their box must still stay inside the dialog.
+  const overflowing = await dialog.evaluate((element) => [...element.querySelectorAll("button, input, textarea, .node-card, .section-title")]
+    .filter((child) => child.tagName !== "INPUT" && child.tagName !== "TEXTAREA"
+      && child.scrollWidth > child.clientWidth + 1)
     .map((child) => `${child.tagName}${child.className ? `.${child.className}` : ""}`));
   expect(overflowing).toEqual([]);
+  const body = dialog.locator(".modal-body");
+  expect(await body.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 }
 
 test("管理员保存本机配置并生成一次性集群密钥", async ({ page }) => {
