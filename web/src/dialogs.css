@@ -25,7 +25,6 @@
   border-radius: var(--radius-lg);
   background: var(--panel);
   color: var(--text);
-  scrollbar-gutter: stable;
 }
 
 .modal.narrow { width: min(420px, 100%); }
@@ -336,7 +335,6 @@
 .login-shell .node-1 { top: 8px; }
 .login-shell .node-2 { top: 88px; }
 .login-shell .node-3 { top: 168px; }
-.login-shell .story-footer { color: var(--muted); font-size: 11px; letter-spacing: 1px; line-height: 1.7; }
 
 .login-main {
   display: flex;
@@ -401,7 +399,7 @@
 @media (max-width: 800px) {
   .login-shell { display: flex; flex-direction: column; }
   .login-story { flex: none; padding: 22px 24px; border: 0; background: var(--panel); }
-  .login-shell .story-content, .login-shell .story-footer { display: none; }
+  .login-shell .story-content { display: none; }
   .login-main { flex: 1; padding: 32px 24px 56px; }
   .login-form { max-width: 350px; }
 }

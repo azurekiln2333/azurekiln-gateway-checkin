@@ -98,6 +98,33 @@ for (const width of [390, 1440]) {
   }
 }
 
+test("首帧不闪现后台壳，未登录响应直接进入登录页", async ({ page }) => {
+  const model = await panel(page);
+  const waiter = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+  model.stateWaiter = waiter;
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await waiter.started.promise;
+
+  // While /api/state is pending, no console region may exist.
+  await expect(page.locator(".app")).toHaveCount(0);
+  await expect(page.locator("header.topbar")).toHaveCount(0);
+  await expect(page.locator("aside.sidebar")).toHaveCount(0);
+  await expect(page.locator("main.main")).toHaveCount(0);
+  await expect(page.locator(".boot-screen")).toBeVisible();
+  await expect(page.locator(".login-shell")).toHaveCount(0);
+
+  waiter.release.resolve();
+  await expect(page.locator(".login-shell")).toBeVisible();
+  await expect(page.locator(".app")).toHaveCount(0);
+  await expect(page.locator(".boot-screen")).toHaveCount(0);
+
+  // The password-only hint and the marketing footer are gone.
+  await expect(page.getByText("请输入管理密码（环境变量 ADMIN_PASSWORD）。", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("多站点管理 · 自动续期 · 定时签到", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".login-hint")).toContainText("登录后进入你的签到工作区。");
+  await expect(page.locator(".story-footer")).toHaveCount(0);
+});
+
 test("登录页同时保留管理密码和通用 SSO 入口", async ({ page }) => {
   const model = await panel(page);
   await page.goto("/?auth_error=not_allowed");

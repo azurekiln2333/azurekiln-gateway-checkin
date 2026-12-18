@@ -75,14 +75,13 @@ async function submit() {
           <div class="network-node node-3"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="m12 2 9 4v6c0 5-6 9-9 10-3-1-9-5-9-10V6l9-4Zm-1.3 13.7 6.6-6.6-1.4-1.4-5.2 5.2-2.6-2.6-1.4 1.4 4 4Z" /></svg>独立工作区<i /></div>
         </div>
       </div>
-      <p class="story-footer">多站点管理 · 自动续期 · 定时签到</p>
     </section>
     <main class="login-main">
       <form class="login-form" :aria-busy="busy" @submit.prevent="submit">
         <span class="login-lock" aria-hidden="true"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="m12 2 9 4v6c0 5-6 9-9 10-3-1-9-5-9-10V6l9-4Zm-1.3 13.7 6.6-6.6-1.4-1.4-5.2 5.2-2.6-2.6-1.4 1.4 4 4Z" /></svg></span>
         <span class="eyebrow">WORKSPACE CONSOLE</span>
         <h2>登录网关签到</h2>
-        <p v-if="oidcEnabled || passwordEnabled" class="login-hint">{{ oidcEnabled ? '登录后进入你的签到工作区。' : '请输入管理密码（环境变量 ADMIN_PASSWORD）。' }}</p>
+        <p v-if="oidcEnabled" class="login-hint">登录后进入你的签到工作区。</p>
         <p v-if="error" class="alert danger" role="alert">{{ error }}</p>
         <template v-if="passwordEnabled">
           <div class="field">

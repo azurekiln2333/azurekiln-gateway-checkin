@@ -25,6 +25,7 @@ test("内嵌主体的版本随服务端更新，侧栏可收起并恢复", async
   const icon = await page.locator('link[rel="icon"]').getAttribute("href");
   const response = await page.request.get(icon);
   expect(response.headers()["content-type"]).toMatch(/image\/svg\+xml/);
+  expect(icon).toBe("/favicon.svg");
   expect(await response.text()).not.toMatch(/gradient|filter|url\(/i);
   const main = page.getByRole("main");
   const footer = main.locator("footer.page-footer");
@@ -32,9 +33,11 @@ test("内嵌主体的版本随服务端更新，侧栏可收起并恢复", async
   await expect(main).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await expect(main).toHaveCSS("border-radius", "16px");
   const nav = page.getByRole("navigation", { name: "站点" });
+  await expect(page.locator(".layout")).toHaveCSS("transition-duration", /^0\.[0-9]+s/);
   const width = (await nav.boundingBox()).width;
   await page.getByRole("button", { name: "收起侧栏", exact: true }).click();
   await expect.poll(async () => (await nav.boundingBox()).width).toBeLessThan(width);
+  await expect.poll(async () => (await nav.boundingBox()).width).toBeLessThanOrEqual(68);
   await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
   await expect.poll(async () => (await nav.boundingBox()).width).toBe(width);
   const box = await main.boundingBox();

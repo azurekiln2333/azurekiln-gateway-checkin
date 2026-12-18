@@ -89,7 +89,7 @@ function health(siteId) {
         @click="emit('select', site.id)"
       >
         <span class="gw-badge" :class="site.gateway">{{ site.gateway === "sub2api" ? "S" : "N" }}</span>
-        <span class="name" :title="site.baseUrl">{{ site.name }}</span>
+        <span class="name" :title="props.collapsed ? `${site.name} · ${site.baseUrl}` : site.baseUrl">{{ site.name }}</span>
         <span v-if="health(site.id)" class="dot" :class="health(site.id)" aria-hidden="true"></span>
         <span class="count">{{ accountsOf(site.id).length }}</span>
         <span
