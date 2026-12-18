@@ -4,6 +4,7 @@ import BaseModal from "./BaseModal.vue";
 import Icon from "./Icon.vue";
 import NotificationsSettings from "./NotificationsSettings.vue";
 import SsoSettings from "./SsoSettings.vue";
+import ClusterDialog from "./ClusterDialog.vue";
 import { put } from "../api.js";
 import { state, refresh, toast, logout as logoutSession } from "../state.js";
 
@@ -23,6 +24,28 @@ const notifications = ref(null);
 const canManageSso = computed(() => state.meta?.authed === true && state.meta.canManageSso === true && !state.workspaceChanging);
 const ssoOpen = ref(false);
 watch(canManageSso, (allowed) => { if (!allowed) ssoOpen.value = false; });
+
+// Cluster administration: prefer the server-declared capability when present;
+// otherwise fall back to legacy admin detection or the single-instance mode.
+const canManageCluster = computed(() => {
+  if (state.workspaceChanging || state.meta?.authed === false) return false;
+  const cluster = state.meta?.cluster;
+  if (cluster) return cluster.canManageCluster === true;
+  if (!state.meta) return false;
+  return !state.meta.authRequired || state.meta.canManageSso === true;
+});
+const clusterOpen = ref(false);
+watch(canManageCluster, (allowed) => { if (!allowed) clusterOpen.value = false; });
+const clusterSummary = computed(() => {
+  const cluster = state.meta?.cluster;
+  if (!cluster) return "单机模式 · 管理多节点同步、心跳与签到核心机";
+  const role = cluster.role === "core" ? "签到核心机" : cluster.role === "standby" ? "灾备同步节点" : "单机模式";
+  const name = cluster.nodeName || cluster.nodeId || "本机节点";
+  const peers = Number(cluster.peerCount) || 0;
+  if (!peers) return `${role} · ${name} · 尚无对端节点`;
+  const online = Number(cluster.onlinePeerCount) || 0;
+  return `${role} · ${name} · ${online} / ${peers} 个对端在线`;
+});
 
 async function save() {
   saving.value = true;
@@ -67,6 +90,11 @@ async function logout() {
       <div class="section-title"><Icon name="shieldCheck" />单点登录</div>
       <button class="btn" type="button" aria-haspopup="dialog" :disabled="saving" @click="ssoOpen = true">SSO 设置</button>
     </div>
+    <div v-if="canManageCluster" class="form-section cluster-entry">
+      <div class="section-title"><Icon name="server" />多机同步与集群</div>
+      <p class="small muted">{{ clusterSummary }}</p>
+      <button class="btn" type="button" aria-haspopup="dialog" :disabled="saving" @click="clusterOpen = true">多机同步</button>
+    </div>
     <NotificationsSettings ref="notifications" :saving="saving" />
     <p class="small muted">版本 {{ state.meta?.version }}</p>
     <template #footer>
@@ -76,6 +104,7 @@ async function logout() {
     </template>
   </BaseModal>
   <SsoSettings v-if="ssoOpen && canManageSso" @close="ssoOpen = false" />
+  <ClusterDialog v-if="clusterOpen && canManageCluster" @close="clusterOpen = false" />
 </template>
 
 <style scoped>
@@ -85,4 +114,9 @@ async function logout() {
   align-items: center;
   justify-content: space-between;
 }
+
+.cluster-entry {
+  min-width: 0;
+}
+.cluster-entry .btn { justify-self: start; }
 </style>
