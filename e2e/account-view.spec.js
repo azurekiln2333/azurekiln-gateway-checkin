@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures.js";
-import { addSub2Account, accountCard } from "./helpers.js";
+import { addSub2Account, addNewApiAccount, accountCard } from "./helpers.js";
 
 // Protects the account view toggle requested for Track 5:
 // - the default account view stays the existing card grid
@@ -36,6 +36,8 @@ async function assertFlatSurface(page) {
 }
 
 test("默认卡片模式、列表切换、刷新记忆、列表操作与切回卡片", async ({ page }) => {
+  // Each test gets a fresh browser context, so no stored preference exists yet.
+  expect(await page.evaluate((key) => window.localStorage.getItem(key), VIEW_KEY)).toBeNull();
   await addSub2Account(page, { label: "视图测试账号" });
   const item = card(page, "视图测试账号");
 
@@ -57,7 +59,7 @@ test("默认卡片模式、列表切换、刷新记忆、列表操作与切回�
   await expect(group.getByRole("button", { name: "卡片", exact: true })).toHaveAttribute("aria-pressed", "false");
   expect(await page.evaluate((key) => window.localStorage.getItem(key), VIEW_KEY)).toBe("list");
   // The list row keeps the account data and every action control.
-  for (const text of ["视图测试账号", "余额", "凭证有效", "定时", "立即签到", "刷新状态"]) {
+  for (const text of ["视图测试账号", "余额", "凭证有效", "每天 08:05", "立即签到", "刷新状态"]) {
     await expect(item).toContainText(text);
   }
   await expect(item.getByRole("button", { name: "更多操作", exact: true })).toBeVisible();
@@ -111,9 +113,16 @@ test("非法本地视图值回退到卡片模式", async ({ page }) => {
 
 for (const width of [390, 1440]) {
   test(`${width}px 卡片与列表模式均无横向溢出且保持纯色扁平风格`, async ({ page }) => {
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    // Create both accounts at the default desktop viewport: at 390px the sidebar
+    // drawer is closed, and a second Sub2API site would answer 409 as a duplicate.
     await addSub2Account(page, { label: "宽度测试账号" });
-    await addSub2Account(page, { label: "第二个账号" });
+    await addNewApiAccount(page, { label: "第二个账号" });
+    await page.getByRole("navigation", { name: "站点", exact: true })
+      .getByRole("button", { name: "全部账号", exact: true }).click();
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    await expect(page.getByRole("main").getByRole("heading", { name: "全部账号", exact: true })).toBeVisible();
+    await expect(card(page, "宽度测试账号")).toBeVisible();
+    await expect(card(page, "第二个账号")).toBeVisible();
 
     await assertNoHorizontalOverflow(page);
     await assertFlatSurface(page);
