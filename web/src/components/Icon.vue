@@ -39,6 +39,8 @@ const PATHS = {
   menu: ["M3 5h18v2H3V5zm0 6h18v2H3v-2zm0 6h18v2H3v-2z"],
   sidebarCollapse: ["M3 3h18a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm1 2v14h4V5H4zm6 0v14h10V5H10zm6.3 3.3L12.6 12l3.7 3.7 1.4-1.4-2.3-2.3 2.3-2.3-1.4-1.4z"],
   sidebarExpand: ["M3 3h18a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm1 2v14h4V5H4zm6 0v14h10V5H10zm3.7 3.3-1.4 1.4 2.3 2.3-2.3 2.3 1.4 1.4 3.7-3.7-3.7-3.7z"],
+  grid: ["M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z"],
+  list: ["M3 5h2v2H3V5zm4 0h14v2H7V5zM3 11h2v2H3v-2zm4 0h14v2H7v-2zM3 17h2v2H3v-2zm4 0h14v2H7v-2z"],
 };
 </script>
 

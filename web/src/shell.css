@@ -459,6 +459,20 @@
   white-space: nowrap;
 }
 
+/* View toggle sits between the filters and search; same flat segmented chrome. */
+.toolbar-controls .view-toggle {
+  flex: none;
+}
+
+.toolbar-controls .view-toggle button {
+  gap: 5px;
+}
+
+.toolbar-controls .view-toggle .icon {
+  width: 14px;
+  height: 14px;
+}
+
 .toolbar-add {
   display: flex;
   flex: 1 1 320px;
