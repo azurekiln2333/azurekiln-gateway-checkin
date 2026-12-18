@@ -127,7 +127,45 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8765/api/health
           curl -fsS http://127.0.0.1:8765/ | grep -q '<div id="app">'
-          docker exec gateway-ci sh -c 'test "$(id -u)" != 0 && test -w /data && ls -la /data'
+          docker exec gateway-ci sh -c 'test "$(id -u)" = 1000 && test "$(id -g)" = 1000 && test -w /data && ls -la /data'
+          docker exec gateway-ci sh -c 'test ! -e /usr/bin/npm && test ! -e /usr/local/bin/npm && test ! -e /usr/bin/yarn && test ! -e /usr/local/bin/corepack && test ! -e /app/node_modules'
+          docker exec gateway-ci node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { newapi } from "/app/server/gateways/newapi.js";
+            import { CookieJar } from "/app/server/http.js";
+            const context = ({ info, timezone, now, mark, responses }) => ({
+              site: { baseUrl: "https://ci.example.test", info },
+              timezone,
+              now: () => now,
+              timeoutMs: 5000,
+              fetch: async (input) => Response.json(responses(String(input))),
+              creds: { authMode: "password", username: "ci", password: "ci", totp: "", userId: "1", turnstile: "" },
+              session: { accessToken: "ci", cookies: new CookieJar(), userId: "1" },
+              mark,
+              note() {},
+            });
+            const day = await newapi.status(context({
+              info: { loginCheckin: true, quotaPerUnit: 500000 },
+              timezone: "Asia/Shanghai",
+              now: Date.parse("2026-12-08T16:01:00Z"),
+              mark: { day: "2026-12-09", rewardText: "+$1.00" },
+              responses: () => ({ success: true, data: { id: 1, quota: 500000 } }),
+            }));
+            assert.match(day.periodKey, /^\d{4}-\d{2}-\d{2}$/);
+            assert.equal(day.periodKey, "2026-12-09");
+            assert.equal(day.checkedIn, true);
+            const amount = await newapi.status(context({
+              info: { quotaPerUnit: 500000, quotaDisplayType: "USD" },
+              timezone: "UTC",
+              now: Date.parse("2026-12-08T12:00:00Z"),
+              mark: {},
+              responses: (url) => (url.includes("/api/user/checkin")
+                ? { success: true, data: { enabled: true, stats: { checked_in_today: true, records: [] } } }
+                : { success: true, data: { id: 1, quota: 1000000 } }),
+            }));
+            assert.equal(amount.balanceText, "$2");
+            console.log(`dayKey=${day.periodKey} amount=${amount.balanceText}`);
+          '
           wait_healthy gateway-ci
           docker logs gateway-ci
           docker rm -f gateway-ci
@@ -330,11 +368,53 @@ jobs:
             const fs = require("node:fs");
             const assert = require("node:assert/strict");
             assert(!fs.existsSync("/app/node_modules"));
+            assert(!fs.existsSync("/usr/bin/npm"));
+            assert(!fs.existsSync("/usr/local/bin/npm"));
+            assert(!fs.existsSync("/usr/bin/yarn"));
+            assert(!fs.existsSync("/usr/local/bin/corepack"));
             assert.deepEqual(fs.readdirSync("/app").sort(), ["package.json", "server", "web"]);
             assert(!fs.existsSync("/usr/bin/chromium"));
             assert(!fs.existsSync("/usr/bin/google-chrome"));
           '
-          printf '### Verified deployment image\n- Image: `%s@%s`\n- Platform: linux/amd64\n- Anonymous pull: passed\n- Runtime: Node, no browser engine or npm dependencies\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          docker run --rm --network none "$IMAGE@$DIGEST" sh -c 'test "$(id -u)" = 1000 && test "$(id -g)" = 1000 && test -w /data'
+          docker run --rm --network none --entrypoint node "$IMAGE@$DIGEST" --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { newapi } from "/app/server/gateways/newapi.js";
+            import { CookieJar } from "/app/server/http.js";
+            const context = ({ info, timezone, now, mark, responses }) => ({
+              site: { baseUrl: "https://image.example.test", info },
+              timezone,
+              now: () => now,
+              timeoutMs: 5000,
+              fetch: async (input) => Response.json(responses(String(input))),
+              creds: { authMode: "password", username: "ci", password: "ci", totp: "", userId: "1", turnstile: "" },
+              session: { accessToken: "ci", cookies: new CookieJar(), userId: "1" },
+              mark,
+              note() {},
+            });
+            const day = await newapi.status(context({
+              info: { loginCheckin: true, quotaPerUnit: 500000 },
+              timezone: "Asia/Shanghai",
+              now: Date.parse("2026-12-08T16:01:00Z"),
+              mark: { day: "2026-12-09", rewardText: "+$1.00" },
+              responses: () => ({ success: true, data: { id: 1, quota: 500000 } }),
+            }));
+            assert.match(day.periodKey, /^\d{4}-\d{2}-\d{2}$/);
+            assert.equal(day.periodKey, "2026-12-09");
+            assert.equal(day.checkedIn, true);
+            const amount = await newapi.status(context({
+              info: { quotaPerUnit: 500000, quotaDisplayType: "USD" },
+              timezone: "UTC",
+              now: Date.parse("2026-12-08T12:00:00Z"),
+              mark: {},
+              responses: (url) => (url.includes("/api/user/checkin")
+                ? { success: true, data: { enabled: true, stats: { checked_in_today: true, records: [] } } }
+                : { success: true, data: { id: 1, quota: 1000000 } }),
+            }));
+            assert.equal(amount.balanceText, "$2");
+            console.log(`dayKey=${day.periodKey} amount=${amount.balanceText}`);
+          '
+          printf '### Verified deployment image\n- Image: `%s@%s`\n- Platform: linux/amd64\n- Anonymous pull: passed\n- Runtime: Alpine `nodejs` (UID 1000, no npm/yarn/corepack or node_modules); dayKey and amount formatting verified\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
   release:
     name: Publish tagged release

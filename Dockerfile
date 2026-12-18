@@ -10,8 +10,14 @@ COPY web ./web
 COPY browser-extension/protocol.js ./browser-extension/protocol.js
 RUN npm run build
 
-# ---- runtime: zero npm dependencies ----
-FROM node:24.22.3-alpine3.23
+# ---- runtime: zero npm dependencies, official dynamic-linked Node 24 LTS ----
+# Alpine's `nodejs` package ships npm-less (no npm/yarn/corepack or node-gyp headers),
+# and its `ca-certificates` dependency keeps upstream HTTPS verification. Node.js
+# installs its user as UID/GID 1000, so keep that identity for existing gateway-data volumes.
+FROM alpine:3.23
+RUN apk add --no-cache nodejs \
+    && addgroup -g 1000 node \
+    && adduser -u 1000 -G node -s /bin/sh -D node
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8765 \
