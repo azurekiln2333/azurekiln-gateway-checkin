@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { requestJson, cleanMessage, originOf, CookieJar } from "../http.js";
 import { POW_LIMITS, PowError, solvePow } from "../pow.js";
 import { GatewayError, fromUpstream, finiteNumber, formatAmount } from "./common.js";
+import { dayKey as zonedDayKey } from "../scheduler.js";
 import { totp } from "../totp.js";
 
 /**
@@ -234,9 +235,11 @@ async function checkinProof(ctx) {
   }
 }
 
+// `en-CA` was a fast path for YYYY-MM-DD, but it silently falls back to M/D/YYYY on
+// runtimes without full ICU data (the Alpine `icu-data-en` runtime image). The scheduler's
+// `en-US` formatToParts projection yields the same key from data every runtime ships.
 function dayKey(timezone, now = Date.now()) {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: timezone || "Asia/Shanghai" })
-    .format(new Date(now));
+  return zonedDayKey(now, timezone || "Asia/Shanghai");
 }
 
 export function encryptPassword(password, { kid, publicKey }) {
