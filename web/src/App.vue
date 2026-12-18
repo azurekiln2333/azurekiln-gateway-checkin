@@ -25,6 +25,31 @@ import { GATEWAY_LABEL, hostOf } from "./format.js";
 const selected = ref("all");
 const query = ref("");
 const filter = ref("all");
+
+// The account view is a per-browser preference; unsupported storage keeps the card default.
+const VIEW_STORAGE_KEY = "gc_account_view";
+const VIEW_MODES = ["card", "list"];
+function readViewMode() {
+  try {
+    const stored = window.localStorage.getItem(VIEW_STORAGE_KEY);
+    return VIEW_MODES.includes(stored) ? stored : "card";
+  } catch {
+    return "card";
+  }
+}
+function storeViewMode(mode) {
+  try {
+    window.localStorage.setItem(VIEW_STORAGE_KEY, mode);
+  } catch {
+    // Private browsing or disabled storage keeps the view for this session only.
+  }
+}
+const viewMode = ref(readViewMode());
+function setViewMode(mode) {
+  if (!VIEW_MODES.includes(mode)) return;
+  viewMode.value = mode;
+  storeViewMode(mode);
+}
 const accountDialog = ref(null);
 const detailAccountId = ref("");
 const transferOpen = ref(false);
@@ -424,6 +449,10 @@ onMounted(async () => {
             <button type="button" :class="{ active: filter === 'pending' }" :aria-pressed="filter === 'pending'" @click="filter = 'pending'">未签到</button>
             <button type="button" :class="{ active: filter === 'scheduled' }" :aria-pressed="filter === 'scheduled'" @click="filter = 'scheduled'">定时</button>
           </div>
+          <div class="segmented view-toggle" role="group" aria-label="账号视图">
+            <button type="button" :class="{ active: viewMode === 'card' }" :aria-pressed="viewMode === 'card'" @click="setViewMode('card')"><Icon name="grid" />卡片</button>
+            <button type="button" :class="{ active: viewMode === 'list' }" :aria-pressed="viewMode === 'list'" @click="setViewMode('list')"><Icon name="list" />列表</button>
+          </div>
           <div class="toolbar-add">
             <label class="search">
               <Icon name="search" />
@@ -457,11 +486,12 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div v-else class="grid">
+            <div v-else :class="viewMode === 'list' ? 'account-list' : 'grid'">
               <AccountCard
                 v-for="account in visible"
                 :key="account.id"
                 :account="account"
+                :view="viewMode"
                 @checkin="doCheckin(account)"
                 @status="doStatus(account)"
                 @edit="openAccount(account)"

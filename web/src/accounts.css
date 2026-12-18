@@ -184,6 +184,14 @@
   min-width: 0;
 }
 
+/* List view keeps every card action while collapsing the card into one dense row. */
+.account-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
 .account {
   position: relative;
   display: flex;
@@ -524,6 +532,134 @@
   outline-offset: 2px;
 }
 
+/* List rows: name -> status -> facts -> meta -> actions, collapsing to one line when wide. */
+.account.is-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px 12px;
+  padding: 10px 12px;
+}
+
+.account.is-list > .account-head {
+  display: flex;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.account.is-list .avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
+}
+
+.account.is-list .account-head > .pill {
+  flex: none;
+}
+
+.account.is-list .menu-wrap {
+  margin-inline-start: auto;
+}
+
+.account.is-list > .alert {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.account.is-list > .facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-column: 1 / -1;
+  grid-row: 3;
+  gap: 6px;
+}
+
+.account.is-list .facts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 8px;
+}
+
+.account.is-list .facts dt {
+  flex: none;
+  line-height: 18px;
+}
+
+.account.is-list .facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account.is-list > .meta {
+  grid-column: 1 / -1;
+  grid-row: 4;
+  gap: 4px;
+}
+
+.account.is-list .account-foot {
+  grid-column: 1 / -1;
+  grid-row: 5;
+  margin-block-start: 0;
+  padding-block-start: 8px;
+}
+
+@media (min-width: 900px) {
+  .account.is-list {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.2fr) auto;
+    align-items: center;
+  }
+
+  .account.is-list > .account-head {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .account.is-list > .facts {
+    grid-column: 2;
+    grid-row: 1;
+    gap: 6px 8px;
+  }
+
+  .account.is-list > .meta {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .account.is-list .account-foot {
+    grid-column: 4;
+    grid-row: 1;
+    align-self: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    padding-block-start: 0;
+    border-block-start: 0;
+  }
+
+  .account.is-list .account-updated {
+    flex-basis: 100%;
+    text-align: end;
+  }
+
+  /* Only a wide trailing grid cell stretches the actions to the row edge. */
+  .account.is-list .account-foot > .spacer {
+    display: none;
+  }
+
+  .account.is-list > .alert {
+    grid-row: 2;
+  }
+}
+
 @media (max-width: 520px) {
   .summary {
     gap: 12px;
@@ -532,6 +668,10 @@
 
   .account {
     padding: 12px;
+  }
+
+  .account.is-list {
+    padding: 10px 12px;
   }
 
   .account-foot > .spacer {

@@ -4,7 +4,11 @@ import Icon from "./Icon.vue";
 import { state, siteOf, displayStatus } from "../state.js";
 import { dayTime, fromNow, hueOf, hostOf } from "../format.js";
 
-const props = defineProps({ account: { type: Object, required: true } });
+const props = defineProps({
+  account: { type: Object, required: true },
+  // "list" renders the same card content in a compact horizontal row.
+  view: { type: String, default: "card", validator: (value) => ["card", "list"].includes(value) },
+});
 const emit = defineEmits(["checkin", "status", "edit", "login", "renew", "toggle", "remove", "code", "detail"]);
 
 const menuOpen = ref(false);
@@ -112,7 +116,7 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
 <template>
   <article
     class="panel account"
-    :class="{ disabled: !account.enabled, attention: account.attention }"
+    :class="{ disabled: !account.enabled, attention: account.attention, 'is-list': view === 'list' }"
     tabindex="0"
     @click="openDetail"
     @keydown.enter.self="emit('detail')"
