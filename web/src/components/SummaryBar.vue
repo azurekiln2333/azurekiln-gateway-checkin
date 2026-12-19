@@ -30,7 +30,7 @@ function nameOf(account) {
           <span class="k"><Icon name="checkCircle" /> 今日签到</span>
           <span class="v">{{ done }}<small> / {{ enabled.length }}</small></span>
         </div>
-        <div class="progress" aria-hidden="true"><i :style="{ width: `${percent}%` }"></i></div>
+        <div class="progress ak-progress" aria-hidden="true"><i :style="{ width: `${percent}%` }"></i></div>
       </div>
       <div class="stat" :class="{ warn: attention }">
         <div class="stat-line">
@@ -51,7 +51,7 @@ function nameOf(account) {
       <span class="k"><Icon name="zap" /> {{ renewing }} 个账号自动续期中</span>
       <div v-if="batch?.running" class="summary-batch" role="status" aria-live="polite">
         <span class="sub">正在签到 {{ batch.done }} / {{ batch.total }}</span>
-        <div class="progress" aria-hidden="true"><i :style="{ width: `${batchPercent}%` }"></i></div>
+        <div class="progress ak-progress" aria-hidden="true"><i :style="{ width: `${batchPercent}%` }"></i></div>
       </div>
       <button class="btn primary block" type="button" :disabled="batch?.running || !enabled.length" @click="emit('checkin-all')">
         <Icon :name="batch?.running ? 'loader' : 'play'" />

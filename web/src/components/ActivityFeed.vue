@@ -8,7 +8,7 @@ const items = computed(() => activityItems(state));
 </script>
 
 <template>
-  <section class="panel aside" aria-label="最新动态">
+  <section class="panel aside ak-workspace-aside" aria-label="最新动态">
     <div class="panel-head">
       <h2>最新动态</h2>
     </div>

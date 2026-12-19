@@ -83,22 +83,6 @@
   color: var(--warn);
 }
 
-.progress {
-  width: 100%;
-  height: 4px;
-  overflow: hidden;
-  border-radius: var(--radius-xs);
-  background: var(--panel-3);
-}
-
-.progress > i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-  transition: width 160ms ease;
-}
-
 .summary > .stat.action {
   flex: 1 1 200px;
   align-content: center;
@@ -684,8 +668,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .account,
-  .progress > i {
+  .account {
     transition: none;
   }
 }

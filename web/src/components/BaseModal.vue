@@ -86,9 +86,9 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div ref="backdrop" class="modal-backdrop" @pointerdown="onDown" @click="onBackdropClick">
-      <section ref="dialog" class="modal" :class="{ narrow }" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1">
-        <header class="modal-head">
+    <div ref="backdrop" class="modal-backdrop ak-modal-backdrop" @pointerdown="onDown" @click="onBackdropClick">
+      <section ref="dialog" class="modal ak-modal" :class="{ narrow, 'is-sm': narrow }" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1">
+        <header class="modal-head ak-modal-head">
           <div class="grow">
             <h2>{{ title }}</h2>
             <p v-if="subtitle">{{ subtitle }}</p>
@@ -97,10 +97,10 @@ onBeforeUnmount(() => {
             <Icon name="x" />
           </button>
         </header>
-        <div class="modal-body">
+        <div class="modal-body ak-modal-body">
           <slot />
         </div>
-        <footer v-if="$slots.footer" class="modal-foot">
+        <footer v-if="$slots.footer" class="modal-foot ak-modal-foot">
           <slot name="footer" />
         </footer>
       </section>
