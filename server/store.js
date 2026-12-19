@@ -12,15 +12,24 @@ function emptyTombstones() {
   return { sites: {}, accounts: {} };
 }
 
+function emptySyncMeta(now = new Date().toISOString()) {
+  return {
+    updatedAt: now,
+    settingsUpdatedAt: now,
+    notificationsUpdatedAt: "",
+    notificationFieldStamps: {},
+  };
+}
+
 function emptyState(timezone) {
   const now = new Date().toISOString();
   return {
     version: 1,
-    settings: { timezone, updatedAt: now },
+    settings: { timezone },
     sites: [],
     accounts: [],
     activity: [],
-    syncMeta: { updatedAt: now },
+    syncMeta: emptySyncMeta(now),
     tombstones: emptyTombstones(),
   };
 }
@@ -86,16 +95,36 @@ export class Store {
     if (!fs.existsSync(this.file)) return base;
     const parsed = JSON.parse(fs.readFileSync(this.file, "utf8"));
     const state = { ...base, ...parsed };
-    const settings = parsed.settings && typeof parsed.settings === "object" ? parsed.settings : {};
+    const rawSettings = isPlainRecord(parsed.settings) ? parsed.settings : {};
+    const { updatedAt: legacySettingsAt, ...cleanSettings } = rawSettings;
     state.settings = {
-      ...settings,
-      timezone: typeof settings.timezone === "string" && settings.timezone ? settings.timezone : timezone,
-      updatedAt: typeof settings.updatedAt === "string" ? settings.updatedAt : base.settings.updatedAt,
+      ...cleanSettings,
+      timezone: typeof cleanSettings.timezone === "string" && cleanSettings.timezone ? cleanSettings.timezone : timezone,
     };
+    let legacyNotifAt = "";
+    let legacyNotifStamps = {};
+    if (isPlainRecord(parsed.notifications)) {
+      const { updatedAt, fieldStamps, ...cleanNotifications } = parsed.notifications;
+      if (typeof updatedAt === "string") legacyNotifAt = updatedAt;
+      if (isPlainRecord(fieldStamps)) legacyNotifStamps = { ...fieldStamps };
+      state.notifications = cleanNotifications;
+    }
+    const rawSync = isPlainRecord(parsed.syncMeta) ? parsed.syncMeta : {};
     state.sites = Array.isArray(parsed.sites) ? parsed.sites : [];
     state.accounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
     state.activity = Array.isArray(parsed.activity) ? parsed.activity : [];
-    state.syncMeta = { updatedAt: typeof parsed.syncMeta?.updatedAt === "string" ? parsed.syncMeta.updatedAt : base.syncMeta.updatedAt };
+    state.syncMeta = {
+      updatedAt: typeof rawSync.updatedAt === "string" ? rawSync.updatedAt : base.syncMeta.updatedAt,
+      settingsUpdatedAt: typeof rawSync.settingsUpdatedAt === "string"
+        ? rawSync.settingsUpdatedAt
+        : (typeof legacySettingsAt === "string" ? legacySettingsAt : base.syncMeta.settingsUpdatedAt),
+      notificationsUpdatedAt: typeof rawSync.notificationsUpdatedAt === "string"
+        ? rawSync.notificationsUpdatedAt
+        : legacyNotifAt,
+      notificationFieldStamps: isPlainRecord(rawSync.notificationFieldStamps)
+        ? { ...rawSync.notificationFieldStamps }
+        : legacyNotifStamps,
+    };
     state.tombstones = {
       sites: { ...(parsed.tombstones?.sites || {}) },
       accounts: { ...(parsed.tombstones?.accounts || {}) },
@@ -234,8 +263,10 @@ export class Store {
   }
 
   /**
-   * Plan local change stamps without touching live objects. Returns the next
-   * monotonic clock value and the entity/section timestamps to publish.
+   * Plan local change stamps without touching live objects. Sync bookkeeping
+   * for settings and notifications lives strictly in `syncMeta` so callers
+   * observing `store.settings` or `store.state.notifications` never see extra
+   * properties.
    */
   #planLocalChanges({ notificationsChanged = false, projectedNotifications = null } = {}) {
     const stamped = { sites: [], accounts: [], settingsAt: "", notificationsAt: "", fieldStamps: [], any: false };
@@ -256,62 +287,45 @@ export class Store {
         stamped[name].push({ item, updatedAt: value });
         stamped.any = true;
       }
-      for (const id of [...baseline.keys()]) {
-        if (!(this.state[name] || []).some((item) => item && item.id === id)) baseline.delete(id);
-      }
     }
     // A pending notification commit is planned against the projected next value.
     const notifications = projectedNotifications || this.state.notifications;
-    if (notifications && typeof notifications === "object" && !Array.isArray(notifications)) {
+    if (isPlainRecord(notifications)) {
       const leaves = notificationLeaves(notifications);
       const paths = [...new Set([...leaves.keys(), ...this.baselines.notificationLeaves.keys()])]
-        .filter((path) => leaves.get(path) !== this.baselines.notificationLeaves.get(path));
+        .filter((leafPath) => leaves.get(leafPath) !== this.baselines.notificationLeaves.get(leafPath));
       const channelsChanged = contentKey(isPlainRecord(notifications.channels) ? notifications.channels : {})
-        !== contentKey(isPlainRecord(this.baselines.notificationLegacy) ? this.baselines.notificationLegacy.channels : {});
+        !== this.baselines.notificationLegacy.channels;
       const eventsChanged = contentKey(isPlainRecord(notifications.events) ? notifications.events : {})
-        !== contentKey(isPlainRecord(this.baselines.notificationLegacy) ? this.baselines.notificationLegacy.events : {});
+        !== this.baselines.notificationLegacy.events;
       if (notificationsChanged || channelsChanged || eventsChanged) {
         stamped.notificationsAt = nextAt();
         stamped.any = true;
       }
-      for (const path of paths.sort()) {
-        stamped.fieldStamps.push([path, nextAt()]);
+      for (const leafPath of paths.sort()) {
+        stamped.fieldStamps.push([leafPath, nextAt()]);
         stamped.any = true;
       }
     }
     stamped.nextUpdatedAt = stamped.any ? nextAt() : (this.state.syncMeta?.updatedAt || "");
+    const nextSyncMeta = {
+      updatedAt: stamped.nextUpdatedAt,
+      settingsUpdatedAt: stamped.settingsAt || this.state.syncMeta?.settingsUpdatedAt || "",
+      notificationsUpdatedAt: stamped.notificationsAt || this.state.syncMeta?.notificationsUpdatedAt || "",
+      notificationFieldStamps: { ...(this.state.syncMeta?.notificationFieldStamps || {}) },
+    };
+    for (const [leafPath, stamp] of stamped.fieldStamps) nextSyncMeta.notificationFieldStamps[leafPath] = stamp;
+    stamped.nextSyncMeta = nextSyncMeta;
     return stamped;
   }
 
   /** Apply a planned change set to the live objects and refresh baselines. */
   #applyLocalPlan(plan) {
-    if (plan.settingsAt) this.state.settings.updatedAt = plan.settingsAt;
     for (const name of ["sites", "accounts"]) {
       for (const { item, updatedAt } of plan[name]) item.updatedAt = updatedAt;
     }
-    const notifications = this.state.notifications;
-    if (notifications && typeof notifications === "object" && !Array.isArray(notifications)) {
-      if (plan.notificationsAt) notifications.updatedAt = plan.notificationsAt;
-      if (plan.fieldStamps.length) {
-        const stamps = { ...(notifications.fieldStamps || {}) };
-        for (const [path, at] of plan.fieldStamps) stamps[path] = at;
-        notifications.fieldStamps = stamps;
-      }
-    }
-    if (plan.any) this.state.syncMeta = { ...(this.state.syncMeta || {}), updatedAt: plan.nextUpdatedAt };
+    if (plan.any) this.state.syncMeta = plan.nextSyncMeta;
     this.#primeBaselines();
-  }
-
-  /** Stamped copy of `notifications` for the snapshot write. */
-  #notificationsSnapshot(notifications, plan) {
-    if (!notifications || typeof notifications !== "object" || Array.isArray(notifications)) return notifications;
-    const copy = structuredClone(notifications);
-    if (plan.notificationsAt) copy.updatedAt = plan.notificationsAt;
-    if (plan.fieldStamps.length) {
-      copy.fieldStamps = { ...(copy.fieldStamps || {}) };
-      for (const [path, at] of plan.fieldStamps) copy.fieldStamps[path] = at;
-    }
-    return copy;
   }
 
   /** Stamp a clone for persistence without mutating the live object. */
@@ -350,15 +364,11 @@ export class Store {
         : this.#planLocalChanges({ notificationsChanged: noticesChanged, projectedNotifications: nextNotifications });
       let nextState = noticesChanged ? { ...this.state, notifications: nextNotifications } : this.state;
       if (plan?.any) {
-        const settings = plan.settingsAt
-          ? { ...this.state.settings, updatedAt: plan.settingsAt } : this.state.settings;
         nextState = {
           ...nextState,
-          settings,
           sites: this.#stampForWrite(nextState, plan, "sites"),
           accounts: this.#stampForWrite(nextState, plan, "accounts"),
-          notifications: this.#notificationsSnapshot(nextState.notifications, plan),
-          syncMeta: { ...(this.state.syncMeta || {}), updatedAt: plan.nextUpdatedAt },
+          syncMeta: plan.nextSyncMeta,
         };
       }
       this.#writeSnapshot(this.#snapshotState(nextState, this.state));
@@ -387,21 +397,21 @@ export class Store {
     const write = this.writing.then(() => {
       const nextSites = this.#materializeCandidate(sitePlan, this.sites);
       const nextAccounts = this.#materializeCandidate(accountPlan, this.accounts);
-      let changes = { sites: nextSites, accounts: nextAccounts, tombstones: this.state.tombstones, changed: false };
+      let changes = { sites: nextSites, accounts: nextAccounts, tombstones: this.state.tombstones, syncMeta: this.state.syncMeta, changed: false };
       if (!fromSync) changes = this.#computeStructuralChanges(nextSites, nextAccounts);
       const nextState = structuredClone({
         ...this.state,
         sites: changes.sites,
         accounts: changes.accounts,
         tombstones: changes.tombstones,
-        syncMeta: this.state.syncMeta,
+        syncMeta: changes.syncMeta,
       });
       this.#writeSnapshot(this.#snapshotState(nextState, this.state));
       this.#publishCollection("sites", changes.sites);
       this.#publishCollection("accounts", changes.accounts);
       if (changes.changed) {
         this.state.tombstones = changes.tombstones;
-        this.state.syncMeta = nextState.syncMeta;
+        this.state.syncMeta = changes.syncMeta;
       }
       this.#primeBaselines();
       return { fromSync, changed: changes.changed, at: this.state.syncMeta?.updatedAt || "" };
@@ -455,8 +465,8 @@ export class Store {
         if (stamp && (Date.parse(stamp) || 0) < now - TOMBSTONE_TTL_MS) delete tombstones[kind][id];
       }
     }
-    if (any) this.state.syncMeta = { ...(this.state.syncMeta || {}), updatedAt: at };
-    return { sites, accounts, tombstones, changed: any };
+    const syncMeta = any ? { ...(this.state.syncMeta || {}), updatedAt: at } : this.state.syncMeta;
+    return { sites, accounts, tombstones, syncMeta, changed: any };
   }
 
   /**
@@ -466,15 +476,44 @@ export class Store {
    */
   applySyncedState(mergedState) {
     const write = this.writing.then(() => {
+      const incomingSettings = isPlainRecord(mergedState.settings) ? mergedState.settings : {};
+      const { updatedAt: legacySettingsAt, ...cleanIncomingSettings } = incomingSettings;
+      const incomingNotifications = mergedState.notifications;
+      let cleanIncomingNotifications = this.state.notifications;
+      let legacyNotifAt = "";
+      let legacyNotifStamps = null;
+      if (isPlainRecord(incomingNotifications)) {
+        const { updatedAt, fieldStamps, ...rest } = incomingNotifications;
+        if (typeof updatedAt === "string") legacyNotifAt = updatedAt;
+        if (isPlainRecord(fieldStamps)) legacyNotifStamps = { ...fieldStamps };
+        cleanIncomingNotifications = rest;
+      } else if (incomingNotifications !== undefined) {
+        cleanIncomingNotifications = incomingNotifications;
+      }
+      const incomingSync = isPlainRecord(mergedState.syncMeta) ? mergedState.syncMeta : {};
+      const currentSync = isPlainRecord(this.state.syncMeta) ? this.state.syncMeta : emptySyncMeta("");
+      const nextSyncMeta = {
+        updatedAt: typeof incomingSync.updatedAt === "string" ? incomingSync.updatedAt : (currentSync.updatedAt || ""),
+        settingsUpdatedAt: typeof incomingSync.settingsUpdatedAt === "string"
+          ? incomingSync.settingsUpdatedAt
+          : (typeof legacySettingsAt === "string" ? legacySettingsAt : (currentSync.settingsUpdatedAt || "")),
+        notificationsUpdatedAt: typeof incomingSync.notificationsUpdatedAt === "string"
+          ? incomingSync.notificationsUpdatedAt
+          : (legacyNotifAt || currentSync.notificationsUpdatedAt || ""),
+        notificationFieldStamps: isPlainRecord(incomingSync.notificationFieldStamps)
+          ? { ...incomingSync.notificationFieldStamps }
+          : (legacyNotifStamps || { ...(currentSync.notificationFieldStamps || {}) }),
+      };
       const next = structuredClone({
         ...this.state,
         ...mergedState,
-        settings: { ...this.state.settings, ...(mergedState.settings || {}) },
-        syncMeta: { ...(this.state.syncMeta || {}), ...(mergedState.syncMeta || {}) },
+        settings: { ...this.state.settings, ...cleanIncomingSettings },
+        syncMeta: nextSyncMeta,
         tombstones: { sites: {}, accounts: {}, ...(mergedState.tombstones || {}) },
         activity: Array.isArray(mergedState.activity) ? mergedState.activity : this.state.activity,
-        notifications: mergedState.notifications ?? this.state.notifications,
+        notifications: cleanIncomingNotifications,
       });
+      delete next.settings.updatedAt;
       this.#writeSnapshot(this.#snapshotState(next, this.state));
       this.#assignInPlace(this.state.settings, next.settings);
       this.state.syncMeta = next.syncMeta;
@@ -482,7 +521,7 @@ export class Store {
       this.state.activity = next.activity;
       this.#publishCollection("sites", next.sites || []);
       this.#publishCollection("accounts", next.accounts || []);
-      if (next.notifications && typeof next.notifications === "object" && !Array.isArray(next.notifications)) {
+      if (isPlainRecord(next.notifications) && isPlainRecord(this.state.notifications)) {
         this.#assignInPlace(this.state.notifications, next.notifications);
       } else {
         this.state.notifications = next.notifications;

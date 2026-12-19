@@ -11,10 +11,22 @@ import { mergeState, stateDigest, normalizeClusterUrl } from "../server/cluster.
 const quiet = { log() {}, warn() {}, error() {} };
 const CLUSTER_SECRET = "cluster-test-secret-0123456789abcdef";
 
-function tempDir(t, prefix) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function closeServer(server) {
+  return server?.listening ? new Promise((resolve) => server.close(() => resolve())) : Promise.resolve();
+}
+
+function localPassThroughFetch(fallback = async () => jsonResponse(404, {})) {
+  return async (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.hostname === "127.0.0.1" || url.hostname === "localhost") {
+      return globalThis.fetch(input, init);
+    }
+    return fallback(input, init);
+  };
 }
 
 function jsonResponse(status, data) {
@@ -28,7 +40,7 @@ function upstreamFixture() {
     enabled: true,
     stats: { checked_in_today: state.checkins > 0, records: [] },
   });
-  const fetchImpl = async (input, init = {}) => {
+  const fetchImpl = localPassThroughFetch(async (input, init = {}) => {
     const url = new URL(input);
     if (url.hostname === "gateway.example.invalid") {
       if (url.pathname === "/api/status") {
@@ -48,7 +60,7 @@ function upstreamFixture() {
       return jsonResponse(404, { success: false });
     }
     return jsonResponse(404, { success: false });
-  };
+  });
   return { fetchImpl, state };
 }
 
@@ -65,7 +77,7 @@ async function freePort() {
 
 /** One fully isolated node: own DATA_DIR, own secret.key, own HTTP listener. */
 async function startNode(t, { name, cluster = {}, fetchImpl } = {}) {
-  const dataDir = tempDir(t, `gc-cluster-${name}-`);
+  const dataDir = makeTempDir(`gc-cluster-${name}-`);
   const port = await freePort();
   const app = createApp({
     config: {
@@ -73,14 +85,15 @@ async function startNode(t, { name, cluster = {}, fetchImpl } = {}) {
       renewAheadMinutes: 30, renewIntervalMinutes: 600, requestTimeoutMs: 5000,
       clusterNodeName: name, clusterHeartbeatMs: 60000, ...cluster,
     },
-    fetchImpl: fetchImpl || (async () => jsonResponse(404, {})),
+    fetchImpl: fetchImpl || localPassThroughFetch(),
     log: quiet,
   });
   await new Promise((resolve) => app.server.listen(port, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${port}`;
   t.after(async () => {
-    await new Promise((resolve) => app.server.close(resolve));
+    await closeServer(app.server);
     await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
   });
   async function call(method, pathname, body) {
     const response = await fetch(`${base}${pathname}`, {
@@ -95,12 +108,12 @@ async function startNode(t, { name, cluster = {}, fetchImpl } = {}) {
   const node = { name, dataDir, port, base, app, call, store: app.store, cluster: app.cluster };
   node.state = async () => (await call("GET", "/api/state")).data;
   node.enable = async () => {
-    const generated = await call("PUT", "/api/cluster", { generateSecret: true, nodeName: name, selfUrl: base });
+    const generated = await call("PUT", "/api/cluster", { enabled: true, generateSecret: true, nodeName: name, selfUrl: base });
     assert.equal(generated.status, 200, JSON.stringify(generated.data));
     return generated.data;
   };
   node.useClusterSecret = async () => {
-    const result = await call("PUT", "/api/cluster", { clusterSecret: CLUSTER_SECRET, nodeName: name, selfUrl: base });
+    const result = await call("PUT", "/api/cluster", { enabled: true, clusterSecret: CLUSTER_SECRET, nodeName: name, selfUrl: base });
     assert.equal(result.status, 200, JSON.stringify(result.data));
   };
   node.bind = async (target) => {
@@ -169,7 +182,7 @@ function addAccount(node, site, overrides = {}) {
 }
 
 test("cluster document defaults are standalone and never expose the shared secret", async (t) => {
-  const node = await startNode(t, { name: "solo" });
+  const node = await startNode(t, { name: "solo", cluster: { clusterHeartbeatMs: undefined } });
   const view = await node.call("GET", "/api/cluster");
   assert.equal(view.status, 200);
   assert.equal(view.data.enabled, false);
@@ -181,9 +194,10 @@ test("cluster document defaults are standalone and never expose the shared secre
   assert.equal(JSON.stringify(view.data).includes("secret"), false);
 
   const file = path.join(node.dataDir, "cluster.json");
-  assert.ok(fs.existsSync(file), "cluster.json is written once the configuration changes");
+  assert.equal(fs.existsSync(file), false, "cluster.json is not created before configuration changes");
   const update = await node.call("PUT", "/api/cluster", { generateSecret: true });
   assert.equal(update.status, 200);
+  assert.ok(fs.existsSync(file), "cluster.json is written once the configuration changes");
   assert.ok(update.data.generatedSecret.length >= 32);
   const saved = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.equal(saved.version, 1);
@@ -299,12 +313,14 @@ test("sites and accounts added on any node reach every other node with its own s
   { label: "credential rotation replication" });
   assert.equal(gamma.store.secrets(gamma.store.account(account.id)).accessToken, "beta-access-token-0002");
 
-  // Settings propagate as well.
+  // Settings propagate as well without polluting the settings payload with sync fields.
   const timezone = await alpha.call("PUT", "/api/settings", { timezone: "Asia/Shanghai" });
   assert.equal(timezone.status, 200);
   await waitFor(() => beta.store.settings.timezone === "Asia/Shanghai" && gamma.store.settings.timezone === "Asia/Shanghai",
     { label: "settings replication" });
-  assert.equal(beta.store.settings.updatedAt, (await beta.state()).settings.updatedAt);
+  assert.equal(Object.hasOwn(beta.store.settings, "updatedAt"), false);
+  assert.equal(Object.hasOwn((await beta.state()).settings, "updatedAt"), false);
+  assert.equal(beta.store.state.syncMeta.settingsUpdatedAt, alpha.store.state.syncMeta.settingsUpdatedAt);
 });
 
 test("deletions propagate through tombstones and never resurrect", async (t) => {
@@ -416,20 +432,21 @@ test("internal routes reject missing, late, forged and replayed signatures", asy
 });
 
 test("an unauthenticated state poll never exposes cluster identity", async (t) => {
-  const dataDir = tempDir(t, "gc-cluster-anon-");
+  const dataDir = makeTempDir("gc-cluster-anon-");
   const app = createApp({
     config: {
       dataDir, webDir: path.join(dataDir, "web"), adminPassword: "synthetic-anon-password", secretKey: "",
       timezone: "UTC", renewAheadMinutes: 30, renewIntervalMinutes: 600, requestTimeoutMs: 5000,
       clusterHeartbeatMs: 60000,
     },
-    fetchImpl: async () => jsonResponse(404, {}),
+    fetchImpl: localPassThroughFetch(),
     log: quiet,
   });
   await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
-    await new Promise((resolve) => app.server.close(resolve));
+    await closeServer(app.server);
     await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const login = await fetch(`${base}/api/auth/login`, {
@@ -553,8 +570,8 @@ test("internal auth failures are rate limited per source without affecting norma
 test("handshaking with a different cluster secret is refused without binding", async (t) => {
   const alpha = await startNode(t, { name: "alpha" });
   const beta = await startNode(t, { name: "beta" });
-  await alpha.call("PUT", "/api/cluster", { clusterSecret: "alpha-secret-0123456789abcdef" });
-  await beta.call("PUT", "/api/cluster", { clusterSecret: "beta-secret-0123456789abcdef" });
+  await alpha.call("PUT", "/api/cluster", { enabled: true, clusterSecret: "alpha-secret-0123456789abcdef", selfUrl: alpha.base });
+  await beta.call("PUT", "/api/cluster", { enabled: true, clusterSecret: "beta-secret-0123456789abcdef", selfUrl: beta.base });
   const result = await alpha.call("POST", "/api/cluster/peers", { url: beta.base, clusterSecret: "alpha-secret-0123456789abcdef" });
   assert.equal(result.status >= 400, true);
   assert.equal(alpha.cluster.doc.peers.length, 0, "a failed handshake binds nothing");
@@ -572,7 +589,8 @@ test("heartbeats report latency, and an offline node catches up after reconnecti
   assert.equal(peer.synced, true, "a converged cluster reports synced peers");
 
   // Simulate the peer being unreachable, then edit data only on alpha.
-  await new Promise((resolve) => beta.app.server.close(resolve));
+  await closeServer(beta.app.server);
+  await beta.app.close();
   const offline = await alpha.call("POST", "/api/cluster/heartbeat");
   assert.equal(offline.status, 200);
   const offlinePeer = offline.data.cluster.peers.find((item) => item.nodeId === beta.cluster.doc.nodeId);
@@ -592,28 +610,25 @@ test("heartbeats report latency, and an offline node catches up after reconnecti
       timezone: "UTC", renewAheadMinutes: 30, renewIntervalMinutes: 600, requestTimeoutMs: 5000,
       clusterHeartbeatMs: 60000,
     },
-    fetchImpl: async () => jsonResponse(404, {}),
+    fetchImpl: localPassThroughFetch(),
     log: quiet,
   });
   await new Promise((resolve) => restarted.server.listen(beta.port, "127.0.0.1", resolve));
-  t.after(async () => {
-    await new Promise((resolve) => restarted.server.close(resolve));
+  try {
+    const recovered = await alpha.call("POST", "/api/cluster/heartbeat");
+    assert.equal(recovered.status, 200);
+    const recoveredPeer = recovered.data.cluster.peers.find((item) => item.nodeId === beta.cluster.doc.nodeId);
+    assert.equal(recoveredPeer.status, "online", "the restart is detected by the next heartbeat");
+    await waitFor(() => restarted.store.site(site.id), { label: "offline catch-up" });
+    assert.equal(restarted.store.site(site.id).name, "离线期间的站点");
+    await alpha.call("POST", "/api/cluster/sync");
+    const settled = await alpha.call("POST", "/api/cluster/heartbeat");
+    const settledPeer = settled.data.cluster.peers.find((item) => item.nodeId === beta.cluster.doc.nodeId);
+    assert.equal(settledPeer.synced, true, "after reconciliation the digests match again");
+  } finally {
+    await closeServer(restarted.server);
     await restarted.close();
-  });
-  // The original beta graph still owns open sockets; release its timers and listeners.
-  t.after(async () => { await beta.app.close(); });
-
-  const recovered = await alpha.call("POST", "/api/cluster/heartbeat");
-  assert.equal(recovered.status, 200);
-  const recoveredPeer = recovered.data.cluster.peers.find((item) => item.nodeId === beta.cluster.doc.nodeId);
-  assert.equal(recoveredPeer.status, "online", "the restart is detected by the next heartbeat");
-  await waitFor(() => restarted.store.site(site.id) || beta.store.site(site.id), { label: "offline catch-up" });
-  const healed = restarted.store.site(site.id) || beta.store.site(site.id);
-  assert.equal(healed.name, "离线期间的站点");
-  await alpha.call("POST", "/api/cluster/sync");
-  const settled = await alpha.call("POST", "/api/cluster/heartbeat");
-  const settledPeer = settled.data.cluster.peers.find((item) => item.nodeId === beta.cluster.doc.nodeId);
-  assert.equal(settledPeer.synced, true, "after reconciliation the digests match again");
+  }
 });
 
 test("core switching, manual check-in forwarding and CORE_OFFLINE", async (t) => {
@@ -676,20 +691,21 @@ test("core selection validates that the node is bound", async (t) => {
 });
 
 test("cluster admin routes require an administrator in the legacy workspace", async (t) => {
-  const dataDir = tempDir(t, "gc-cluster-admin-");
+  const dataDir = makeTempDir("gc-cluster-admin-");
   const app = createApp({
     config: {
       dataDir, webDir: path.join(dataDir, "web"), adminPassword: "synthetic-password", secretKey: "",
       timezone: "UTC", renewAheadMinutes: 30, renewIntervalMinutes: 600, requestTimeoutMs: 5000,
       clusterHeartbeatMs: 60000,
     },
-    fetchImpl: async () => jsonResponse(404, {}),
+    fetchImpl: localPassThroughFetch(),
     log: quiet,
   });
   await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
-    await new Promise((resolve) => app.server.close(resolve));
+    await closeServer(app.server);
     await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const call = async (method, pathname, body, headers = {}) => {
@@ -741,7 +757,7 @@ test("cluster admin routes require an administrator in the legacy workspace", as
 
 test("panel routes internal cluster traffic to the legacy graph without a session", async (t) => {
   const { createPanel } = await import("../server/panel.js");
-  const dataDir = tempDir(t, "gc-cluster-panel-");
+  const dataDir = makeTempDir("gc-cluster-panel-");
   const panel = await createPanel({
     config: {
       dataDir, webDir: path.join(dataDir, "web"), host: "127.0.0.1", adminPassword: "synthetic-panel-password",
@@ -752,13 +768,14 @@ test("panel routes internal cluster traffic to the legacy graph without a sessio
         oidc: { enabled: false, adminSubjects: [], adminRoleValues: [], providerName: "SSO" },
       },
     },
-    fetchImpl: async () => jsonResponse(404, {}),
+    fetchImpl: localPassThroughFetch(),
     log: quiet,
   });
   await new Promise((resolve) => panel.server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
-    await new Promise((resolve) => panel.server.close(resolve));
+    await closeServer(panel.server);
     await panel.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${panel.server.address().port}`;
   const request = (method, pathname, body, headers = {}) => fetch(`${base}${pathname}`, {
