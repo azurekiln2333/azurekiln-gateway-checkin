@@ -345,7 +345,7 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 
 Account 公共视图另含 `needTurnstile:boolean,turnstileKind:"login"|"checkin"|null`、`checkins:[{at,day,periodKey,rewardText}]`（最近30天）和 `lastCheckedInAt`。Status 另含站点月记录 `monthRecords:[{date,rewardText}]` 和 `lastCheckinDate`。本地只为观察到的成功填写缺失 `checkedInAt`；未知 period/reset 保留 null，不按面板午夜伪造。真实 reset 决定新鲜度，未知站点时钟使用60秒资格缓存；历史日历仍保留。Batch 每条另含 siteId/label/siteName/gateway/currentLabel/rewardText/at。
 
-导出结构为 `{format:"gateway-checkin-accounts",version:2,exportedAt,accounts:[{provider:"chatflows"|"newapi",site,id,name,email,username,auth_mode,user_id?,password?,token?,refresh_token?,totp?}]}`。保留两网关两种模式及所有配置的密码/TOTP/访问/刷新能力，不导出 Cookie/sessionId/pending。密码与 New API 用户名保留1–8192原字符（含空白），备注60；支持原始legacy v2字段。真实 v1 浏览器迁移保留 `chatflows-checkin.accounts.v1` 原值作为回滚备份；v2成功清理行为不变。
+导出结构为 `{format:"gateway-checkin-accounts",version:2,exportedAt,accounts:[{provider,site,id,name,email,username,auth_mode,user_id?,password?,token?,refresh_token?,totp?}]}`（`provider` 对应 Sub2API 与 New API 两大网关的兼容标识）。保留两网关两种模式及所有配置的密码/TOTP/访问/刷新能力，不导出 Cookie/sessionId/pending。密码与 New API 用户名保留 1–8192 原字符（含空白），备注 60；兼容历史 v2 导入文件及旧版浏览器本地迁移备份。
 
 导入整体校验后才取 structure→排序账号锁，按 live 身份重算重复匹配；1000账号/2MiB上限，任一非法不写。优先同站点已知上游ID，冲突ID不合并，其他用兼容用户名/local ID。skip 保持现有对象/重试/计划；replace 清 identity/session/mark/pending，保计划/重试；仅新增初始化计划。`Store.commitAccounts` FIFO durable rename 后才发布，保同ID引用；失败不发布或清pending，无swap-before-save fallback。POST/PUT/DELETE/site写与timezone重排共用structure锁；timezone不等待运行中账号锁。PUT用纯draft比较解密值，仅语义变化验证/重排，投影在本次exclusive释放后。
 

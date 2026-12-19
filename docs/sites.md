@@ -51,7 +51,7 @@ the site to refresh its settings.
 
 The account dialog keeps the site-hosted login shortcuts (opening `<site>/login` or
 `<site>/api/v1/auth/oauth/linuxdo/start` in a new tab). For Sub2API forks that implement
-the Telegram Login Widget endpoint (`POST /api/v1/auth/telegram/login`, e.g. ChatflowsAI),
+the Telegram Login Widget endpoint (`POST /api/v1/auth/telegram/login`),
 the token tab additionally provides a panel-driven Telegram authorization flow:
 
 1. `POST /api/sites/:id/telegram-auth/start` reads `GET /api/v1/settings/public`, fetches
