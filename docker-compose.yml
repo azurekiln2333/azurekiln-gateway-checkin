@@ -1,0 +1,58 @@
+# ==============================================================================
+# Gateway Check-in Docker Compose（单文件：拉取镜像 / 本地源码构建二选一）
+# Single-file Compose: pull published image (default) OR build from local source.
+#
+# 需要 Docker Compose 2.24+（支持可选 .env）；没有 .env 时使用下列默认值。
+# Requires Docker Compose 2.24+ (optional .env); defaults below apply when .env is absent.
+# 升级/重建时请保留原 Compose 项目名和 gateway-data 卷；切勿用 down -v 删除持久数据。
+# Keep the original Compose project name and gateway-data volume; never run `down -v`.
+# ==============================================================================
+services:
+  gateway-checkin:
+    # ---------- 方式一：拉取官方镜像（默认，直接 docker compose up -d） ----------
+    # ---------- Mode 1: Pull published image (default: `docker compose up -d`) ----------
+    image: ${GATEWAY_IMAGE:-ghcr.io/azurekiln2333/azurekiln-gateway-checkin:latest}
+
+    # ---------- 方式二：本地源码构建（注释上面 image 行，取消下面 5 行注释后运行 docker compose up -d --build） ----------
+    # ---------- Mode 2: Local source build (comment `image` above, uncomment 5 lines below, run `docker compose up -d --build`) ----------
+    # image: ${GATEWAY_BUILD_IMAGE:-gateway-checkin:local}
+    # pull_policy: build
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
+
+    container_name: ${GATEWAY_CONTAINER_NAME:-gateway-checkin}
+    restart: ${GATEWAY_RESTART:-unless-stopped}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "${PORT:-8765}"
+      DATA_DIR: /data
+      TZ_DEFAULT: "${TZ_DEFAULT:-Asia/Shanghai}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
+      APP_SECRET: "${APP_SECRET:-}"
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      AUTH_MODE: "${AUTH_MODE:-admin-only}"
+      OIDC_ENABLED: "${OIDC_ENABLED:-false}"
+      OIDC_ISSUER: "${OIDC_ISSUER:-}"
+      OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-}"
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
+      OIDC_SCOPE: "${OIDC_SCOPE:-openid profile email roles}"
+      OIDC_PROVIDER_NAME: "${OIDC_PROVIDER_NAME:-SSO}"
+      OIDC_ADMIN_SUBJECTS: "${OIDC_ADMIN_SUBJECTS:-}"
+      OIDC_ADMIN_ROLE_CLAIM: "${OIDC_ADMIN_ROLE_CLAIM:-}"
+      OIDC_ADMIN_ROLE_VALUES: "${OIDC_ADMIN_ROLE_VALUES:-}"
+      AUTH_SESSION_TTL_MS: "${AUTH_SESSION_TTL_MS:-43200000}"
+      AUTH_TRANSACTION_TTL_MS: "${AUTH_TRANSACTION_TTL_MS:-600000}"
+    ports:
+      # 默认只监听宿主机回环；对外访问前请设置管理密码或 OIDC 并配置 HTTPS。
+      # Bound to loopback by default; configure password/OIDC and HTTPS before public access.
+      - "${GATEWAY_BIND_HOST:-127.0.0.1}:${GATEWAY_PORT:-21831}:${PORT:-8765}"
+    volumes:
+      - gateway-data:/data
+
+volumes:
+  gateway-data:
