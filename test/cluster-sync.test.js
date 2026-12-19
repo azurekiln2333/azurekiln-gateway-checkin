@@ -344,6 +344,21 @@ test("internal routes reject missing, late, forged and replayed signatures", asy
   });
   assert.equal(unsigned.status, 401, "no signature cannot authenticate");
 
+  // A valid signature without the anti-replay nonce is refused.
+  const noNonce = alpha.cluster.signHeaders("POST", "/api/cluster/internal/heartbeat", body);
+  delete noNonce["X-Cluster-Nonce"];
+  const noNonceResponse = await fetch(`${beta.base}/api/cluster/internal/heartbeat`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...noNonce }, body,
+  });
+  assert.equal(noNonceResponse.status, 401, "the nonce header is mandatory");
+
+  const badNonce = alpha.cluster.signHeaders("POST", "/api/cluster/internal/heartbeat", body);
+  badNonce["X-Cluster-Nonce"] = "not-a-hex-nonce";
+  const badNonceResponse = await fetch(`${beta.base}/api/cluster/internal/heartbeat`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...badNonce }, body,
+  });
+  assert.equal(badNonceResponse.status, 401, "a malformed nonce is refused before any HMAC work");
+
   const forged = alpha.cluster.signHeaders("POST", "/api/cluster/internal/heartbeat", body);
   forged["X-Cluster-Signature"] = "0".repeat(64);
   const forgedResponse = await fetch(`${beta.base}/api/cluster/internal/heartbeat`, {
@@ -367,13 +382,27 @@ test("internal routes reject missing, late, forged and replayed signatures", asy
   const replayed = await fetch(`${beta.base}/api/cluster/internal/heartbeat`, {
     method: "POST", headers: { "Content-Type": "application/json", ...fresh }, body,
   });
-  assert.equal(replayed.status, 401, "an identical signature is rejected as a replay");
+  assert.equal(replayed.status, 401, "replaying the captured nonce is refused");
+  assert.equal((await replayed.json()).error.code, "CLUSTER_AUTH_FAILED");
+
+  const twice = alpha.cluster.signHeaders("POST", "/api/cluster/internal/heartbeat", body);
+  const first = await fetch(`${beta.base}/api/cluster/internal/heartbeat`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...twice }, body,
+  });
+  const second = await fetch(`${beta.base}/api/cluster/internal/heartbeat`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...twice }, body,
+  });
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 401, "one nonce authorizes exactly one request");
+  assert.notEqual(alpha.cluster.signHeaders("GET", "/api/cluster/internal/snapshot", "")["X-Cluster-Nonce"],
+    alpha.cluster.signHeaders("GET", "/api/cluster/internal/snapshot", "")["X-Cluster-Nonce"],
+    "every signature gets a fresh nonce even within the same millisecond");
 
   // A body swapped after signing invalidates the body digest.
   const signed = alpha.cluster.signHeaders("POST", "/api/cluster/internal/heartbeat", body);
   const tampered = await fetch(`${beta.base}/api/cluster/internal/heartbeat`, {
     method: "POST", headers: { "Content-Type": "application/json", ...signed },
-    body: JSON.stringify({ nodeId: "other-node", nodeName: "other" }),
+    body: JSON.stringify({ nodeId: alpha.cluster.doc.nodeId, nodeName: "other" }),
   });
   assert.equal(tampered.status, 401);
 
@@ -384,6 +413,141 @@ test("internal routes reject missing, late, forged and replayed signatures", asy
   const payload = await snapshot.json();
   assert.equal(typeof payload.state.state.data, "string");
   assert.equal(JSON.stringify(payload).includes("enc:v1:"), false, "ciphertext sealed by the node key is never relayed");
+});
+
+test("an unauthenticated state poll never exposes cluster identity", async (t) => {
+  const dataDir = tempDir(t, "gc-cluster-anon-");
+  const app = createApp({
+    config: {
+      dataDir, webDir: path.join(dataDir, "web"), adminPassword: "synthetic-anon-password", secretKey: "",
+      timezone: "UTC", renewAheadMinutes: 30, renewIntervalMinutes: 600, requestTimeoutMs: 5000,
+      clusterHeartbeatMs: 60000,
+    },
+    fetchImpl: async () => jsonResponse(404, {}),
+    log: quiet,
+  });
+  await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve) => app.server.close(resolve));
+    await app.close();
+  });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const login = await fetch(`${base}/api/auth/login`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password: "synthetic-anon-password" }),
+  });
+  const cookie = login.headers.getSetCookie()[0].split(";", 1)[0];
+  const enabled = await fetch(`${base}/api/cluster`, {
+    method: "PUT", headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({ generateSecret: true, enabled: true }),
+  });
+  assert.equal(enabled.status, 200);
+
+  const anonymous = await (await fetch(`${base}/api/state`)).json();
+  assert.equal(Object.hasOwn(anonymous.meta, "cluster"), false,
+    "anonymous callers must not learn nodeId, nodeName, role or peerCount");
+  assert.equal(JSON.stringify(anonymous).includes("node_"), false, "no node identifier leaks through /api/state");
+  assert.equal(anonymous.meta.authed, false);
+
+  const authed = await (await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).json();
+  assert.equal(authed.meta.cluster.enabled, true);
+  assert.match(authed.meta.cluster.nodeId, /^node_/);
+  assert.equal(authed.meta.cluster.canManageCluster, true);
+});
+
+test("a signed request may not claim another node's identity in its body", async (t) => {
+  const [alpha, beta] = await startCluster(t, 2, { names: ["alpha", "beta"] });
+  const body = JSON.stringify({ nodeId: beta.cluster.doc.nodeId, nodeName: "alpha", url: alpha.base });
+  const signed = alpha.cluster.signHeaders("POST", "/api/cluster/internal/heartbeat", body);
+  const response = await fetch(`${beta.base}/api/cluster/internal/heartbeat`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...signed }, body,
+  });
+  assert.equal(response.status, 403, "the signing node must match the body identity");
+  assert.equal((await response.json()).error.code, "NODE_IDENTITY_MISMATCH");
+
+  const pushBody = JSON.stringify({ nodeId: beta.cluster.doc.nodeId, digest: "x", state: { v: 1 } });
+  const pushSigned = alpha.cluster.signHeaders("POST", "/api/cluster/internal/push", pushBody);
+  const push = await fetch(`${beta.base}/api/cluster/internal/push`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...pushSigned }, body: pushBody,
+  });
+  assert.equal(push.status, 403, "push also binds the body identity to the signature");
+});
+
+test("an unbound node cannot reach the check-in core endpoint", async (t) => {
+  const [alpha, beta] = await startCluster(t, 2, { names: ["alpha", "beta"] });
+  // The HMAC secret authenticates the caller, but alpha is not bound on beta?
+  // It is; use a second, deliberately unbound identity signed with the shared key.
+  const stranger = "node_unbound0001";
+  const bodyText = JSON.stringify({ kind: "single", accountId: "does-not-matter" });
+  const timestampText = String(Date.now());
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const digest = crypto.createHash("sha256").update(bodyText, "utf8").digest("hex");
+  const payload = `POST\n/api/cluster/internal/execute-checkin\n${timestampText}\n${nonce}\n${digest}`;
+  const signature = crypto.createHmac("sha256", CLUSTER_SECRET).update(payload).digest("hex");
+  const response = await fetch(`${beta.base}/api/cluster/internal/execute-checkin`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json", "X-Cluster-Node-Id": stranger,
+      "X-Cluster-Timestamp": timestampText, "X-Cluster-Nonce": nonce, "X-Cluster-Signature": signature,
+    },
+    body: bodyText,
+  });
+  assert.equal(response.status, 403, "an unbound node never reaches the check-in engine");
+  assert.equal((await response.json()).error.code, "PEER_UNKNOWN");
+  assert.equal(alpha.cluster.doc.peers.length, 1);
+  assert.equal(beta.cluster.doc.peers.some((peer) => peer.nodeId === stranger), false);
+});
+
+test("AES-GCM payloads are bound to the sender identity through AAD", async (t) => {
+  const [alpha, beta] = await startCluster(t, 2, { names: ["alpha", "beta"] });
+  // beta seals its snapshot with AAD "beta"; replaying it as alpha must fail to open.
+  const snapshot = await fetch(`${beta.base}/api/cluster/internal/snapshot`, {
+    headers: alpha.cluster.signHeaders("GET", "/api/cluster/internal/snapshot", ""),
+  });
+  assert.equal(snapshot.status, 200);
+  const sealed = (await snapshot.json()).state;
+  const bodyText = JSON.stringify({ nodeId: alpha.cluster.doc.nodeId, digest: sealed.digest, state: sealed.state });
+  const headers = alpha.cluster.signHeaders("POST", "/api/cluster/internal/push", bodyText);
+  const response = await fetch(`${beta.base}/api/cluster/internal/push`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: bodyText,
+  });
+  assert.equal(response.status, 400, "a ciphertext minted for another node cannot be transplanted");
+  assert.equal((await response.json()).error.code, "SYNC_DECRYPT_FAILED");
+  assert.ok(beta.cluster.lastSyncError.includes("解密"), "the failed sync is reported to the operator");
+});
+
+test("a redirecting peer is refused instead of followed", async (t) => {
+  const node = await startNode(t, {
+    name: "redirect-guard",
+    fetchImpl: async () => new Response(null, { status: 302, headers: { Location: "http://evil.example/internal" } }),
+  });
+  await node.useClusterSecret();
+  const result = await node.call("POST", "/api/cluster/peers", { url: "http://127.0.0.1:9" });
+  assert.equal(result.status, 502, JSON.stringify(result.data));
+  assert.equal(result.data.error.code, "CLUSTER_HANDSHAKE_FAILED");
+  assert.match(result.data.error.message, /重定向/);
+  assert.equal(node.cluster.doc.peers.length, 0, "a redirecting peer is never bound");
+});
+
+test("internal auth failures are rate limited per source without affecting normal traffic", async (t) => {
+  const [alpha, beta] = await startCluster(t, 2, { names: ["alpha", "beta"] });
+  const bodyText = JSON.stringify({ nodeId: alpha.cluster.doc.nodeId, nodeName: "alpha" });
+  // Legitimate traffic never trips the limiter.
+  for (let index = 0; index < 35; index += 1) {
+    const headers = alpha.cluster.signHeaders("POST", "/api/cluster/internal/heartbeat", bodyText);
+    const response = await fetch(`${beta.base}/api/cluster/internal/heartbeat`, {
+      method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: bodyText,
+    });
+    assert.equal(response.status, 200, `legit request ${index} must stay allowed`);
+  }
+  assert.equal(beta.cluster.authFailures.size, 0, "successful calls record no failures");
+  assert.equal(beta.cluster.isRateLimited("203.0.113.9"), false);
+
+  // Failures inside the window enable the limiter; expired windows clear it.
+  beta.cluster.authFailures.set("203.0.113.9", { firstAt: Date.now(), count: 31 });
+  assert.equal(beta.cluster.isRateLimited("203.0.113.9"), true);
+  beta.cluster.authFailures.set("198.51.100.7", { firstAt: Date.now() - 61_000, count: 99 });
+  assert.equal(beta.cluster.isRateLimited("198.51.100.7"), false, "the window expires after a minute");
 });
 
 test("handshaking with a different cluster secret is refused without binding", async (t) => {
@@ -540,7 +704,8 @@ test("cluster admin routes require an administrator in the legacy workspace", as
 
   const anonymousMeta = await call("GET", "/api/state");
   assert.equal(anonymousMeta.status, 200);
-  assert.equal(anonymousMeta.data.meta.cluster.canManageCluster, false);
+  assert.equal(Object.hasOwn(anonymousMeta.data.meta, "cluster"), false,
+    "an unauthenticated poll never learns the node identity or role");
   const anonymous = await call("PUT", "/api/cluster", { generateSecret: true });
   assert.equal(anonymous.status, 401, "cluster administration needs a session");
   const login = await call("POST", "/api/auth/login", { password: "synthetic-password" });
@@ -553,12 +718,23 @@ test("cluster admin routes require an administrator in the legacy workspace", as
   assert.equal(adminMeta.data.meta.cluster.canManageCluster, true);
   const enabled = await call("PUT", "/api/cluster", { generateSecret: true, enabled: true }, { Cookie: cookie });
   assert.equal(enabled.status, 200, JSON.stringify(enabled.data));
-  assert.equal(enabled.data.cluster.enabled, true);
+  assert.equal(enabled.data.enabled, true, "PUT /api/cluster answers with a flat view");
+  assert.equal(Object.hasOwn(enabled.data, "cluster"), false);
   assert.equal(typeof enabled.data.generatedSecret, "string");
+  assert.equal(typeof enabled.data.stateDigest, "string");
+  assert.equal(enabled.data.lastSyncError, "");
+  assert.equal(enabled.data.siteCount, 0);
+  assert.equal(enabled.data.accountCount, 0);
   const badInterval = await call("PUT", "/api/cluster", { heartbeatIntervalMs: 1000 }, { Cookie: cookie });
   assert.equal(badInterval.status, 400);
   const shortSecret = await call("PUT", "/api/cluster", { clusterSecret: "short" }, { Cookie: cookie });
   assert.equal(shortSecret.status, 400);
+  const weakSecret = await call("PUT", "/api/cluster", { clusterSecret: "only-23-chars-abcdefghi" }, { Cookie: cookie });
+  assert.equal(weakSecret.status, 400, "a manual secret must be at least 24 characters");
+  const spacedSecret = await call("PUT", "/api/cluster", { clusterSecret: "cluster secret with spaces!!" }, { Cookie: cookie });
+  assert.equal(spacedSecret.status, 400, "a manual secret may not contain whitespace");
+  const strongSecret = await call("PUT", "/api/cluster", { clusterSecret: CLUSTER_SECRET }, { Cookie: cookie });
+  assert.equal(strongSecret.status, 200, JSON.stringify(strongSecret.data));
   const badUrl = await call("PUT", "/api/cluster", { selfUrl: "http://user:pass@node.example" }, { Cookie: cookie });
   assert.equal(badUrl.status, 400);
 });
