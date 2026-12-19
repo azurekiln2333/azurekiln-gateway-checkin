@@ -41,6 +41,24 @@ order is not an identity contract. Two trusted toolbar approvals bind exact
 browser-supplied panel/upstream documents; only the owned callback may return a
 result. Permissions stay `activeTab` and `scripting`, with no host permissions.
 
+Firefox 128+ MV3 keeps `manifest.json` as the unchanged Chrome contract and adds
+`manifest.firefox.json` (`background.scripts` + `type: module`, no
+`service_worker`/`minimum_chrome_version`, `browser_specific_settings.gecko`
+id `gateway-checkin-verification@azurekiln.local`, `strict_min_version 128.0`,
+same two permissions). Because Firefox exposes no native `documentId` on
+`executeScript` results or `port.sender`, `readPanelRequest`/`readDocument`
+generate one per-document ISOLATED-world `globalThis.__gcDocId` (`docId` in the
+result, reset on reload), the worker tags it `ff:<docId>` for the broker, targets
+`{ tabId, frameIds: [0] }`, passes `expectedDocId` only to `connectPanel`
+(port name `gc-verification-panel:<requestNonce>:<docId>`, returned as
+`{ url, docId }`; without `expectedDocId` the Chrome `{ url }` contract and port
+name are byte-identical), and re-verifies with `readDocument` immediately before
+`runOwnedWidget`/approve("upstream") and `cancelOwnedWidget`. Missing/blank/mismatched
+`docId`, a wrong or forged port name, a changed frame/tab/url, or a same-origin
+reload all fail closed. `scripts/build-firefox-extension.mjs` copies
+`browser-extension/` and writes `manifest.firefox.json` as `manifest.json`; no
+signing material or host permission is added.
+
 Default browser timers retain the global receiver: wrap calls as
 `(...args) => globalThis.setTimeout(...args)` and likewise for clearTimeout.
 Storing a native timer as a controller method then calling it gives the browser
@@ -99,6 +117,10 @@ wrong-code retries and zero account/activity/state writes for unsaved operations
 Runanytime kind/action/origin gate and exact schema/source/nonce/TTL/one-use rules.
 `test/browser-extension-bridges.test.js` invokes the serialized bridge with
 Chrome-style reordered arguments, plus every changed/missing field and cleanup.
+`test/browser-extension-firefox.test.js` checks the Firefox manifest contract,
+the serialized `connectPanel.toString()` path, a Firefox emulation rejecting
+`documentIds` with no `documentId` in results/senders (two approvals, reloads,
+forged ports/docIds/cross-tab senders) and the build script output directory.
 `e2e/runanytime-checkin.spec.js` has five real built-panel/HTTP/Engine/adapter/
 bounded-proof-worker scenarios. Install the POST observer before the first UI
 click; assert complete path/body traces including the initial no-answer request,

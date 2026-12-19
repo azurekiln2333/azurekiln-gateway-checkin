@@ -1,16 +1,23 @@
-/** All injected functions are self-contained; Chrome serializes only func. */
+/** All injected functions are self-contained; Chrome/Firefox serialize only func. */
 export function readPanelRequest() {
   if (window.top !== window) return null;
   const node = document.getElementById("gc-verification-request");
   if (!node || node.tagName !== "SCRIPT" || node.type !== "application/json") return null;
-  try { return { url: location.href, request: JSON.parse(node.textContent) }; } catch { return null; }
+  try {
+    // Firefox has no native documentIds; a per-isolated-world pagescript
+    // global gives this top-level document a reload-resetting identity.
+    const docId = globalThis.__gcDocId || (globalThis.__gcDocId = crypto.randomUUID());
+    return { url: location.href, request: JSON.parse(node.textContent), docId };
+  } catch { return null; }
 }
 
 export function readDocument() {
-  return window.top === window ? { url: location.href } : null;
+  if (window.top !== window) return null;
+  const docId = globalThis.__gcDocId || (globalThis.__gcDocId = crypto.randomUUID());
+  return { url: location.href, docId };
 }
 
-export async function connectPanel({ request, expiresAt }) {
+export async function connectPanel({ request, expiresAt, expectedDocId }) {
   const node = document.getElementById("gc-verification-request");
   // Chrome serializes injected args through dictionaries whose key order can
   // differ from the page's JSON. Bind exact fields/values, not serialization.
@@ -21,15 +28,23 @@ export async function connectPanel({ request, expiresAt }) {
     && fields.every((key) => Object.hasOwn(request, key) && Object.hasOwn(value, key)
       && (typeof request[key] === "string" || typeof request[key] === "number") && value[key] === request[key]);
   const href = location.href;
+  // Firefox fallback: the worker-supplied page identity must still be the one
+  // this isolated world generated; otherwise the document was replaced.
+  const identityBound = !expectedDocId || globalThis.__gcDocId === expectedDocId;
   const matches = () => {
     try {
       return window.top === window && location.href === href && node?.isConnected
-        && sameRequest(JSON.parse(node.textContent));
+        && sameRequest(JSON.parse(node.textContent))
+        && (!expectedDocId || globalThis.__gcDocId === expectedDocId);
     } catch { return false; }
   };
-  if (!matches() || Date.now() >= expiresAt) return null;
+  if (!identityBound || !matches() || Date.now() >= expiresAt) return null;
   return new Promise((resolve) => {
-    const port = chrome.runtime.connect({ name: `gc-verification-panel:${request.requestNonce}` });
+    const portName = expectedDocId
+      ? `gc-verification-panel:${request.requestNonce}:${expectedDocId}`
+      : `gc-verification-panel:${request.requestNonce}`;
+    const runtime = typeof browser !== "undefined" ? browser : chrome;
+    const port = runtime.runtime.connect({ name: portName });
     let finished = false;
     let connected = false;
     let expiry;
@@ -70,7 +85,7 @@ export async function connectPanel({ request, expiresAt }) {
       if (message?.pageNonce !== request.pageNonce || message.requestNonce !== request.requestNonce) return;
       if (message.type === "connected" && !connected) {
         connected = true;
-        resolve({ url: href });
+        resolve(expectedDocId ? { url: href, docId: expectedDocId } : { url: href });
       } else if (message.type === "result" && connected) {
         if (Date.now() >= expiresAt) { finish({ error: "EXPIRED" }); return; }
         if (message.accountId !== request.accountId || message.action !== request.action || message.kind !== request.kind) return;

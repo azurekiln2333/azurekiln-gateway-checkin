@@ -5,6 +5,46 @@ in your existing Chrome/Chromium (Developer mode → Load unpacked → select th
 directory). No install/build step, host allowlist, cookies or storage permission
 is needed. The only permissions are `activeTab` and `scripting`.
 
+## Firefox 128+ (MV3)
+
+`manifest.json` stays the exact Chrome MV3 contract (`background.service_worker`
++ `minimum_chrome_version`). Firefox 128+ Event Pages use `manifest.firefox.json`
+instead: `background: { scripts: ["background.js"], type: "module" }`, no
+`service_worker`, no `minimum_chrome_version`, the same `activeTab`/`scripting`
+permissions (never host permissions), and `browser_specific_settings.gecko` with
+id `gateway-checkin-verification@azurekiln.local` and `strict_min_version`
+`128.0`. `background.js`/`popup.js` use `globalThis.browser || globalThis.chrome`;
+injected functions stay self-contained because Firefox serializes only
+`func.toString()`.
+
+Firefox has no native `documentId` for `scripting.executeScript` or
+`runtime.Port.sender`. The worker therefore falls back to a per-document
+isolated-world identity: `readPanelRequest`/`readDocument` generate one
+`globalThis.__gcDocId` (reset on reload/navigation) and return it as `docId`;
+the worker tags it `ff:<docId>` for the broker (protocol validation unchanged),
+targets `{ tabId, frameIds: [0] }`, passes `expectedDocId` only to
+`connectPanel` and binds the port name
+`gc-verification-panel:<requestNonce>:<docId>`. It re-reads the document
+through `readDocument` immediately before `runOwnedWidget` (MAIN world) and
+before `cancelOwnedWidget`; a same-origin reload yields a new `docId` and fails
+closed. Chrome's native `documentId` path is unchanged.
+
+Build the loadable Firefox directory (no network, Node built-ins only):
+
+```sh
+node scripts/build-firefox-extension.mjs dist-firefox
+# then: about:debugging#/runtime/this-firefox -> Load Temporary Add-on -> dist-firefox/manifest.json
+```
+
+`buildFirefoxExtension(outDir)` is also exported from
+`scripts/build-firefox-extension.mjs`. It copies `browser-extension/` and writes
+`manifest.firefox.json` as `manifest.json` (the Firefox manifest is not copied
+itself). Unsigned temporary add-ons load for local testing; a permanent Firefox
+install needs Mozilla add-on signing (AMO) or Developer Edition / Nightly with
+`xpinstall.signatures.required=false` — self-signed `.xpi` packages are not
+accepted by release Firefox. No production certificate, private key or signing
+password belongs in this repository or public CI.
+
 ## One operation, two explicit approvals
 
 1. Start the desired panel operation. When it requests human verification, leave
@@ -16,7 +56,7 @@ is needed. The only permissions are `activeTab` and `scripting`.
    **in that upstream window** and approve the exact document again.
 4. Complete only the independently rendered “网关签到” widget. Do not submit the
    original upstream form or its check-in control. A new answer returns through
-   Chrome `executeScript` IPC → volatile worker → the original panel's exact
+   Chrome/Firefox `executeScript` IPC → volatile worker → the original panel's exact
    top-level document; the panel resumes once.
 
 The helper does not read form fields, hidden answers, cookies or storage, invoke
@@ -58,4 +98,6 @@ token, IP spoofing or TLS bypass.
 
 The source release archive contains this directory. Docker/Node runtime has no
 browser engine or Playwright runtime dependency. Chrome for extension tests is
-installed only on GitHub-hosted runners and is not packaged.
+installed only on GitHub-hosted runners and is not packaged. Firefox coverage is
+unit/mock only (`test/browser-extension-firefox.test.js`); installed Firefox
+acceptance is separate and not claimed here.

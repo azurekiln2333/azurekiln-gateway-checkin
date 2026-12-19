@@ -2,7 +2,9 @@ const status = document.getElementById("status");
 const approve = document.getElementById("approve");
 const cancel = document.getElementById("cancel");
 let review;
-const send = (message) => chrome.runtime.sendMessage(message);
+// Chrome exposes only `chrome`; Firefox 128+ exposes both, preferring `browser`.
+const extensionApi = globalThis.browser || globalThis.chrome;
+const send = (message) => extensionApi.runtime.sendMessage(message);
 const errors = {
   CHECKIN_FAIL_CLOSED: "本版签到续接尚待独立的上游协议接线；没有发起验证或签到。",
   PAGE_CHANGED: "页面已变化，请在原页面重新批准。",
