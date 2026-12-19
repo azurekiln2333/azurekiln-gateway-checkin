@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - docker-compose.yml
+      - docker-compose.yaml
       - .env.example
       - .github/workflows/sync-deploy-branch.yml
 
@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   sync-deploy:
-    name: Sync docker-compose.yml and .env.example to deploy
+    name: Sync docker-compose.yaml and .env.example to deploy
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -31,9 +31,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          docker compose -f docker-compose.yaml config -q
           short_sha="${GITHUB_SHA:0:7}"
           stage=$(mktemp -d "$RUNNER_TEMP/deploy-stage-XXXXXX")
-          cp docker-compose.yml "$stage/docker-compose.yml"
+          cp docker-compose.yaml "$stage/docker-compose.yaml"
           cp .env.example "$stage/.env.example"
 
           git config user.name "azurekiln2333"
@@ -49,9 +50,9 @@ jobs:
           git rm -rf --ignore-unmatch . > /dev/null 2>&1 || true
           find . -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
 
-          cp "$stage/docker-compose.yml" ./docker-compose.yml
+          cp "$stage/docker-compose.yaml" ./docker-compose.yaml
           cp "$stage/.env.example" ./.env.example
-          git add -- docker-compose.yml .env.example
+          git add -- docker-compose.yaml .env.example
 
           if git diff --cached --quiet; then
             echo "deploy branch is already up to date with main (${short_sha})"

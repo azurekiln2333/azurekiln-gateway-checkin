@@ -4,12 +4,14 @@ set -euo pipefail
 unset COMPOSE_FILE COMPOSE_PROFILES GATEWAY_IMAGE GATEWAY_BUILD_IMAGE GATEWAY_CONTAINER_NAME GATEWAY_RESTART GATEWAY_BIND_HOST GATEWAY_PORT PORT TZ_DEFAULT ADMIN_PASSWORD ALLOWED_HOSTS APP_SECRET
 pull="$RUNNER_TEMP/gateway-compose-pull.json"
 custom="$RUNNER_TEMP/gateway-compose-custom.json"
-build_yml="$RUNNER_TEMP/docker-compose.build-check.yml"
+build_yaml="$RUNNER_TEMP/docker-compose.build-check.yaml"
 build="$RUNNER_TEMP/gateway-compose-build.json"
 
 printf 'Compose contract: single-file default pull mode (no Watchtower)\n'
+test ! -e docker-compose.yml
 test ! -e docker-compose.build.yml
-docker compose --env-file /dev/null -p gateway-compose-ci -f docker-compose.yml config --format json > "$pull"
+test ! -e docker-compose.build.yaml
+docker compose --env-file /dev/null -p gateway-compose-ci -f docker-compose.yaml config --format json > "$pull"
 jq -e '
   (.services | keys) == ["gateway-checkin"] and
   .services["gateway-checkin"] as $app |
@@ -25,7 +27,7 @@ jq -e '
 ' "$pull" > /dev/null
 
 printf 'Compose contract: custom overrides\n'
-GATEWAY_IMAGE=ghcr.io/example/synthetic:fixed GATEWAY_BIND_HOST=127.0.0.2 GATEWAY_PORT=18765 PORT=8766 GATEWAY_RESTART=on-failure ADMIN_PASSWORD=synthetic-ci-password ALLOWED_HOSTS=synthetic-ci.example docker compose --env-file /dev/null -p gateway-compose-ci -f docker-compose.yml config --format json > "$custom"
+GATEWAY_IMAGE=ghcr.io/example/synthetic:fixed GATEWAY_BIND_HOST=127.0.0.2 GATEWAY_PORT=18765 PORT=8766 GATEWAY_RESTART=on-failure ADMIN_PASSWORD=synthetic-ci-password ALLOWED_HOSTS=synthetic-ci.example docker compose --env-file /dev/null -p gateway-compose-ci -f docker-compose.yaml config --format json > "$custom"
 jq -e '
   (.services | keys) == ["gateway-checkin"] and
   .services["gateway-checkin"] as $app |
@@ -39,8 +41,8 @@ printf 'Compose contract: uncommented inline local-build block\n'
 sed -E \
   -e 's/^    image: \$\{GATEWAY_IMAGE:-/# image: ${GATEWAY_IMAGE:-/' \
   -e 's/^    # (image: \$\{GATEWAY_BUILD_IMAGE:-|pull_policy: build|build:|  context: \.|  dockerfile: Dockerfile)/    \1/' \
-  docker-compose.yml > "$build_yml"
-docker compose --env-file /dev/null --project-directory "$GITHUB_WORKSPACE" -p gateway-compose-ci -f "$build_yml" config --format json > "$build"
+  docker-compose.yaml > "$build_yaml"
+docker compose --env-file /dev/null --project-directory "$GITHUB_WORKSPACE" -p gateway-compose-ci -f "$build_yaml" config --format json > "$build"
 jq -e --arg root "$GITHUB_WORKSPACE" '
   (.services | keys) == ["gateway-checkin"] and
   .services["gateway-checkin"] as $app |

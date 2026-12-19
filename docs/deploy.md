@@ -4,7 +4,7 @@
 
 ## 拉取镜像部署
 
-需要 Docker Engine 与 Docker Compose **2.24+**（支持可选 `env_file.required: false`）。在同一个部署目录保存 `docker-compose.yml`；可选创建 `.env`。默认应用镜像是 `ghcr.io/azurekiln2333/azurekiln-gateway-checkin:latest`。
+需要 Docker Engine 与 Docker Compose **2.24+**（支持可选 `env_file.required: false`）。在同一个部署目录保存 `docker-compose.yaml`；可选创建 `.env`。默认应用镜像是 `ghcr.io/azurekiln2333/azurekiln-gateway-checkin:latest`。
 
 **拉取模式以该镜像已成功发布且部署端有读取权限为前提。** 首次 GHCR 包的可见性由仓库维护者确认；发布工作流中的真实匿名拉取通过后，才可按公开镜像使用。遇到 `manifest unknown` 或 `denied`，先核对发布结果和包权限，不要把配置文件存在当作镜像已可拉取的证据。镜像发布前可使用下述源码构建模式。
 
@@ -14,7 +14,7 @@ docker compose up -d
 docker compose logs -f gateway-checkin
 ```
 
-只有 `docker-compose.yml` 时，`docker compose up -d` 会按需拉取并启动单个应用容器；显式 `pull` 可在创建容器前检查镜像可用性。打开 `http://127.0.0.1:21831`。应用以非 root 用户运行，状态与自动生成的加密密钥保存在 `/data`。
+只有 `docker-compose.yaml` 时，`docker compose up -d` 会按需拉取并启动单个应用容器；显式 `pull` 可在创建容器前检查镜像可用性。打开 `http://127.0.0.1:21831`。应用以非 root 用户运行，状态与自动生成的加密密钥保存在 `/data`。
 
 ### 为拉取版安装人机验证扩展
 
@@ -43,7 +43,7 @@ Write-Output "扩展说明：$(Join-Path $extension 'README.md')"
 
 ## 源码构建部署
 
-`docker-compose.yml` 已内置本地源码构建配置段（默认注释）。在完整源码目录中，注释掉默认的 `image: ${GATEWAY_IMAGE:-...}` 行并取消「方式二：本地源码构建」的 5 行注释后运行：
+`docker-compose.yaml` 已内置本地源码构建配置段（默认注释）。在完整源码目录中，注释掉默认的 `image: ${GATEWAY_IMAGE:-...}` 行并取消「方式二：本地源码构建」的 5 行注释后运行：
 
 ```sh
 docker compose up -d --build
