@@ -27,7 +27,7 @@
 
 ### 方式一：仅拉取部署文件（推荐，最省事）
 
-仓库维护了只包含 `docker-compose.yml` 与 `.env.example` 的独立 `deploy` 分支，并与 `main` 自动保持同步：
+仓库维护了只包含 `docker-compose.yaml` 与 `.env.example` 的独立 `deploy` 分支，并与 `main` 自动保持同步：
 
 ```bash
 git clone -b deploy --single-branch https://github.com/azurekiln2333/azurekiln-gateway-checkin.git gateway-checkin
@@ -45,10 +45,10 @@ docker compose pull && docker compose up -d
 
 ### 方式二：完整源码目录（支持本地构建）
 
-拉取官方镜像与本地源码构建已合并在同一个 [docker-compose.yml](docker-compose.yml) 中：
+拉取官方镜像与本地源码构建已合并在同一个 [docker-compose.yaml](docker-compose.yaml) 中：
 
 - **默认拉取官方镜像**：直接运行 `docker compose up -d`。
-- **切换本地源码构建**：在 [docker-compose.yml](docker-compose.yml) 中注释默认的 `GATEWAY_IMAGE` 行，取消下方「方式二：本地源码构建」的 5 行注释后运行：
+- **切换本地源码构建**：在 [docker-compose.yaml](docker-compose.yaml) 中注释默认的 `GATEWAY_IMAGE` 行，取消下方「方式二：本地源码构建」的 5 行注释后运行：
 
 ```bash
 docker compose up -d --build

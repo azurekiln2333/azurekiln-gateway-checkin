@@ -290,7 +290,7 @@ jobs:
           stage="$RUNNER_TEMP/gateway-checkin"
           out="$RUNNER_TEMP/gateway-package"
           mkdir -p "$stage" "$out"
-          git archive --format=tar HEAD server browser-extension scripts/build-firefox-extension.mjs package.json package-lock.json vite.config.js web Dockerfile docker-compose.yml .dockerignore .env.example start.cmd README.md docs | tar -x -C "$stage"
+          git archive --format=tar HEAD server browser-extension scripts/build-firefox-extension.mjs package.json package-lock.json vite.config.js web Dockerfile docker-compose.yaml .dockerignore .env.example start.cmd README.md docs | tar -x -C "$stage"
           node scripts/build-firefox-extension.mjs "$stage/browser-extension-firefox"
           cp -r web/dist "$stage/web/dist"
           (cd "$RUNNER_TEMP" && zip -qr "$out/gateway-checkin.zip" gateway-checkin)

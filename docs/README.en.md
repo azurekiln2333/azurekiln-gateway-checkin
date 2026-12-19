@@ -27,7 +27,7 @@ Requires Docker Engine and Docker Compose **2.24+**. The published runtime image
 
 ### Option 1: Minimal `deploy` Branch (Recommended)
 
-A dedicated orphan `deploy` branch contains only `docker-compose.yml` and `.env.example` and automatically stays in sync with `main`:
+A dedicated orphan `deploy` branch contains only `docker-compose.yaml` and `.env.example` and automatically stays in sync with `main`:
 
 ```bash
 git clone -b deploy --single-branch https://github.com/azurekiln2333/azurekiln-gateway-checkin.git gateway-checkin
@@ -45,10 +45,10 @@ docker compose pull && docker compose up -d
 
 ### Option 2: Full Source Checkout (Pull or Local Build)
 
-Both image pull and local source build live in the single [docker-compose.yml](../docker-compose.yml):
+Both image pull and local source build live in the single [docker-compose.yaml](../docker-compose.yaml):
 
 - **Pull published image (default)**: run `docker compose up -d`.
-- **Build from local source**: comment out the default `GATEWAY_IMAGE` line in [docker-compose.yml](../docker-compose.yml), uncomment the 5 local-build lines right below it, and run:
+- **Build from local source**: comment out the default `GATEWAY_IMAGE` line in [docker-compose.yaml](../docker-compose.yaml), uncomment the 5 local-build lines right below it, and run:
 
 ```bash
 docker compose up -d --build
