@@ -135,6 +135,17 @@ export function createMockUpstream(gateway) {
     if (gateway === "sub2api" && route === "GET /api/v1/settings/public") {
       return ok(res, { site_name: UPSTREAMS.sub2api.name, turnstile_enabled: false, ...providers });
     }
+    if (gateway === "sub2api" && route === "POST /api/v1/auth/telegram/login") {
+      if (providers.tg_login_enabled !== true) return fail(res, 404, "telegram login disabled");
+      const body = await bodyOf(req);
+      if (!body || typeof body.hash !== "string" || !/^[0-9a-f]{64}$/.test(body.hash) || !body.id || !body.first_name) {
+        return fail(res, 400, "invalid telegram payload");
+      }
+      if (body.hash === "f".repeat(64)) return fail(res, 401, "Telegram 授权签名无效");
+      const account = accounts.get("alice");
+      account.counts.login += 1;
+      return issue(res, account);
+    }
     if (gateway === "newapi" && route === "GET /api/status") {
       return ok(res, { system_name: UPSTREAMS.newapi.name, quota_per_unit: 500000,
         quota_display_type: "USD", password_login_enabled: true, turnstile_check: false,
