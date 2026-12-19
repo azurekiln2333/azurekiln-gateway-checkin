@@ -1,0 +1,63 @@
+name: Sync deploy branch
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker-compose.yml
+      - .env.example
+      - .github/workflows/sync-deploy-branch.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-deploy-branch
+  cancel-in-progress: false
+
+jobs:
+  sync-deploy:
+    name: Sync docker-compose.yml and .env.example to deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+          token: ${{ github.token }}
+
+      - name: Mirror deployment files to deploy branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA:0:7}"
+          stage=$(mktemp -d "$RUNNER_TEMP/deploy-stage-XXXXXX")
+          cp docker-compose.yml "$stage/docker-compose.yml"
+          cp .env.example "$stage/.env.example"
+
+          git config user.name "azurekiln2333"
+          git config user.email "43383580+azurekiln2333@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin deploy > /dev/null 2>&1; then
+            git fetch --depth=1 origin deploy:refs/remotes/origin/deploy
+            git checkout -B deploy refs/remotes/origin/deploy
+          else
+            git checkout --orphan deploy
+          fi
+
+          git rm -rf --ignore-unmatch . > /dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+
+          cp "$stage/docker-compose.yml" ./docker-compose.yml
+          cp "$stage/.env.example" ./.env.example
+          git add -- docker-compose.yml .env.example
+
+          if git diff --cached --quiet; then
+            echo "deploy branch is already up to date with main (${short_sha})"
+            exit 0
+          fi
+
+          git commit -m "chore(deploy): sync compose and env example from main (${short_sha})"
+          git push origin HEAD:refs/heads/deploy
+          echo "Updated deploy branch from main (${short_sha})"
