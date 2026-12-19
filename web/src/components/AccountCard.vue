@@ -54,17 +54,18 @@ const RENEW_TEXT = {
 const credential = computed(() => {
   const s = props.account.session || {};
   const auto = RENEW_TEXT[s.autoRenew] || "";
+  const source = s.source === "telegram" ? "Telegram 授权 · " : "";
   if (s.state === "none") {
-    return s.autoRenew ? { cls: "", text: `尚未登录 · 将${auto}` } : { cls: "danger", text: "没有可用凭证" };
+    return s.autoRenew ? { cls: "", text: `${source}尚未登录 · 将${auto}` } : { cls: "danger", text: `${source}没有可用凭证` };
   }
   if (s.state === "expired") {
-    return s.autoRenew ? { cls: "warn", text: `已过期 · 下次使用时${auto}` } : { cls: "danger", text: "已过期且无法自动续期，请更新凭证" };
+    return s.autoRenew ? { cls: "warn", text: `${source}已过期 · 下次使用时${auto}` } : { cls: "danger", text: `${source}已过期且无法自动续期，请更新凭证` };
   }
   const expiry = s.expiresAt ? `${fromNow(s.expiresAt)}到期` : "长期有效";
   if (s.state === "expiring") {
-    return s.autoRenew ? { cls: "warn", text: `${expiry} · 即将${auto}` } : { cls: "warn", text: `${expiry} · 无法自动续期` };
+    return s.autoRenew ? { cls: "warn", text: `${source}${expiry} · 即将${auto}` } : { cls: "warn", text: `${source}${expiry} · 无法自动续期` };
   }
-  return { cls: "ok", text: `凭证有效 · ${expiry}${auto ? ` · ${auto}` : ""}` };
+  return { cls: "ok", text: `${source}凭证有效 · ${expiry}${auto ? ` · ${auto}` : ""}` };
 });
 
 const schedule = computed(() => {
