@@ -124,6 +124,32 @@ export function authConfig(env, { validateInactive = false, ignoreOidcEnvironmen
 }
 
 /**
+ * Optional cluster bootstrap from the environment. Invalid values are dropped
+ * silently so a typo can never start a node with a weak or malformed setting.
+ */
+export function clusterConfig(env = {}) {
+  const nodeId = stringValue(env.CLUSTER_NODE_ID, 80);
+  const selfUrl = stringValue(env.CLUSTER_SELF_URL, 2048);
+  const secret = stringValue(env.CLUSTER_SECRET, 1024);
+  const heartbeat = env.CLUSTER_HEARTBEAT_MS === undefined || env.CLUSTER_HEARTBEAT_MS === ""
+    ? undefined : Number(env.CLUSTER_HEARTBEAT_MS);
+  return {
+    clusterNodeId: /^[A-Za-z0-9_.-]{3,80}$/.test(nodeId) ? nodeId : "",
+    clusterNodeName: stringValue(env.CLUSTER_NODE_NAME, 80),
+    clusterSelfUrl: /^https?:\/\//i.test(selfUrl) ? selfUrl : "",
+    clusterSecret: secret.length >= 16 ? secret : "",
+    clusterHeartbeatMs: Number.isInteger(heartbeat) && heartbeat >= 5000 && heartbeat <= 300000 ? heartbeat : undefined,
+  };
+}
+
+function stringValue(value, max) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > max || /[\u0000-\u001f\u007f]/.test(trimmed)) return "";
+  return trimmed;
+}
+
+/**
  * Runtime configuration from the environment. Defaults keep the server private
  * to this machine; Docker sets HOST=0.0.0.0 and publishes the port on 127.0.0.1.
  */
@@ -148,5 +174,6 @@ export function loadConfig(env = process.env, argv = process.argv.slice(2), { ig
     renewIntervalMinutes: intFrom(env.RENEW_INTERVAL_MINUTES, 10, 1, 720),
     requestTimeoutMs: intFrom(env.REQUEST_TIMEOUT_MS, 20000, 2000, 120000),
     auth: authConfig(env, { ignoreOidcEnvironment }),
+    ...clusterConfig(env),
   };
 }

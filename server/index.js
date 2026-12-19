@@ -14,6 +14,7 @@ import { normalizeTotpSecret } from "./totp.js";
 import { GatewayError } from "./gateways/common.js";
 import { NotificationService } from "./notifications.js";
 import { EphemeralSessions } from "./ephemeral-sessions.js";
+import { ClusterService, ClusterError, CLUSTER_MAX_BODY, isPlainObject, stripPrototypeKeys } from "./cluster.js";
 
 const VERSION = "2.0.0";
 const MAX_BODY = 64 * 1024;
@@ -151,7 +152,10 @@ export function createApp(options = {}) {
     store, config, fetchImpl: options.fetchImpl, now: options.notificationNow, log,
   });
   const engine = new Engine({ store, config, fetchImpl: options.fetchImpl, log });
-  const scheduler = new Scheduler({ engine, store, config, log });
+  const cluster = options.cluster === false ? null : new ClusterService({
+    store, box, config, log, fetchImpl: options.fetchImpl, engine, notifications,
+  });
+  const scheduler = new Scheduler({ engine, store, config, log, cluster });
   const ephemeralSessions = new EphemeralSessions({ ttlMs: 300000, maxEntries: 64, dispose: ({ ctx }) => ctx.clearSecrets() });
   engine.scheduler = scheduler;
   engine.notifications = notifications;
@@ -190,6 +194,7 @@ export function createApp(options = {}) {
       authed: isAuthed(req),
       renewAheadMinutes: config.renewAheadMinutes,
     };
+    if (cluster && result.authed === true) result.cluster = cluster.meta();
     if (trustedMode) {
       const context = trustedContexts.get(req) || null;
       const principal = context?.principal || null;
@@ -211,6 +216,17 @@ export function createApp(options = {}) {
         workspace: workspace ? { id: workspace.id, kind: workspace.kind } : null,
         canSelectWorkspace: context?.canSelectWorkspace === true,
       });
+    }
+    if (result.cluster) {
+      // Only an authenticated caller sees cluster metadata; an authenticated legacy
+      // administrator may additionally change it.
+      const context = trustedMode ? trustedContexts.get(req) || null : null;
+      const canManage = trustedMode
+        ? Boolean(context && context.selectedWorkspaceId === "legacy"
+          && ((context.authKind === "password" && Boolean(config.adminPassword))
+            || (context.authKind === "oidc" && context.isSsoAdmin === true)))
+        : result.authed;
+      result.cluster.canManageCluster = canManage;
     }
     return result;
   }
@@ -792,8 +808,121 @@ export function createApp(options = {}) {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Cluster sync: admin REST + HMAC-signed internal node endpoints
+  // ---------------------------------------------------------------------------
+
+  const clusterError = (error) => {
+    if (error instanceof ClusterError) return new HttpError(error.status, error.code, error.message);
+    return error;
+  };
+
+  function requireCluster() {
+    if (!cluster) throw new HttpError(503, "CLUSTER_UNAVAILABLE", "集群同步不可用");
+    return cluster;
+  }
+
+  /** Internal node routes authenticate only through the HMAC signature. */
+  async function handleClusterInternal(req, res, url) {
+    if (!cluster) return send(res, 404, { error: { code: "NOT_FOUND", message: "接口不存在" } });
+    const method = req.method || "GET";
+    const remoteIp = req.socket?.remoteAddress || "unknown";
+    if (cluster.isRateLimited(remoteIp)) {
+      return send(res, 429, { error: { code: "RATE_LIMITED", message: "认证失败次数过多，请稍后重试" } });
+    }
+    const rejectAuth = async () => {
+      await cluster.recordAuthFailure(remoteIp);
+      return send(res, 401, { error: { code: "CLUSTER_AUTH_FAILED", message: "集群签名校验失败" } });
+    };
+    const raw = [];
+    let size = 0;
+    if (method !== "GET" && method !== "HEAD") {
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > CLUSTER_MAX_BODY) return send(res, 413, { error: { code: "TOO_LARGE", message: "请求体过大" } });
+        raw.push(chunk);
+      }
+    }
+    const rawBody = Buffer.concat(raw);
+    if (!cluster.doc.enabled) {
+      return send(res, 403, { error: { code: "CLUSTER_DISABLED", message: "集群未启用或未设置共享密钥" } });
+    }
+    if (!cluster.secretValue()) {
+      return send(res, 401, { error: { code: "CLUSTER_AUTH_REQUIRED", message: "集群尚未设置共享密钥" } });
+    }
+    const verdict = cluster.verifySignature(req.headers, method, url.pathname, rawBody);
+    if (!verdict.ok) return rejectAuth();
+    let body = {};
+    if (rawBody.length) {
+      try {
+        const parsed = JSON.parse(rawBody.toString("utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+        body = stripPrototypeKeys(parsed);
+      } catch {
+        return send(res, 400, { error: { code: "BAD_REQUEST", message: "请求体必须是 JSON 对象" } });
+      }
+    }
+    // The signature proves possession of the shared secret; the body identity must
+    // still match the signing node so a peer cannot speak for another node.
+    if (method !== "GET" && body.nodeId !== undefined && body.nodeId !== verdict.nodeId) {
+      await cluster.recordAuthFailure(remoteIp);
+      return send(res, 403, { error: { code: "NODE_IDENTITY_MISMATCH", message: "请求体节点身份与签名不一致" } });
+    }
+    try {
+      if (method === "POST" && url.pathname === "/api/cluster/internal/join") {
+        return send(res, 200, await cluster.handleJoin(body, verdict.nodeId));
+      }
+      if (method === "POST" && url.pathname === "/api/cluster/internal/heartbeat") {
+        return send(res, 200, cluster.handleHeartbeat(body, verdict.nodeId));
+      }
+      if (method === "GET" && url.pathname === "/api/cluster/internal/snapshot") {
+        return send(res, 200, cluster.handleSnapshot(verdict.nodeId));
+      }
+      if (method === "POST" && url.pathname === "/api/cluster/internal/push") {
+        return send(res, 200, await cluster.handlePush(body, verdict.nodeId));
+      }
+      if (method === "POST" && url.pathname === "/api/cluster/internal/execute-checkin") {
+        return send(res, 200, await cluster.handleExecuteCheckin(body, verdict.nodeId));
+      }
+      return send(res, 404, { error: { code: "NOT_FOUND", message: "接口不存在" } });
+    } catch (error) {
+      const known = error instanceof ClusterError ? error : null;
+      if (!known) log.error(`[cluster] ${method} ${url.pathname}: ${error.stack || error.message}`);
+      return send(res, known?.status || 500, { error: { code: known?.code || "INTERNAL", message: known?.message || "服务器内部错误" } });
+    }
+  }
+
   const routes = [
     ["GET", /^\/api\/health$/, () => ({ ok: true, version: VERSION })],
+    ["GET", /^\/api\/cluster$/, () => requireCluster().view()],
+    ["GET", /^\/api\/cluster\/status$/, () => requireCluster().view()],
+    ["PUT", /^\/api\/cluster$/, async (req, res, body) => {
+      const service = requireCluster();
+      try {
+        const { cluster: view, generatedSecret } = await service.update(body);
+        // ClusterDialog applies the response directly, so the view stays flat.
+        return generatedSecret ? { ...view, generatedSecret } : { ...view };
+      } catch (error) { throw clusterError(error); }
+    }],
+    ["POST", /^\/api\/cluster\/peers$/, async (req, res, body) => {
+      try { return await requireCluster().addPeer(body); } catch (error) { throw clusterError(error); }
+    }],
+    ["DELETE", /^\/api\/cluster\/peers\/([^/]+)$/, async (req, res, body, [, nodeId]) => {
+      try { return await requireCluster().removePeer(decodeURIComponent(nodeId)); } catch (error) { throw clusterError(error); }
+    }],
+    ["POST", /^\/api\/cluster\/heartbeat$/, async () => {
+      const service = requireCluster();
+      await service.heartbeat();
+      return { cluster: service.view() };
+    }],
+    ["POST", /^\/api\/cluster\/sync$/, async () => {
+      const service = requireCluster();
+      const results = await service.syncAll();
+      return { cluster: service.view(), results };
+    }],
+    ["PUT", /^\/api\/cluster\/core$/, async (req, res, body) => {
+      try { return await requireCluster().setCore(body?.coreNodeId); } catch (error) { throw clusterError(error); }
+    }],
     ["POST", /^\/api\/auth\/login$/, async (req, res, body) => {
       if (trustedMode) throw new HttpError(404, "NOT_FOUND", "接口不存在");
       if (!authRequired) return { ok: true };
@@ -1094,7 +1223,13 @@ export function createApp(options = {}) {
     ["POST", /^\/api\/accounts\/([\w-]+)\/checkin$/, async (req, res, body, [, id]) => {
       const account = store.account(id);
       if (!account) throw new HttpError(404, "NOT_FOUND", "账号不存在");
-      return { account: engine.view(await engine.checkin(id, "manual", { turnstile: actionTurnstile(body) })), serverNow: new Date().toISOString() };
+      const turnstile = actionTurnstile(body);
+      if (cluster && !cluster.isCheckinCore()) {
+        const reply = await cluster.forwardCheckin({ kind: "single", accountId: id, turnstile }).catch((error) => { throw clusterError(error); });
+        const local = store.account(id);
+        return { account: local ? engine.view(local) : reply.account, serverNow: reply.serverNow || new Date().toISOString() };
+      }
+      return { account: engine.view(await engine.checkin(id, "manual", { turnstile })), serverNow: new Date().toISOString() };
     }],
     ["POST", /^\/api\/accounts\/([\w-]+)\/login$/, async (req, res, body, [, id]) => {
       const account = store.account(id);
@@ -1121,8 +1256,12 @@ export function createApp(options = {}) {
       });
       return { account: engine.view(store.account(id)), ok, message };
     }],
-    ["POST", /^\/api\/checkin-all$/, (req, res) => {
+    ["POST", /^\/api\/checkin-all$/, async (req, res, body) => {
       res.statusCode = 202;
+      if (cluster && !cluster.isCheckinCore()) {
+        const reply = await cluster.forwardCheckin({ kind: "all", turnstile: actionTurnstile(body) }).catch((error) => { throw clusterError(error); });
+        return { batch: reply?.batch ?? engine.batch };
+      }
       return { batch: engine.checkinAll() };
     }],
     ["GET", /^\/api\/export$/, (req, res) => {
@@ -1175,6 +1314,10 @@ export function createApp(options = {}) {
   }
 
   async function handle(req, res, authContext = null) {
+    const earlyUrl = new URL(req.url || "/", "http://local");
+    if (earlyUrl.pathname.startsWith("/api/cluster/internal/")) {
+      return handleClusterInternal(req, res, earlyUrl);
+    }
     if (trustedMode && authContext) {
       const validPasswordContext = authContext.authKind !== "password"
         || (authContext.workspaceId === "legacy" && authContext.selectedWorkspaceId === "legacy"
@@ -1213,6 +1356,20 @@ export function createApp(options = {}) {
         return send(res, 403, { error: { code: "ORIGIN_FORBIDDEN", message: "跨站请求被拒绝" } });
       }
     }
+    const clusterRoute = url.pathname === "/api/cluster" || url.pathname.startsWith("/api/cluster/");
+    if (clusterRoute) {
+      if (trustedMode && trustedWorkspaceId !== "legacy") {
+        return send(res, 403, { error: { code: "WORKSPACE_FORBIDDEN", message: "工作区访问被拒绝" } });
+      }
+      if (trustedMode) {
+        const context = trustedContexts.get(req) || null;
+        // Only a legacy-workspace administrator may manage the cluster.
+        const canManageCluster = Boolean(context && context.selectedWorkspaceId === "legacy"
+          && ((context.authKind === "password" && Boolean(config.adminPassword))
+            || (context.authKind === "oidc" && context.isSsoAdmin === true)));
+        if (!canManageCluster) return send(res, 403, { error: { code: "FORBIDDEN", message: "需要管理员权限管理集群同步" } });
+      }
+    }
     for (const [method, pattern, handler, opts = {}] of routes) {
       const match = pattern.exec(url.pathname);
       if (!match) continue;
@@ -1242,10 +1399,13 @@ export function createApp(options = {}) {
     });
   });
 
-  const close = () => ephemeralSessions.close();
-  server.on("close", close);
+  const close = async () => {
+    if (cluster) await cluster.close().catch(() => {});
+    await ephemeralSessions.close();
+  };
+  server.on("close", () => { void close(); });
   return {
-    server, store, engine, scheduler, notifications, config,
+    server, store, engine, scheduler, notifications, config, cluster,
     workspaceId: trustedWorkspaceId || null,
     handle: (req, res, authContext = null) => handle(req, res, authContext),
     close,
@@ -1277,14 +1437,17 @@ async function main() {
     else console.log(`数据目录 ${config.dataDir} · 面板工作区已恢复`);
   });
   if (panel) await panel.start();
-  else scheduler.start();
+  else {
+    scheduler.start();
+    app.cluster?.start();
+  }
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
     scheduler?.stop();
     panel?.supervisor.stop();
-    const closeGraphs = () => (panel ? panel.close() : store.save());
+    const closeGraphs = () => (panel ? panel.close() : app.close());
     server.close(() => closeGraphs().then(() => process.exit(0), (error) => {
       console.error(`[shutdown] ${error.message}`);
       process.exit(1);

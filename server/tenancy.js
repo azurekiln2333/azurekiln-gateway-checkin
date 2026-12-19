@@ -134,12 +134,18 @@ export class WorkspaceSupervisor {
     this.#assertUsable();
     if (this.started) return;
     this.started = true;
-    for (const graph of this.graphs.values()) graph.app.scheduler.start();
+    for (const graph of this.graphs.values()) {
+      graph.app.scheduler.start();
+      graph.app.cluster?.start();
+    }
   }
 
   stop() {
     this.started = false;
-    for (const graph of this.graphs.values()) graph.app.scheduler.stop();
+    for (const graph of this.graphs.values()) {
+      graph.app.scheduler.stop();
+      void graph.app.cluster?.stop().catch(() => {});
+    }
   }
 
   close() {
@@ -155,6 +161,7 @@ export class WorkspaceSupervisor {
             () => this.#drainGraph(graph),
             () => graph.app.notifications.flush(),
             () => graph.app.store.save(),
+            () => graph.app.cluster?.close(),
           ]) {
             try { await finish(); } catch (error) { failures.push(error); }
           }
@@ -208,6 +215,8 @@ export class WorkspaceSupervisor {
       workspaceId: id,
       trustedAuth: this.trustedAuth,
       workspaceRegistry: this,
+      // Cluster sync belongs to the legacy workspace only; user workspaces stay isolated.
+      cluster: id === LEGACY_WORKSPACE.id ? undefined : false,
     });
     const active = new Set();
     const track = (work) => {
@@ -222,7 +231,10 @@ export class WorkspaceSupervisor {
     app.scheduler.tick = (...args) => this.closed ? Promise.resolve() : track(() => tick(...args));
     const graph = { app, active };
     this.graphs.set(id, graph);
-    if (this.started) app.scheduler.start();
+    if (this.started) {
+      app.scheduler.start();
+      app.cluster?.start();
+    }
     return graph;
   }
 
