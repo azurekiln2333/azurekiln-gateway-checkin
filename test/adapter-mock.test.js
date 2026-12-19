@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createMockUpstream } from "../e2e/mock-upstream.js";
-import { PASSWORD } from "../e2e/test-data.js";
+import { createMockUpstream } from "./e2e/mock-upstream.js";
+import { PASSWORD } from "./e2e/test-data.js";
 
 // Exercises the adapter-owned browser mock on ephemeral loopback, in hosted CI only.
 async function mock(t) {

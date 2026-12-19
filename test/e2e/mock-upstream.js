@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import http from "node:http";
 import { pathToFileURL } from "node:url";
-import { totp } from "../server/totp.js";
+import { totp } from "../../server/totp.js";
 import { PASSWORD, TOTP_SECRET, UPSTREAMS, USERS } from "./test-data.js";
 
 /** Real HTTP upstreams, deliberately separate origins for the two gateway types.

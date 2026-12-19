@@ -16,7 +16,8 @@ export default defineConfig({
   retries: 0,
   timeout: 60000,
   expect: { timeout: 10000 },
-  reporter: [["list"], ["html", { open: "never" }]],
+  reporter: [["list"], ["html", { open: "never", outputFolder: path.resolve("playwright-report") }]],
+  outputDir: path.resolve("test-results"),
   use: {
     baseURL: APP_URL,
     locale: "zh-CN",
@@ -28,7 +29,7 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 1000 } } }],
   webServer: [
     {
-      command: "node e2e/mock-upstream.js",
+      command: "node test/e2e/mock-upstream.js",
       url: `${UPSTREAMS.sub2api.url}/__health`,
       reuseExistingServer: false,
       timeout: 30000,

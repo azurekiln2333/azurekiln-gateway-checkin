@@ -3,7 +3,7 @@ import { webcrypto } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createApp } from "../server/index.js";
+import { createApp } from "../../server/index.js";
 
 // Built Vue → actual panel HTTP → Engine → New API → bounded proof worker.
 // Only upstream responses and the helper's final result are synthetic. This is

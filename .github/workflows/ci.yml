@@ -216,7 +216,7 @@ jobs:
       - name: Build front end
         run: npm run build
       - name: Test browser flows
-        run: npx playwright test
+        run: npx playwright test --config test/playwright.config.js
       - name: Upload browser failure report and traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -264,7 +264,7 @@ jobs:
           PW_CHROMIUM_ATTACH_TO_OTHER: '1'
         run: |
           npm run build
-          xvfb-run -a npx playwright test --config playwright.extension.config.js
+          xvfb-run -a npx playwright test --config test/playwright.extension.config.js
 
   package:
     name: Package runnable release

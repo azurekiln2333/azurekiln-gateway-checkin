@@ -2,7 +2,7 @@
 
 All execution belongs on GitHub-hosted Actions. Do not run npm, builds, the app,
 Playwright, or these mocks locally. CI installs Chromium, builds `web/dist`, and
-runs `npx playwright test`. Playwright 1.57.0 is pinned exactly; npm published it
+runs `npx playwright test --config test/playwright.config.js`. Playwright 1.57.0 is pinned exactly; npm published it
 on 2025-11-25 (more than two weeks before adoption on 2026-12-08).
 
 ## Reuse from another feature branch
@@ -10,7 +10,7 @@ on 2025-11-25 (more than two weeks before adoption on 2026-12-08).
 Fetch `origin`, then rebase your feature branch onto `origin/feat/e2e-playwright`
 (or onto the infrastructure commit announced by p4). After the Node/Vue base
 lands, rebase onto `origin/main` as directed by the coordinator. Keep other
-workers' tests when resolving conflicts; add a distinct `e2e/*.spec.js` file.
+workers' tests when resolving conflicts; add a distinct `test/e2e/*.spec.js` file.
 Do not merge PRs from a worker session.
 
 Import `test` and `expect` from `./fixtures.js`. The auto fixture removes sites
@@ -19,7 +19,7 @@ fake upstream. A single worker prevents concurrent mutations of the app store.
 Use UI buttons and fields for every app mutation, including test setup. Do not
 use `page.route`, backend API setup, injected Vue state, or storage seeding.
 
-`playwright.config.js` starts `node e2e/mock-upstream.js` and
+`test/playwright.config.js` starts `node test/e2e/mock-upstream.js` and
 `node server/index.js`, with a newly created temporary `DATA_DIR` each run.
 The app serves the production build, not Vite. Fixed loopback origins are:
 
