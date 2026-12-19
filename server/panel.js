@@ -202,6 +202,13 @@ export async function createPanel(options = {}) {
   async function handle(req, res) {
     if (closed) return send(res, 503, { error: { code: "SHUTTING_DOWN", message: "服务正在关闭" } });
     const url = new URL(req.url, "http://panel.local");
+    // Node-to-node cluster routes authenticate with an HMAC signature, never with
+    // browser cookies, Origin or Host allowlists; the legacy graph owns them.
+    if (url.pathname.startsWith("/api/cluster/internal/")) {
+      const legacy = supervisor.graph("legacy");
+      if (!legacy) return send(res, 503, { error: { code: "WORKSPACE_UNAVAILABLE", message: "工作区尚未就绪" } });
+      return legacy.handle(req, res);
+    }
     if (!hostAllowed(req)) {
       return send(res, 403, { error: { code: "HOST_FORBIDDEN", message: "请求 Host 不被允许" } });
     }
@@ -252,6 +259,7 @@ export async function createPanel(options = {}) {
     auth,
     supervisor,
     config,
+    get graph() { return supervisor.graph("legacy"); },
     start: async () => supervisor.start(),
     handle: dispatch,
     close: () => {

@@ -90,11 +90,12 @@ function nextRunPlan(clock, timeZone, now, jitterMinutes, random, { previousRunA
 const RETRY_DELAYS_MIN = [5, 15, 45];
 
 export class Scheduler {
-  constructor({ engine, store, config, log = console }) {
+  constructor({ engine, store, config, log = console, cluster = null }) {
     this.engine = engine;
     this.store = store;
     this.config = config;
     this.log = log;
+    this.cluster = cluster;
     this.timers = [];
     this.running = new Set();
     this.runningDates = new Map();
@@ -137,6 +138,11 @@ export class Scheduler {
   }
 
   async tick() {
+    // Standby nodes only replicate data: they never run check-ins, renewals or daily summaries.
+    if (this.cluster && !this.cluster.isCheckinCore()) {
+      this.lastSweep = Date.now();
+      return;
+    }
     const now = Date.now();
     for (const account of [...this.store.accounts]) {
       // R14 rechecks due time after awaiting an earlier account in this tick.
