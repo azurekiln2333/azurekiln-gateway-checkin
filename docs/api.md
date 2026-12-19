@@ -33,8 +33,10 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
     usdExchangeRate?: number | null,
     customCurrencySymbol?: string,
     customCurrencyRate?: number | null,
-    // Sub2API：匿名探测得到的签到路由族；null 表示站点把签到放在外部页面
+    // Sub2API：匿名探测得到的签到路由族与公开登录方式；checkin 为 null 表示站点把签到放在外部页面
     checkin?: { variant: "legacy" | "v1" | "user" | "redeem" } | null,
+    telegram?: { enabled: boolean, botUsername: string },
+    linuxdo?: { enabled: boolean },
     // New API
     checkinEnabled?: boolean,
     powEnabled?: boolean,
@@ -74,6 +76,7 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
     expiresAt: string | null,
     issuedAt: string | null,
     autoRenew: "refresh+password" | "refresh" | "password" | null,
+    source: "telegram" | "password" | null,
     lastRefreshAt: string | null,
     lastLoginAt: string | null
   },
@@ -265,6 +268,7 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
 | `POST` | `/api/sites/probe` | `{ gateway: "auto" | "sub2api" | "newapi", baseUrl: string }` | `{ gateway, baseUrl, name, info }` |
 | `POST` | `/api/sites` | `{ gateway: "sub2api" | "newapi", baseUrl: string, name?: string, force?: boolean, loginCheckin?: boolean }` | `{ site }` |
 | `PUT` | `/api/sites/:id` | `{ name?: string, baseUrl?: string, reprobe?: boolean, loginCheckin?: boolean }` | `{ site }` |
+| `POST` | `/api/sites/:id/telegram-auth/start` | `{}` | `{ authUrl, returnTo, botUsername }`；只读接口，仅限 Sub2API，读取站点公开设置与 `https://oauth.telegram.org` 公开 embed 页面构造授权链接 |
 | `DELETE` | `/api/sites/:id` | 无 | `{ ok: true }`，同时删除该站点下的全部账号 |
 
 `baseUrl` 会规范化为 HTTPS 站点地址并去掉末尾 `/api` 或 `/api/v1`；仅允许回环地址使用 HTTP。`POST /api/sites/probe` 的 `gateway: "auto"` 依次尝试两个已配置网关并返回识别出的网关，不能产生第三种网关。创建站点时会自动探测；只有显式传入 `force: true` 才会在探测失败时仍保存站点。相同网关和地址不能重复添加。
@@ -289,6 +293,7 @@ Node.js 服务（`server/`）提供构建后的 Vue 页面（`web/dist`）和 JS
   totp?: string | null,          // Base32 或 otpauth://；null 清除
   accessToken?: string | null,   // 省略或空字符串保持；null 清除
   refreshToken?: string | null,  // 省略或空字符串保持；null 清除
+  telegramAuth?: string,         // 仅限 Sub2API 令牌模式：一次性 Telegram 回调 URL/base64url/JSON，不持久化，不能与手动令牌或 verify:false 同时提交
   schedule?: {
     enabled?: boolean,
     time?: "HH:MM",

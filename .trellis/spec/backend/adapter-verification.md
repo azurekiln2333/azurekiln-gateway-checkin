@@ -15,6 +15,10 @@ shared with the base and account-parity branches.
 - New API: `POST /api/user/login`, `/api/user/login/2fa`,
   `/api/user/login/verify`, `/api/user/checkin` use encoded `?turnstile=`.
 - Sub2API: `POST /api/v1/auth/login` uses optional JSON `turnstile_token`.
+  `telegramStart(ctx)` may additionally read the public embed page on
+  `https://oauth.telegram.org` (TLS verified, redirects refused, credential-free)
+  to resolve numeric `bot_id`; `POST /api/v1/auth/telegram/login` consumes the
+  one-shot `ctx.creds.telegram` and clears it synchronously before posting.
 - Public metadata: `site.info.turnstileSiteKey` is a trimmed string, at most 256
   characters; missing/non-string upstream `turnstile_site_key` becomes `""`.
 - Action metadata: `GatewayError('attention', message,
