@@ -3,6 +3,7 @@ import { GatewayError } from "./gateways/common.js";
 import { sub2api } from "./gateways/sub2api.js";
 import { newapi } from "./gateways/newapi.js";
 import { dayKey } from "./scheduler.js";
+import { telegramSecrets } from "./telegram-auth.js";
 
 export const GATEWAYS = { sub2api, newapi };
 export const hasGateway = (id) => typeof id === "string" && Object.hasOwn(GATEWAYS, id);
@@ -110,6 +111,7 @@ export class Engine {
         totp: secrets.totp,
         userId: account.userId || "",
         turnstile: "",
+        telegram: null,
       },
       session: {
         accessToken: secrets.accessToken,
@@ -118,6 +120,7 @@ export class Engine {
         expiresAt: account.session?.expiresAt ? Date.parse(account.session.expiresAt) : 0,
         issuedAt: account.session?.issuedAt ? Date.parse(account.session.issuedAt) : 0,
         sessionId: secrets.sessionId || account.session?.sessionId || "",
+        source: account.session?.source || "",
         userId: account.identity?.userId || account.userId || "",
         email: account.identity?.email || "",
         username: account.identity?.username || "",
@@ -139,6 +142,7 @@ export class Engine {
     };
     const collect = () => {
       scope.remember(secrets, ctx.creds.password, ctx.creds.totp, ctx.creds.turnstile,
+        ctx.creds.telegram?.hash || "",
         ctx.session.accessToken, ctx.session.refreshToken, ctx.session.sessionId, ctx.session.cookies.toJSON());
       const value = pending.get(account.id);
       if (value?.type !== "legacy") scope.remember(value?.token);
@@ -181,6 +185,8 @@ export class Engine {
       expiresAt: s.expiresAt ? new Date(s.expiresAt).toISOString() : null,
       issuedAt: s.issuedAt ? new Date(s.issuedAt).toISOString() : null,
     };
+    if (s.source) account.session.source = s.source;
+    else delete account.session.source;
     delete account.session.sessionId;
     for (const note of ctx.notes) {
       if (note.ok && note.kind === "refresh") account.session.lastRefreshAt = now;
@@ -204,6 +210,7 @@ export class Engine {
     try {
       if (ctx) {
         ctx.creds.turnstile = "";
+        ctx.creds.telegram = null;
         this.persist(account, ctx);
       }
       await this.store.save();
@@ -252,9 +259,11 @@ export class Engine {
     }
     if (has && !expired && !force) return;
     if (lastError?.kind === "transient") throw lastError;
-    throw new GatewayError("attention", ctx.creds.authMode === "token"
-      ? "令牌已失效且无法续期：请重新填写令牌，或改用账号密码方式"
-      : "登录已失效：请填写密码以便自动重新登录");
+    throw new GatewayError("attention", ctx.session.source === "telegram"
+      ? "Telegram 授权已失效且无法续期：请编辑账号重新进行 Telegram 授权"
+      : ctx.creds.authMode === "token"
+        ? "令牌已失效且无法续期：请重新填写令牌，或改用账号密码方式"
+        : "登录已失效：请填写密码以便自动重新登录");
   }
 
   /** Renew and retry an authenticated read once; one-shot callbacks opt out. */
@@ -596,7 +605,7 @@ export class Engine {
   }
 
   /** Caller already owns this account's exclusive lock (e.g. an atomic edit). */
-  async verifyUnlocked(accountId, { turnstile = "", code = "" } = {}) {
+  async verifyUnlocked(accountId, { turnstile = "", code = "", telegramAuth = null, telegramRaw = "" } = {}) {
     const account = this.require(accountId);
     const previousBinding = account.checkinCache?.binding || this.checkinBinding(account);
     let ctx = null;
@@ -604,6 +613,10 @@ export class Engine {
       ctx = this.context(account);
       ctx.creds.turnstile = turnstile;
       ctx.rememberSecrets(turnstile, code);
+      if (telegramAuth) {
+        ctx.creds.telegram = telegramAuth;
+        ctx.rememberSecrets(...telegramSecrets(telegramRaw, telegramAuth));
+      }
       const adapter = this.adapter(ctx.site);
       if (!ctx.hasPending() && adapter.canLogin(ctx) && !adapter.hasSession(ctx)) {
         await adapter.login(ctx, { code: String(code).trim() });
@@ -629,6 +642,7 @@ export class Engine {
       return { ok: false, message: error.message, needCode: Boolean(account.needCode),
         needTurnstile: Boolean(account.needTurnstile), turnstileKind: account.turnstileKind || null };
     } finally {
+      if (ctx) ctx.creds.telegram = null;
       if (account.status) this.completePeriod(account);
       const outcome = account.attention ? this.captureNotification(account, "attention", "verify", ctx, account.attention) : null;
       await this.finish(account, ctx);
@@ -767,6 +781,7 @@ export class Engine {
         expiresAt,
         issuedAt: account.session?.issuedAt || null,
         autoRenew,
+        source: account.session?.source || null,
         lastRefreshAt: account.session?.lastRefreshAt || null,
         lastLoginAt: account.session?.lastLoginAt || null,
       },

@@ -15,6 +15,7 @@ import { GatewayError } from "./gateways/common.js";
 import { NotificationService } from "./notifications.js";
 import { EphemeralSessions } from "./ephemeral-sessions.js";
 import { ClusterService, ClusterError, CLUSTER_MAX_BODY, isPlainObject, stripPrototypeKeys } from "./cluster.js";
+import { parseTelegramAuth } from "./telegram-auth.js";
 
 const VERSION = "2.0.0";
 const MAX_BODY = 64 * 1024;
@@ -269,7 +270,7 @@ export function createApp(options = {}) {
     throw new HttpError(422, "PROBE_FAILED", lastError?.message || "站点检测失败");
   }
 
-  function applyAccountDraft(account, body, { creating }) {
+  function applyAccountDraft(account, body, { creating, allowTelegram = true }) {
     const site = store.site(account.siteId);
     const previousSecrets = store.secrets(account);
     const previousAuthMode = account.authMode || "password";
@@ -285,6 +286,29 @@ export function createApp(options = {}) {
     account.authMode ||= "password";
     let identityChanged = account.authMode !== previousAuthMode;
     let verificationChanged = identityChanged;
+    let telegramAuth = null;
+    let telegramRaw = "";
+    if (body.telegramAuth !== undefined && body.telegramAuth !== null) {
+      if (typeof body.telegramAuth !== "string") throw bad("Telegram 授权结果格式不正确");
+      if (body.telegramAuth !== "") {
+        if (!allowTelegram) throw bad("临时操作不支持 Telegram 授权结果");
+        if (site?.gateway !== "sub2api") throw bad("只有 Sub2API 站点支持 Telegram 授权登录");
+        if (account.authMode !== "token") throw bad("Telegram 授权仅支持「令牌」凭证方式");
+        if ((body.accessToken !== undefined && body.accessToken !== "")
+          || (body.refreshToken !== undefined && body.refreshToken !== "")) {
+          throw bad("Telegram 授权不能与手动令牌同时提交");
+        }
+        if (body.verify === false) throw bad("使用 Telegram 授权时必须立即验证");
+        try {
+          telegramAuth = parseTelegramAuth(body.telegramAuth);
+        } catch (error) {
+          throw bad(error.message);
+        }
+        telegramRaw = body.telegramAuth.trim();
+        identityChanged = true;
+        verificationChanged = true;
+      }
+    }
     const username = site?.gateway === "newapi" && body.username !== undefined && body.username !== null
       ? transferPassword(body.username, "用户名")
       : text(body.username, 254, site?.gateway === "sub2api" ? "邮箱" : "用户名");
@@ -377,7 +401,7 @@ export function createApp(options = {}) {
       if (site?.gateway === "newapi") {
         if (!hasAccess) throw bad("请填写系统访问令牌");
         if (!account.userId) throw bad("请填写用户 ID（个人设置页可以看到）");
-      } else if (!hasAccess && !store.hasSecret(account, "refreshToken")) {
+      } else if (!telegramAuth && !hasAccess && !store.hasSecret(account, "refreshToken")) {
         throw bad("请至少填写 Access Token 或 Refresh Token");
       }
     }
@@ -385,7 +409,13 @@ export function createApp(options = {}) {
     const accountEnabledChanged = body.enabled !== undefined && previousEnabled !== (account.enabled !== false);
     const scheduleChanged = accountEnabledChanged || (body.schedule !== undefined
       && (previousSchedule.enabled !== nextSchedule.enabled || previousSchedule.time !== nextSchedule.time || previousSchedule.jitter !== nextSchedule.jitter));
-    return { identityChanged: identityChanged && !creating, verificationChanged: verificationChanged && !creating, scheduleChanged };
+    return {
+      identityChanged: identityChanged && !creating,
+      verificationChanged: verificationChanged && !creating,
+      scheduleChanged,
+      telegramAuth,
+      telegramRaw,
+    };
   }
 
   /** A throwaway account used only by the one-off preview / check-in endpoints. */
@@ -474,7 +504,7 @@ export function createApp(options = {}) {
     const turnstile = actionTurnstile(body);
     const code = codeValue(body.code);
     const account = ephemeralAccount(site);
-    applyAccountDraft(account, body, { creating: true });
+    applyAccountDraft(account, body, { creating: true, allowTelegram: false });
     const binding = ephemeralBinding(req, res, site, account);
     return ephemeralSessions.run(binding, () => ({
       account,
@@ -563,6 +593,9 @@ export function createApp(options = {}) {
   function transferEntry(raw, index) {
     const prefix = `导入文件第 ${index + 1} 个账号`;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw bad(`${prefix}格式不正确`);
+    if (raw.telegramAuth !== undefined || raw.telegram_auth !== undefined) {
+      throw bad(`${prefix}不能包含 Telegram 授权结果`);
+    }
     if (raw.provider !== "chatflows" && raw.provider !== "newapi") {
       throw bad(`${prefix}的提供方不受支持（只支持 chatflows 与 newapi）`);
     }
@@ -1042,6 +1075,28 @@ export function createApp(options = {}) {
         return { site: siteView(store.site(id)) };
       });
     })],
+    ["POST", /^\/api\/sites\/([\w-]+)\/telegram-auth\/start$/, async (req, res, body, [, id]) => {
+      const liveSite = store.site(id);
+      if (!liveSite) throw new HttpError(404, "NOT_FOUND", "站点不存在");
+      if (liveSite.gateway !== "sub2api") throw bad("只有 Sub2API 站点支持 Telegram 授权登录");
+      const site = structuredClone(liveSite);
+      const ctx = {
+        site,
+        timeoutMs: config.requestTimeoutMs,
+        fetch: options.fetchImpl || globalThis.fetch,
+        session: { cookies: new CookieJar() },
+        creds: {},
+        mark: {},
+      };
+      try {
+        return await GATEWAYS.sub2api.telegramStart(ctx);
+      } catch (error) {
+        if (error instanceof GatewayError) {
+          throw new HttpError(error.kind === "transient" ? 503 : 422, "TELEGRAM_UNAVAILABLE", error.message);
+        }
+        throw error;
+      }
+    }],
     ["DELETE", /^\/api\/sites\/([\w-]+)$/, (req, res, body, [, id]) => structuralWrite(async () => {
       if (!store.site(id)) throw new HttpError(404, "NOT_FOUND", "站点不存在");
       const ids = store.accounts.filter((account) => account.siteId === id).map((account) => account.id);
@@ -1166,11 +1221,12 @@ export function createApp(options = {}) {
       };
       const turnstile = actionTurnstile(body);
       const code = codeValue(body.code);
-      applyAccountDraft(account, body, { creating: true });
+      const draft = applyAccountDraft(account, body, { creating: true });
       const { account: saved, verify } = await engine.exclusive(account.id, async () => {
         scheduler.reschedule(account, { save: false });
         await store.commitAccounts({ sites: [...store.sites], accounts: [...store.accounts, account] });
-        const verify = body.verify === false ? null : await engine.verifyUnlocked(account.id, { turnstile, code });
+        const verify = body.verify === false ? null
+          : await engine.verifyUnlocked(account.id, { turnstile, code, telegramAuth: draft.telegramAuth, telegramRaw: draft.telegramRaw });
         return { account: store.account(account.id), verify };
       });
       return { account: engine.view(saved), verify };
@@ -1187,7 +1243,7 @@ export function createApp(options = {}) {
         await store.commitAccounts({ sites: [...store.sites], accounts: store.accounts.map((item) => item === live ? account : item) });
         if (changes.identityChanged) engine.pending.delete(id);
         const verify = body.verify === true || (body.verify !== false && changes.verificationChanged)
-          ? await engine.verifyUnlocked(account.id, { turnstile, code }) : null;
+          ? await engine.verifyUnlocked(account.id, { turnstile, code, telegramAuth: changes.telegramAuth, telegramRaw: changes.telegramRaw }) : null;
         return { account: store.account(id), verify };
       });
       return { account: engine.view(saved), verify };
@@ -1278,6 +1334,9 @@ export function createApp(options = {}) {
       return `${JSON.stringify(document, null, 2)}\n`;
     }],
     ["POST", /^\/api\/import$/, async (req, res, body) => {
+      if (body.telegramAuth !== undefined || body.telegram_auth !== undefined) {
+        throw bad("导入接口不支持 Telegram 授权结果");
+      }
       const policy = body.policy === "replace" ? "replace" : body.policy === undefined || body.policy === "skip" ? "skip" : null;
       if (!policy) throw bad("重复账号处理策略必须是 skip 或 replace");
       const entries = parseTransfer(body);
