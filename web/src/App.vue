@@ -351,18 +351,18 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div v-if="booting" class="boot-screen" role="status" aria-live="polite">
+  <div v-if="booting" class="boot-screen ak-boot-screen" role="status" aria-live="polite">
     <img class="boot-mark" src="/favicon.svg" alt="" />
     <span class="boot-status"><Icon name="loader" /><span>正在加载…</span></span>
   </div>
-  <div v-else-if="bootFailed" class="boot-screen" role="alert">
+  <div v-else-if="bootFailed" class="boot-screen ak-boot-screen" role="alert">
     <img class="boot-mark" src="/favicon.svg" alt="" />
     <p class="boot-error">{{ state.loadError || "无法连接到服务，请稍后重试。" }}</p>
     <button class="btn primary" type="button" @click="retryBoot"><Icon name="refresh" />重试</button>
   </div>
   <LoginGate v-else-if="needsLogin" />
-  <div v-else class="app" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
-    <header class="topbar" :inert="isMobile && navOpen">
+  <div v-else class="app ak-app" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'is-collapsed': sidebarCollapsed }">
+    <header class="topbar ak-topbar" :inert="isMobile && navOpen">
       <div class="topbar-start">
         <button
           v-if="isMobile"
@@ -405,15 +405,15 @@ onMounted(async () => {
 
     <p v-if="state.loadError" class="alert danger banner"><Icon name="alert" /><span class="grow">{{ state.loadError }}</span></p>
 
-    <div v-if="state.workspaceChanging" class="empty" role="status">
+    <div v-if="state.workspaceChanging" class="empty ak-empty" role="status">
       <Icon name="loader" /><p>正在切换工作区…</p>
     </div>
-    <div v-else class="layout">
-      <div v-if="isMobile" class="nav-overlay" :class="{ 'is-visible': navOpen }" aria-hidden="true" @click="closeNavigation()"></div>
+    <div v-else class="layout ak-layout">
+      <div v-if="isMobile" class="nav-overlay ak-nav-overlay" :class="{ 'is-visible': navOpen }" aria-hidden="true" @click="closeNavigation()"></div>
       <aside
         id="site-navigation"
         ref="sidebar"
-        class="sidebar"
+        class="sidebar ak-sidebar"
         :class="{ 'is-open': navOpen }"
         :role="isMobile ? 'dialog' : undefined"
         :aria-label="isMobile ? '导航菜单' : undefined"
@@ -422,7 +422,7 @@ onMounted(async () => {
         :inert="isMobile && !navOpen"
         tabindex="-1"
       >
-        <div v-if="isMobile" class="sidebar-head">
+        <div v-if="isMobile" class="sidebar-head ak-sidebar-head">
           <span>站点</span>
           <button class="icon-btn" type="button" aria-label="关闭导航菜单" title="关闭导航菜单" @click="closeNavigation()"><Icon name="x" /></button>
         </div>
@@ -435,7 +435,7 @@ onMounted(async () => {
         />
       </aside>
 
-      <main class="main" :inert="isMobile && navOpen">
+      <main class="main ak-inset" :inert="isMobile && navOpen">
         <div class="toolbar">
           <h2>{{ heading.title }}</h2>
           <span class="sub">{{ heading.sub }}</span>
@@ -462,11 +462,11 @@ onMounted(async () => {
           </div>
         </div>
 
-        <div class="workspace-content">
+        <div class="workspace-content ak-workspace">
           <div class="account-content">
-            <div v-if="!state.ready" class="empty"><Icon name="loader" /><p>加载中…</p></div>
+            <div v-if="!state.ready" class="empty ak-empty"><Icon name="loader" /><p>加载中…</p></div>
 
-            <div v-else-if="!state.sites.length" class="empty">
+            <div v-else-if="!state.sites.length" class="empty ak-empty">
               <div class="empty-illustration"><Icon name="sparkles" /></div>
               <h3>欢迎使用网关签到</h3>
               <p>先添加一个站点：Sub2API（例如 ChatflowsAI）或 New API。之后在站点下添加账号，保存账号密码就能全自动续期和每天定时签到。</p>
@@ -476,7 +476,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div v-else-if="!visible.length" class="empty">
+            <div v-else-if="!visible.length" class="empty ak-empty">
               <div class="empty-illustration"><Icon name="users" /></div>
               <h3>{{ state.accounts.length ? "没有符合条件的账号" : "还没有账号" }}</h3>
               <p v-if="!state.accounts.length">添加账号后会立即登录验证，并按你设置的时间每天自动签到。</p>
@@ -508,7 +508,7 @@ onMounted(async () => {
           <ActivityFeed />
         </div>
 
-        <footer v-if="state.meta?.version" class="page-footer">网关签到 v{{ state.meta.version }}</footer>
+        <footer v-if="state.meta?.version" class="page-footer ak-page-footer">网关签到 v{{ state.meta.version }}</footer>
       </main>
     </div>
 

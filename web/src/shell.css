@@ -1,25 +1,12 @@
-/* Console frame; shared controls and component interiors live in their own styles. */
-.app {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100vh;
-  height: 100dvh;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--bg);
-}
-
-.topbar {
-  display: flex;
+/*
+ * Gateway Check-in console shell overrides on top of @azurekiln/webui/layout.css.
+ * Frame geometry (.ak-app, .ak-topbar, .ak-layout, .ak-sidebar, .ak-inset,
+ * .ak-workspace, .ak-boot-screen, .ak-nav-overlay, .ak-page-footer) comes from
+ * @azurekiln/webui; only gateway-specific flat chrome, SiteNav, and toolbar live here.
+ */
+.topbar.ak-topbar {
   flex: 0 0 auto;
-  align-items: center;
-  gap: 12px;
-  min-height: 56px;
   padding: 8px 16px 8px 10px;
-  background: var(--bg);
-  border: 0;
 }
 
 .topbar-start,
@@ -88,7 +75,7 @@
 
 .top-actions > .btn {
   flex: 0 0 auto;
-  height: 34px;
+  height: var(--ak-control-h-btn);
   padding-inline: 10px;
   font-size: 13px;
 }
@@ -106,38 +93,11 @@
   overflow-wrap: anywhere;
 }
 
-.layout {
-  display: grid;
-  flex: 1 1 0;
-  grid-template-columns: 236px minmax(0, 1fr);
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  transition: grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.sidebar {
-  min-width: 0;
-  min-height: 0;
-  padding: 4px 10px 12px;
+/* Keep the flat, shadowless console surface and scrolling sidebar. */
+.sidebar.ak-sidebar {
   overflow-x: hidden;
   overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  transition: padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.sidebar-collapsed .layout {
-  grid-template-columns: 68px minmax(0, 1fr);
-}
-
-.sidebar-collapsed .sidebar {
-  padding: 4px 6px 12px;
-}
-
-.sidebar-head,
-.nav-overlay {
-  display: none;
+  box-shadow: none;
 }
 
 .nav {
@@ -167,10 +127,10 @@
   cursor: pointer;
   column-gap: 8px;
   transition:
-    background 180ms ease,
-    color 180ms ease,
-    column-gap 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    background var(--ak-motion-label) ease,
+    color var(--ak-motion-label) ease,
+    column-gap var(--ak-motion-shell) var(--ak-ease-out),
+    padding var(--ak-motion-shell) var(--ak-ease-out);
 }
 
 .nav-item > .icon {
@@ -201,7 +161,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   opacity: 1;
-  transition: opacity 180ms ease, width 220ms cubic-bezier(0.22, 1, 0.36, 1), flex-basis 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    opacity var(--ak-motion-label) ease,
+    width var(--ak-motion-shell) var(--ak-ease-out),
+    flex-basis var(--ak-motion-shell) var(--ak-ease-out);
 }
 
 .nav-item .count {
@@ -213,7 +176,9 @@
   font-variant-numeric: tabular-nums;
   text-align: right;
   opacity: 1;
-  transition: opacity 180ms ease, width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    opacity var(--ak-motion-label) ease,
+    width var(--ak-motion-shell) var(--ak-ease-out);
 }
 
 .nav-group-label {
@@ -221,7 +186,9 @@
   overflow: hidden;
   white-space: nowrap;
   opacity: 1;
-  transition: opacity 180ms ease, width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    opacity var(--ak-motion-label) ease,
+    width var(--ak-motion-shell) var(--ak-ease-out);
 }
 
 .nav-item.active .count {
@@ -389,21 +356,12 @@
   outline-offset: 2px;
 }
 
-.main {
-  display: flex;
-  flex-direction: column;
+.main.ak-inset {
   gap: 16px;
-  min-width: 0;
-  min-height: 0;
-  margin: 0 10px 10px 0;
   padding: 20px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  background: var(--panel);
-  container-type: inline-size;
+  box-shadow: none;
 }
 
 .main > * {
@@ -422,7 +380,7 @@
 .toolbar h2 {
   min-width: 0;
   color: var(--text);
-  font-size: 18px;
+  font-size: var(--ak-fs-page-title);
   font-weight: 650;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -485,7 +443,7 @@
 
 .toolbar-add > .btn {
   flex: 0 0 auto;
-  height: 36px;
+  height: var(--ak-control-h);
   padding-inline: 12px;
 }
 
@@ -511,168 +469,24 @@
 
 .search .input {
   min-width: 0;
-  height: 36px;
+  height: var(--ak-control-h);
   padding-left: 34px;
-}
-
-.workspace-content {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 16px;
-  min-width: 0;
 }
 
 .account-content {
   min-width: 0;
 }
 
-.workspace-content > .aside {
-  display: flex;
-  flex-direction: column;
-  align-self: start;
-  min-width: 0;
+.aside.ak-workspace-aside {
+  gap: 0;
   min-height: 0;
 }
 
-.page-footer {
-  margin-top: auto;
-  padding-top: 8px;
-  color: var(--muted);
+.page-footer.ak-page-footer {
   font-size: 11px;
   line-height: 20px;
   text-align: left;
   overflow-wrap: anywhere;
-}
-
-@container (min-width: 1100px) {
-  .workspace-content {
-    grid-template-columns: minmax(0, 1fr) 320px;
-  }
-
-  .workspace-content > .aside {
-    position: sticky;
-    top: 0;
-    max-height: min(720px, calc(100dvh - 180px));
-  }
-}
-
-@media (max-width: 1279px) {
-  .brand p {
-    display: none;
-  }
-}
-
-@media (max-width: 1023px) {
-  .layout,
-  .sidebar-collapsed .layout {
-    grid-template-columns: minmax(0, 1fr);
-    transition: none;
-  }
-
-  .sidebar {
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 50;
-    display: flex;
-    flex-direction: column;
-    width: 272px;
-    max-width: calc(100% - 48px);
-    padding: 12px 10px;
-    visibility: hidden;
-    border-right: 1px solid var(--border);
-    background: var(--bg);
-    transform: translateX(-100%);
-    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 240ms;
-  }
-
-  .sidebar.is-open {
-    visibility: visible;
-    transform: translateX(0);
-    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
-  }
-
-  .sidebar-collapsed .sidebar {
-    padding: 12px 10px;
-  }
-
-  .sidebar-head {
-    display: flex;
-    flex: 0 0 auto;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    min-height: 40px;
-    margin-bottom: 12px;
-    padding-left: 8px;
-    color: var(--text);
-    font-size: 14px;
-    font-weight: 650;
-  }
-
-  .sidebar .nav-item {
-    min-height: 42px;
-  }
-
-  .sidebar .nav-group-head .icon-btn,
-  .sidebar .nav-item .edit {
-    width: 30px;
-    height: 32px;
-  }
-
-  .nav-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 45;
-    display: block;
-    background: color-mix(in srgb, var(--text) 28%, transparent);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 240ms ease;
-  }
-
-  .nav-overlay.is-visible {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .main {
-    margin: 0 0 10px;
-    padding: 18px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .layout,
-  .sidebar,
-  .nav-item,
-  .nav-item .name,
-  .nav-item .count,
-  .nav-group-label,
-  .nav-overlay {
-    transition: none;
-  }
-
-  .boot-status .icon {
-    animation: none;
-  }
-}
-
-/* First-paint placeholder: no console shell may mount before /api/state.
-   Solid fill only, so the constraints on gradients and shadows still hold. */
-.boot-screen {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  width: 100%;
-  min-height: 100vh;
-  min-height: 100dvh;
-  padding: 24px;
-  background: var(--bg);
-  color: var(--muted);
-  text-align: center;
 }
 
 .boot-mark {
@@ -705,8 +519,45 @@
   overflow-wrap: anywhere;
 }
 
+@media (max-width: 1279px) {
+  .brand p {
+    display: none;
+  }
+}
+
+@media (max-width: 1023px) {
+  .sidebar .nav-item {
+    min-height: 42px;
+  }
+
+  .sidebar .nav-group-head .icon-btn,
+  .sidebar .nav-item .edit {
+    width: 30px;
+    height: 32px;
+  }
+
+  .main.ak-inset {
+    margin: 0 0 10px;
+    padding: 18px;
+    border-radius: var(--radius-lg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-item,
+  .nav-item .name,
+  .nav-item .count,
+  .nav-group-label {
+    transition: none;
+  }
+
+  .boot-status .icon {
+    animation: none;
+  }
+}
+
 @media (max-width: 767px) {
-  .topbar {
+  .topbar.ak-topbar {
     flex-wrap: wrap;
     gap: 8px;
     padding: 10px 12px;
@@ -750,7 +601,7 @@
     max-width: 100%;
   }
 
-  .main {
+  .main.ak-inset {
     gap: 14px;
     padding: 16px;
   }

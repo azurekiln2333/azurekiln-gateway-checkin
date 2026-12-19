@@ -1,45 +1,21 @@
-/* Dialog frames and login surfaces share the console's existing theme tokens. */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: grid;
-  place-items: center;
-  min-width: 0;
-  padding: 24px 16px;
-  background: rgba(15, 30, 60, 0.32);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+/*
+ * Gateway Check-in dialog & login extensions on top of @azurekiln/webui.
+ * Backdrop blur, modal frame, responsive bottom-sheet, thin scrollbars, and
+ * login split-grid come from @azurekiln/webui; only gateway-specific flat
+ * overrides, form helpers, and login artwork live here.
+ */
+.modal.ak-modal {
+  box-shadow: none;
 }
 
-.modal {
-  display: flex;
-  flex-direction: column;
-  width: min(560px, 100%);
-  min-width: 0;
-  min-height: 0;
-  max-height: calc(100vh - 48px);
-  max-height: calc(100dvh - 48px);
-  overflow: hidden;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--panel);
-  color: var(--text);
+/* Keep the same thin blue-gray scrollbar on every nested scroll surface inside modals. */
+.modal.ak-modal,
+.modal.ak-modal * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ak-scrollbar) transparent;
 }
 
-.modal.narrow { width: min(420px, 100%); }
-
-.modal-head {
-  display: flex;
-  align-items: flex-start;
-  flex: none;
-  gap: 12px;
-  min-width: 0;
-  padding: 16px 18px 14px 22px;
-  border-bottom: 1px solid var(--border);
-}
-
-.modal-head h2 {
+.modal-head.ak-modal-head h2 {
   color: var(--text);
   font-size: 17px;
   font-weight: 650;
@@ -47,7 +23,7 @@
   overflow-wrap: anywhere;
 }
 
-.modal-head p {
+.modal-head.ak-modal-head p {
   margin-top: 4px;
   color: var(--muted);
   font-size: 12.5px;
@@ -55,93 +31,28 @@
   overflow-wrap: anywhere;
 }
 
-.modal-body {
+.modal-body.ak-modal-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 16px;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  padding: 18px 22px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  overflow-wrap: anywhere;
 }
 
-.modal-body > * { min-width: 0; }
+.modal-body.ak-modal-body > * { min-width: 0; }
 
-.modal-body pre {
+.modal-body.ak-modal-body pre {
   max-width: 100%;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* Every dialog scroll surface uses the same thin blue-gray scrollbar. */
-.modal,
-.modal * {
-  scrollbar-width: thin;
-  scrollbar-color: #93a5c0 transparent;
-}
+.modal-foot.ak-modal-foot .left { margin-right: auto; }
 
-@media (prefers-color-scheme: dark) {
-  .modal,
-  .modal * { scrollbar-color: #55708c transparent; }
-}
-
-.modal::-webkit-scrollbar,
-.modal *::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.modal::-webkit-scrollbar-track,
-.modal *::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.modal::-webkit-scrollbar-thumb,
-.modal *::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: var(--radius-sm);
-  background: #93a5c0;
-  background-clip: padding-box;
-}
-
-.modal::-webkit-scrollbar-thumb:hover,
-.modal *::-webkit-scrollbar-thumb:hover {
-  background: #7489a8;
-  background-clip: padding-box;
-}
-
-@media (prefers-color-scheme: dark) {
-  .modal::-webkit-scrollbar-thumb,
-  .modal *::-webkit-scrollbar-thumb { background: #55708c; background-clip: padding-box; }
-
-  .modal::-webkit-scrollbar-thumb:hover,
-  .modal *::-webkit-scrollbar-thumb:hover { background: #6b8aa8; background-clip: padding-box; }
-}
-
-.modal-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  flex: none;
-  gap: 8px;
-  min-width: 0;
-  padding: 12px 22px;
-  border-top: 1px solid var(--border);
-  background: var(--panel-2);
-}
-
-.modal-foot .left { margin-right: auto; }
-
-.modal-foot .btn {
+.modal-foot.ak-modal-foot .btn {
   min-width: 0;
   max-width: 100%;
-  min-height: 34px;
+  min-height: var(--ak-control-h-btn);
   height: auto;
   padding-top: 7px;
   padding-bottom: 7px;
@@ -222,24 +133,11 @@
 .gate .panel { display: grid; gap: 16px; width: min(380px, 100%); padding: 24px; border-radius: var(--radius-lg); }
 .gate img { width: 40px; height: 40px; border-radius: var(--radius-sm); }
 
-.login-shell {
-  display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+/* Gateway-checkin login artwork & SSO layout extending .ak-login-* */
+.login-shell.ak-login-shell {
   height: 100vh;
   height: 100dvh;
-  min-width: 0;
   overflow-y: auto;
-  background: var(--panel);
-  color: var(--text);
-}
-
-.login-story {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 40px 48px 28px;
-  border-right: 1px solid var(--border);
-  background: var(--panel-2);
 }
 
 .login-brand {
@@ -336,15 +234,7 @@
 .login-shell .node-2 { top: 88px; }
 .login-shell .node-3 { top: 168px; }
 
-.login-main {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 0;
-  padding: 64px 32px;
-}
-
-.login-form { width: 100%; max-width: 350px; min-width: 0; }
+.login-form.ak-login-form { max-width: 350px; }
 
 .login-lock {
   display: grid;
@@ -386,30 +276,17 @@
 
 .login-sso span { min-width: 0; overflow-wrap: anywhere; }
 
-@media (prefers-color-scheme: dark) {
-  .modal-backdrop { background: rgba(3, 8, 18, 0.6); }
-}
-
 @media (max-width: 1050px) {
-  .login-story { padding: 32px 28px 24px; }
+  .login-story.ak-login-story { padding: 32px 28px 24px; }
   .login-shell .network-node { width: 128px; padding: 14px 10px; gap: 8px; }
   .login-shell .network-center { width: 96px; }
 }
 
 @media (max-width: 800px) {
-  .login-shell { display: flex; flex-direction: column; }
-  .login-story { flex: none; padding: 22px 24px; border: 0; background: var(--panel); }
+  .login-shell.ak-login-shell { display: flex; flex-direction: column; }
+  .login-story.ak-login-story { flex: none; padding: 22px 24px; border: 0; background: var(--panel); }
   .login-shell .story-content { display: none; }
-  .login-main { flex: 1; padding: 32px 24px 56px; }
-  .login-form { max-width: 350px; }
-}
-
-@media (max-width: 767px) {
-  .modal-backdrop { align-items: end; padding: 12px 8px 8px; }
-  .modal, .modal.narrow { width: 100%; max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); border-radius: var(--radius-lg) var(--radius-lg) var(--radius) var(--radius); }
-  .modal-head { padding: 14px 14px 12px 16px; }
-  .modal-body { padding: 16px; }
-  .modal-foot { padding: 12px 16px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .login-main.ak-login-main { flex: 1; padding: 32px 24px 56px; }
 }
 
 @media (max-width: 520px) {

@@ -58,8 +58,8 @@ async function submit() {
 </script>
 
 <template>
-  <div class="login-shell">
-    <section class="login-story" aria-label="网关签到">
+  <div class="login-shell ak-login-shell">
+    <section class="login-story ak-login-story" aria-label="网关签到">
       <div class="login-brand">
         <img class="login-brand-mark" src="/favicon.svg" alt="" />
         <span>网关签到</span><small>CONSOLE</small>
@@ -76,8 +76,8 @@ async function submit() {
         </div>
       </div>
     </section>
-    <main class="login-main">
-      <form class="login-form" :aria-busy="busy" @submit.prevent="submit">
+    <main class="login-main ak-login-main">
+      <form class="login-form ak-login-form" :aria-busy="busy" @submit.prevent="submit">
         <span class="login-lock" aria-hidden="true"><svg class="login-glyph" viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="m12 2 9 4v6c0 5-6 9-9 10-3-1-9-5-9-10V6l9-4Zm-1.3 13.7 6.6-6.6-1.4-1.4-5.2 5.2-2.6-2.6-1.4 1.4 4 4Z" /></svg></span>
         <span class="eyebrow">WORKSPACE CONSOLE</span>
         <h2>登录网关签到</h2>
