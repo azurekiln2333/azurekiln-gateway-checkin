@@ -411,7 +411,7 @@ export const sub2api = {
         const temp = typeof data.temp_token === "string" ? data.temp_token : "";
         if (!temp) throw new GatewayError("upstream", "两步验证响应缺少临时凭据");
         // Retain the issued token before an inline code can be rejected.
-        ctx.setPending({ token: temp, expiresAt: Date.now() + TWO_FA_WINDOW_MS, source });
+        ctx.setPending({ token: temp, expiresAt: Date.now() + TWO_FA_WINDOW_MS });
         const otp = code || (ctx.creds.totp ? totp(ctx.creds.totp) : "");
         if (!otp) {
           throw new GatewayError("attention", "该账号开启了两步验证：填写 2FA 密钥可全自动登录，或输入一次验证码", { needCode: true });
