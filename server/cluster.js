@@ -141,11 +141,22 @@ function emptyTombstones() {
   return { sites: {}, accounts: {} };
 }
 
-function normalizeSettings(raw, fallbackUpdatedAt = "") {
+function normalizeSettings(raw) {
   const input = isPlainObject(raw) ? raw : {};
-  const out = structuredClone(input);
-  const timezone = typeof out.timezone === "string" && out.timezone ? out.timezone : "Asia/Shanghai";
-  return { ...out, timezone, updatedAt: typeof out.updatedAt === "string" ? out.updatedAt : fallbackUpdatedAt };
+  const { updatedAt, ...rest } = structuredClone(input);
+  void updatedAt;
+  const timezone = typeof rest.timezone === "string" && rest.timezone ? rest.timezone : "Asia/Shanghai";
+  return { ...rest, timezone };
+}
+
+function settingsUpdatedAtOf(state) {
+  if (typeof state?.syncMeta?.settingsUpdatedAt === "string" && state.syncMeta.settingsUpdatedAt) {
+    return state.syncMeta.settingsUpdatedAt;
+  }
+  if (typeof state?.settings?.updatedAt === "string" && state.settings.updatedAt) {
+    return state.settings.updatedAt;
+  }
+  return typeof state?.syncMeta?.updatedAt === "string" ? state.syncMeta.updatedAt : "";
 }
 
 function normalizeTombstones(raw) {
@@ -156,7 +167,26 @@ function normalizeTombstones(raw) {
   };
 }
 
-function pruneTombstones(tombstones, now) {
+function normalizeFlatTombstones(raw) {
+  const input = isPlainObject(raw) ? raw : {};
+  const out = {};
+  for (const [id, at] of Object.entries(input)) {
+    if (typeof at === "string" && at) out[id] = at;
+  }
+  return out;
+}
+
+function pruneFlatTombstones(raw, now) {
+  const map = normalizeFlatTombstones(raw);
+  for (const [id, at] of Object.entries(map)) {
+    const stamp = epoch(at);
+    if (stamp && stamp < now - TOMBSTONE_TTL_MS) delete map[id];
+  }
+  return map;
+}
+
+function pruneTombstones(raw, now) {
+  const tombstones = normalizeTombstones(raw);
   for (const kind of ["sites", "accounts"]) {
     for (const [id, at] of Object.entries(tombstones[kind])) {
       const stamp = epoch(at);
@@ -166,8 +196,8 @@ function pruneTombstones(tombstones, now) {
   return tombstones;
 }
 
-function fieldStampsOf(notifications) {
-  const source = isPlainObject(notifications?.fieldStamps) ? notifications.fieldStamps : {};
+function normalizeFieldStampsMap(raw) {
+  const source = isPlainObject(raw) ? raw : {};
   const out = {};
   // Sorted keys keep the digest stable when two nodes learned the same stamps
   // in a different order.
@@ -176,6 +206,32 @@ function fieldStampsOf(notifications) {
     if (key.length <= 200 && typeof value === "string") out[key] = value;
   }
   return out;
+}
+
+function fieldStampsOf(entity) {
+  return normalizeFieldStampsMap(entity?.fieldStamps);
+}
+
+function notificationStampsOf(state) {
+  const fromMeta = isPlainObject(state?.syncMeta?.notificationFieldStamps)
+    ? state.syncMeta.notificationFieldStamps : null;
+  if (fromMeta && Object.keys(fromMeta).length) return normalizeFieldStampsMap(fromMeta);
+  return normalizeFieldStampsMap(state?.notifications?.fieldStamps);
+}
+
+function notificationsUpdatedAtOf(state) {
+  if (typeof state?.syncMeta?.notificationsUpdatedAt === "string" && state.syncMeta.notificationsUpdatedAt) {
+    return state.syncMeta.notificationsUpdatedAt;
+  }
+  return typeof state?.notifications?.updatedAt === "string" ? state.notifications.updatedAt : "";
+}
+
+function cleanNotifications(raw) {
+  if (!isPlainObject(raw)) return {};
+  const { updatedAt, fieldStamps, ...rest } = structuredClone(raw);
+  void updatedAt;
+  void fieldStamps;
+  return rest;
 }
 
 /**
@@ -229,11 +285,10 @@ export function stateDigest(state) {
   // Expired tombstones are dropped on both sides so a clock-skewed prune cannot
   // make two otherwise identical nodes look divergent.
   const tombstones = pruneTombstones(normalizeTombstones(source.tombstones), Date.now());
-  const { updatedAt: settingsAt, ...settingsContent } = normalizeSettings(source.settings, "");
-  void settingsAt;
+  const settingsContent = normalizeSettings(source.settings);
   const notifications = isPlainObject(source.notifications) ? source.notifications : {};
   const channels = {};
-  for (const name of Object.keys(notifications.channels || {}).sort()) {
+  for (const name of Object.keys(isPlainObject(notifications.channels) ? notifications.channels : {}).sort()) {
     const channel = notifications.channels[name];
     if (!isPlainObject(channel)) continue;
     channels[name] = {
@@ -242,7 +297,7 @@ export function stateDigest(state) {
       secrets: Object.fromEntries(NOTIFICATION_SECRET_FIELDS.map((field) => [field, secretFingerprint(channel[field])])),
     };
   }
-  const fieldStamps = fieldStampsOf(notifications);
+  const fieldStamps = notificationStampsOf(source);
   const meta = isPlainObject(source.clusterMeta) ? source.clusterMeta : {};
   // Peer membership is per-node by construction (each node lists the others),
   // so only the elected core participates in the cross-node digest.
@@ -382,12 +437,22 @@ function mergeActivities(localRaw, remoteRaw) {
     .slice(0, MAX_ACTIVITY);
 }
 
-function mergeNotifications(localRaw, remoteRaw) {
+function mergeNotifications(localRaw, remoteRaw, localMeta = {}, remoteMeta = {}) {
   const left = isPlainObject(localRaw) ? localRaw : {};
   const right = isPlainObject(remoteRaw) ? remoteRaw : {};
-  const rightNewer = epoch(right.updatedAt) > epoch(left.updatedAt);
-  const leftStamps = fieldStampsOf(left);
-  const rightStamps = fieldStampsOf(right);
+  const leftAt = typeof localMeta.notificationsUpdatedAt === "string" && localMeta.notificationsUpdatedAt
+    ? localMeta.notificationsUpdatedAt : (typeof left.updatedAt === "string" ? left.updatedAt : "");
+  const rightAt = typeof remoteMeta.notificationsUpdatedAt === "string" && remoteMeta.notificationsUpdatedAt
+    ? remoteMeta.notificationsUpdatedAt : (typeof right.updatedAt === "string" ? right.updatedAt : "");
+  const rightNewer = epoch(rightAt) > epoch(leftAt);
+  const leftStamps = normalizeFieldStampsMap(
+    isPlainObject(localMeta.notificationFieldStamps) && Object.keys(localMeta.notificationFieldStamps).length
+      ? localMeta.notificationFieldStamps : left.fieldStamps,
+  );
+  const rightStamps = normalizeFieldStampsMap(
+    isPlainObject(remoteMeta.notificationFieldStamps) && Object.keys(remoteMeta.notificationFieldStamps).length
+      ? remoteMeta.notificationFieldStamps : right.fieldStamps,
+  );
   const mergedStamps = mergeTimestampMaps(leftStamps, rightStamps);
   // Keep the older merged stamps: a field wins when its own stamp is newer than the base.
   const base = rightNewer ? right : left;
@@ -402,9 +467,9 @@ function mergeNotifications(localRaw, remoteRaw) {
     const fields = new Set([...Object.keys(chosen), ...Object.keys(fallback)]);
     const result = {};
     for (const field of fields) {
-      const path = `channels.${name}.${field}`;
-      const otherAt = epoch(otherStamps[path]);
-      const baseAt = epoch(baseStamps[path]);
+      const leafPath = `channels.${name}.${field}`;
+      const otherAt = epoch(otherStamps[leafPath]);
+      const baseAt = epoch(baseStamps[leafPath]);
       if (otherAt > baseAt) result[field] = structuredClone(fallback[field]);
       else result[field] = chosen[field] !== undefined ? structuredClone(chosen[field]) : structuredClone(fallback[field]);
     }
@@ -413,9 +478,9 @@ function mergeNotifications(localRaw, remoteRaw) {
   const events = {};
   const eventNames = new Set([...Object.keys(base.events || {}), ...Object.keys(other.events || {})]);
   for (const name of eventNames) {
-    const path = `events.${name}`;
-    const otherAt = epoch(otherStamps[path]);
-    const baseAt = epoch(baseStamps[path]);
+    const leafPath = `events.${name}`;
+    const otherAt = epoch(otherStamps[leafPath]);
+    const baseAt = epoch(baseStamps[leafPath]);
     if (otherAt > baseAt && other.events && other.events[name] !== undefined) events[name] = other.events[name];
     else events[name] = base.events?.[name] !== undefined ? base.events[name] : other.events?.[name];
   }
@@ -445,18 +510,13 @@ function mergeNotifications(localRaw, remoteRaw) {
       }
     }
   }
-  for (const kind of ["daily", "sent"]) {
-    const dates = [...new Set(Object.keys(daily).concat(Object.keys(receipts[kind]).map((key) => key.split(":")[1])))]
-      .filter(Boolean).sort().slice(-MAX_PERIOD_KEYS);
-    if (kind === "daily") {
-      for (const date of Object.keys(daily)) if (!dates.includes(date)) delete daily[date];
-    } else {
-      for (const key of Object.keys(receipts.sent)) if (!dates.includes(key.split(":")[1])) delete receipts.sent[key];
-    }
-  }
+  const dates = [...new Set(Object.keys(daily).concat(Object.keys(receipts.sent).map((key) => key.split(":")[1])))]
+    .filter(Boolean).sort().slice(-MAX_PERIOD_KEYS);
+  for (const date of Object.keys(daily)) if (!dates.includes(date)) delete daily[date];
+  for (const key of Object.keys(receipts.sent)) if (!dates.includes(key.split(":")[1])) delete receipts.sent[key];
   return {
-    channels, events, ...receipts, daily,
-    updatedAt: laterIso(left.updatedAt || "", right.updatedAt || ""),
+    notifications: { channels, events, ...receipts, daily },
+    updatedAt: laterIso(leftAt, rightAt),
     fieldStamps: mergedStamps,
   };
 }
@@ -490,23 +550,37 @@ export function mergeState(localRaw, remoteRaw, { selfNodeId = "", now = Date.no
     sites: mergeTimestampMaps(left.tombstones?.sites, right.tombstones?.sites),
     accounts: mergeTimestampMaps(left.tombstones?.accounts, right.tombstones?.accounts),
   }, now);
-  const settingsLeft = normalizeSettings(left.settings, "");
-  const settingsRight = normalizeSettings(right.settings, "");
-  const settings = epoch(settingsRight.updatedAt) > epoch(settingsLeft.updatedAt) ? settingsRight : settingsLeft;
+  const settingsLeft = normalizeSettings(left.settings);
+  const settingsRight = normalizeSettings(right.settings);
+  const settingsLeftAt = settingsUpdatedAtOf(left);
+  const settingsRightAt = settingsUpdatedAtOf(right);
+  const settings = epoch(settingsRightAt) > epoch(settingsLeftAt) ? settingsRight : settingsLeft;
+  const settingsUpdatedAt = laterIso(settingsLeftAt, settingsRightAt);
   const leftCluster = isPlainObject(left.clusterMeta) ? left.clusterMeta : {};
   const rightCluster = isPlainObject(right.clusterMeta) ? right.clusterMeta : {};
-  const peerTombstones = pruneTombstones(mergeTimestampMaps(leftCluster.peerTombstones, rightCluster.peerTombstones), now);
+  const peerTombstones = pruneFlatTombstones(mergeTimestampMaps(leftCluster.peerTombstones, rightCluster.peerTombstones), now);
   const core = pickCore(leftCluster, rightCluster);
   const peers = mergePeers(leftCluster.peers, rightCluster.peers, peerTombstones, selfNodeId);
+  const mergedNotifications = mergeNotifications(
+    left.notifications,
+    right.notifications,
+    { notificationsUpdatedAt: notificationsUpdatedAtOf(left), notificationFieldStamps: notificationStampsOf(left) },
+    { notificationsUpdatedAt: notificationsUpdatedAtOf(right), notificationFieldStamps: notificationStampsOf(right) },
+  );
   return {
     version: VERSION,
     settings,
     sites: mergeEntities("site", left.sites, right.sites, tombstones.sites),
     accounts: mergeEntities("account", left.accounts, right.accounts, tombstones.accounts),
     activity: mergeActivities(left.activity, right.activity),
-    notifications: mergeNotifications(left.notifications, right.notifications),
+    notifications: mergedNotifications.notifications,
     tombstones,
-    syncMeta: { updatedAt: laterIso(leftMeta.updatedAt || "", rightMeta.updatedAt || "") },
+    syncMeta: {
+      updatedAt: laterIso(leftMeta.updatedAt || "", rightMeta.updatedAt || ""),
+      settingsUpdatedAt,
+      notificationsUpdatedAt: mergedNotifications.updatedAt,
+      notificationFieldStamps: mergedNotifications.fieldStamps,
+    },
     clusterMeta: {
       coreNodeId: core.coreNodeId,
       coreUpdatedAt: core.coreUpdatedAt,
@@ -518,23 +592,25 @@ export function mergeState(localRaw, remoteRaw, { selfNodeId = "", now = Date.no
 
 function syncStateOf(state) {
   const source = isPlainObject(state) ? state : {};
-  const settings = normalizeSettings(source.settings, "");
+  const syncMeta = isPlainObject(source.syncMeta) ? source.syncMeta : {};
   return {
-    settings: {
-      ...structuredClone(settings),
-      updatedAt: epoch(settings.updatedAt) > 0 ? settings.updatedAt : (source.syncMeta?.updatedAt || ""),
-    },
+    settings: normalizeSettings(source.settings),
     sites: Array.isArray(source.sites) ? source.sites : [],
     accounts: Array.isArray(source.accounts) ? source.accounts : [],
     activity: Array.isArray(source.activity) ? source.activity : [],
-    notifications: isPlainObject(source.notifications) ? source.notifications : {},
+    notifications: cleanNotifications(source.notifications),
     tombstones: normalizeTombstones(source.tombstones),
-    syncMeta: isPlainObject(source.syncMeta) ? source.syncMeta : { updatedAt: "" },
+    syncMeta: {
+      updatedAt: typeof syncMeta.updatedAt === "string" ? syncMeta.updatedAt : "",
+      settingsUpdatedAt: settingsUpdatedAtOf(source),
+      notificationsUpdatedAt: notificationsUpdatedAtOf(source),
+      notificationFieldStamps: notificationStampsOf(source),
+    },
     clusterMeta: {
       coreNodeId: source.clusterMeta?.coreNodeId || "",
       coreUpdatedAt: source.clusterMeta?.coreUpdatedAt || "",
       peers: Array.isArray(source.clusterMeta?.peers) ? source.clusterMeta.peers : [],
-      peerTombstones: normalizeTombstones(source.clusterMeta?.peerTombstones),
+      peerTombstones: normalizeFlatTombstones(source.clusterMeta?.peerTombstones),
     },
   };
 }
@@ -975,7 +1051,6 @@ export class ClusterService {
       peers: structuredClone(this.doc.peers),
       peerTombstones: { ...this.doc.peerTombstones },
     };
-    plain.syncMeta = { updatedAt: this.store.state.syncMeta?.updatedAt || "" };
     return {
       nodeId: this.doc.nodeId,
       nodeName: this.doc.nodeName,
@@ -1024,14 +1099,15 @@ export class ClusterService {
       throw new ClusterError(403, "NODE_IDENTITY_MISMATCH", "请求体节点身份与签名不一致");
     }
     const url = normalizeClusterUrl(body.url || "", { allowPath: true });
-    if (body.name !== undefined && body.name !== null && !validName(body.name)) {
+    const rawName = body.name ?? body.nodeName;
+    if (rawName !== undefined && rawName !== null && !validName(rawName)) {
       throw new ClusterError(400, "INVALID_NODE", "节点名称不正确");
     }
     const incomingNodeId = body.nodeId;
     const existing = this.doc.peers.find((peer) => peer.nodeId === incomingNodeId);
     const peer = {
       nodeId: incomingNodeId,
-      name: existing?.name || (validName(body.name) ? body.name : incomingNodeId),
+      name: existing?.name || (validName(rawName) ? rawName.trim() : incomingNodeId),
       url,
       enabled: true,
       addedAt: existing?.addedAt || new Date().toISOString(),
@@ -1071,8 +1147,9 @@ export class ClusterService {
       if (body.nodeId !== undefined && body.nodeId !== nodeId) {
         throw new ClusterError(403, "NODE_IDENTITY_MISMATCH", "请求体节点身份与签名不一致");
       }
-      if (validName(body.name) && body.name !== peer.name) {
-        peer.name = body.name;
+      const incomingName = body.name ?? body.nodeName;
+      if (validName(incomingName) && incomingName.trim() !== peer.name) {
+        peer.name = incomingName.trim();
         this.#saveDoc();
         this.#syncSettings();
       }
@@ -1164,13 +1241,17 @@ export class ClusterService {
     this.#applyClusterMeta(merged.clusterMeta);
     const next = {
       ...current,
-      settings: { ...current.settings, ...merged.settings },
+      settings: merged.settings,
       sites: merged.sites,
       accounts: merged.accounts,
       activity: merged.activity,
       notifications: merged.notifications,
       tombstones: merged.tombstones,
-      syncMeta: { ...(current.syncMeta || {}), updatedAt: merged.syncMeta.updatedAt || (current.syncMeta?.updatedAt || "") },
+      syncMeta: {
+        ...(current.syncMeta || {}),
+        ...merged.syncMeta,
+        updatedAt: merged.syncMeta.updatedAt || (current.syncMeta?.updatedAt || ""),
+      },
       clusterMeta: {
         coreNodeId: this.doc.coreNodeId || "",
         coreUpdatedAt: this.doc.coreUpdatedAt || "",
