@@ -6,31 +6,31 @@ Locally: source edits, `git`, text inspection only.
 
 ## Ordered checklist
 
-1. [ ] `server/telegram-auth.js`: parser, URL builders, `botIdFromEmbed` (design 3.1).
+1. [x] `server/telegram-auth.js`: parser, URL builders, `botIdFromEmbed` (design 3.1).
        Unit tests `test/telegram-auth.test.js`.
-2. [ ] `server/gateways/sub2api.js`: probe `info.telegram`; `telegramStart`; `canLogin`/`login`
+2. [x] `server/gateways/sub2api.js`: probe `info.telegram`; `telegramStart`; `canLogin`/`login`
        Telegram branch with 2FA reuse; `session.source` for password/Telegram logins (design 3.2).
        Update the protocol comment block with the Telegram routes.
-3. [ ] `server/engine.js`: `session.source` in context/persist/view; `verifyUnlocked` transient
+3. [x] `server/engine.js`: `session.source` in context/persist/view; `verifyUnlocked` transient
        `telegramAuth` with secret registration and `finally` clearing; Telegram attention text in
        `ensure` (design 3.3).
-4. [ ] `server/index.js`: start route; `applyAccountDraft` validation and reset semantics;
+4. [x] `server/index.js`: start route; `applyAccountDraft` validation and reset semantics;
        create/update pass-through; `verify:false` rejection; preview/check-in-once/import rejection
        (design 3.4). Keep validation before `commitAccounts`.
-5. [ ] Tests: `test/sub2api-telegram.test.js` (adapter + Engine) and route/secret-boundary
+5. [x] Tests: `test/sub2api-telegram.test.js` (adapter + Engine) and route/secret-boundary
        integration (new file or extend `test/secret-boundaries.test.js` without weakening existing
        cases). Reuse helpers/fakes from existing tests (`test/adapter-mock.test.js`,
        `test/base-review.test.js`) rather than new ones.
-6. [ ] Frontend: `web/src/api.js` `telegramStart`; `AccountDialog.vue` Telegram block and
+6. [x] Frontend: `web/src/api.js` `telegramStart`; `AccountDialog.vue` Telegram block and
        mutually exclusive submit; source label in `AccountCard.vue` / `AccountDetail.vue`
        (design 3.5). Follow `.trellis/spec/frontend/*`.
-7. [ ] E2E: `e2e/mock-upstream.js` Telegram login route + `tg_*` settings (fixed mock hash);
+7. [x] E2E: `e2e/mock-upstream.js` Telegram login route + `tg_*` settings (fixed mock hash);
        new `e2e/telegram-auth.spec.js` with `page.route` stub of the panel start call. Existing specs
        must stay green.
-8. [ ] Docs: README 凭证方式 (Sub2API Telegram), `docs/api.md` (start route, `telegramAuth`,
+8. [x] Docs: README 凭证方式 (Sub2API Telegram), `docs/api.md` (start route, `telegramAuth`,
        `session.source`, `site.info.telegram`), `docs/sites.md` (ChatflowsAI Telegram contract and
        limits), keep `docs/development.md` accurate.
-9. [ ] Spec update (Phase 3.3): `.trellis/spec/backend/account-verification.md` transient inputs now
+9. [x] Spec update (Phase 3.3): `.trellis/spec/backend/account-verification.md` transient inputs now
        include `telegramAuth`; `adapter-verification.md` note on the Telegram outbound host.
 10. [ ] Commit (English Conventional Commits ≤ 72 chars, no AI trailers), push, open PR, watch CI
         with `gh run watch`/`gh pr checks`, fix failures, merge only when every job succeeds,

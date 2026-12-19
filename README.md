@@ -24,6 +24,7 @@
 
 - **账号密码**：填写邮箱和密码；如果站点要求两步验证，可保存 Base32 2FA 密钥以自动生成验证码，也可以在需要时输入一次性验证码。
 - **令牌**：填写 Access Token；填写 Refresh Token 后可以在 Access Token 快到期时自动续期。Refresh Token 轮换后会立即保存新的令牌。
+- **Telegram 授权（ChatflowsAI 等支持 Telegram 登录的分支站点）**：在「令牌」页点击「打开 Telegram 授权」，在新标签页完成授权后粘贴返回的完整地址（含 `tgAuthResult=...`），服务端直接向上游 `/api/v1/auth/telegram/login` 换取面板专属 Access / Refresh Token 并自动续期；粘贴的授权回调仅一次性使用，不落盘、不回显。
 
 ### New API
 
