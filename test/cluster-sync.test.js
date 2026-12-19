@@ -812,7 +812,7 @@ test("notification configuration and sealed channel secrets replicate with each 
   const [alpha, beta] = await startCluster(t, 2, { names: ["alpha", "beta"] });
   const updated = await alpha.call("PUT", "/api/notifications", {
     channels: {
-      webhook: { enabled: true, url: "https://hooks.example.invalid/notify", headers: "X-Token: token-123" },
+      webhook: { enabled: true, url: "https://hooks.example.invalid/notify", headers: { "X-Token": "token-123" } },
       telegram: { enabled: true, botToken: "123456:telegram-bot-token", chatId: "-100123" },
     },
     events: { failure: true, attention: false, dailySummary: true, summaryTime: "09:30" },
