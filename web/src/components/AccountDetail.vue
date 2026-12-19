@@ -35,6 +35,7 @@ const renewal = computed(() => RENEW_TEXT[props.account.session?.autoRenew] || "
 const credential = computed(() => {
   const session = props.account.session || {};
   return [
+    ...(session.source === "telegram" ? [{ label: "凭证来源", value: "Telegram 授权" }] : []),
     { label: "到期时间", value: session.expiresAt ? stamp(session.expiresAt, tz.value) : "长期有效" },
     { label: "上次续期", value: session.lastRefreshAt ? stamp(session.lastRefreshAt, tz.value) : "—" },
     { label: "上次登录", value: session.lastLoginAt ? stamp(session.lastLoginAt, tz.value) : "—" },
