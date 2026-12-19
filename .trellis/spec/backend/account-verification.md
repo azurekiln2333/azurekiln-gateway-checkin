@@ -9,8 +9,12 @@ and replay of a spent human-verification answer.
 ## 2. Signatures
 
 - `Engine.verify(id, { turnstile?, code? })` acquires `exclusive(id)`.
-- `Engine.verifyUnlocked(id, { turnstile?, code? })` is only for a caller already
-  holding that account lock (the account-save route).
+- `Engine.verifyUnlocked(id, { turnstile?, code?, telegramAuth?, telegramRaw? })` is only for a caller already
+  holding that account lock (the account-save route). `telegramAuth` is a one-shot
+  parsed Sub2API Telegram callback: register `telegramSecrets(raw, parsed)` through
+  `ctx.rememberSecrets`, clear `ctx.creds.telegram = null` in `finally` before persistence,
+  and reject it (HTTP 400) on New API, password mode, manual token combination, `verify:false`,
+  unsaved preview/check-in-once and import.
 - `Engine.context(account, { ephemeral: true })` keeps pending authentication local
   to that context, not in the saved-account `Engine.pending` map.
 - `EphemeralSessions.run(binding, create, work)` serializes unsaved continuation;

@@ -49,9 +49,22 @@ The existing public settings read records `info.telegram` (`enabled`, `botUserna
 `linuxdo_oauth_enabled` enables the corresponding link. For existing sites, edit and save
 the site to refresh its settings.
 
-The account dialog opens the site's login page for Telegram or starts the site's LinuxDO
-flow in a new tab. Choose Telegram on the login page. The browser signs in to that site.
-This does not bind an account to the panel or give it delegated access.
+The account dialog keeps the site-hosted login shortcuts (opening `<site>/login` or
+`<site>/api/v1/auth/oauth/linuxdo/start` in a new tab). For Sub2API forks that implement
+the Telegram Login Widget endpoint (`POST /api/v1/auth/telegram/login`, e.g. ChatflowsAI),
+the token tab additionally provides a panel-driven Telegram authorization flow:
+
+1. `POST /api/sites/:id/telegram-auth/start` reads `GET /api/v1/settings/public`, fetches
+   `https://oauth.telegram.org/embed/<botUsername>?origin=<siteOrigin>&request_access=write`
+   to extract the numeric `bot_id`, probes `<site>/robots.txt` (falling back to
+   `/api/v1/settings/public`) for a script-free `return_to`, and returns the `oauth.telegram.org/auth` link.
+2. After user approval, the browser stays on `return_to#tgAuthResult=<base64url JSON>`.
+   Pasting that URL (or bare base64url / JSON) into `POST /api/accounts` or `PUT /api/accounts/:id`
+   with `authMode: "token"` exchanges it upstream for a panel-owned access/refresh token pair,
+   records `session.source: "telegram"`, and discards the transient callback input without storing it.
+3. Subsequent renewals use the existing refresh-token rotation; if the refresh chain expires,
+   re-authorization requires a new user approval in Telegram. Stock Sub2API LinuxDO/GitHub/Google/OIDC
+   panel-side OAuth flows remain out of scope.
 
 ### New API
 

@@ -1,17 +1,20 @@
 import { requestJson, cleanMessage, originOf } from "../http.js";
 import { GatewayError, fromUpstream, finiteNumber, formatAmount, isoOrNull } from "./common.js";
 import { totp } from "../totp.js";
+import { BOT_USERNAME, botIdFromEmbed, telegramAuthUrl, telegramEmbedUrl } from "../telegram-auth.js";
 
 /**
  * Sub2API gateway (e.g. ChatflowsAI).
  *
  * Verified protocol (public login bundle + live probes):
- *   POST /api/v1/auth/login       {email,password}           -> {code:0,data:{access_token,refresh_token,expires_in,user}}
- *                                                              or data {requires_2fa:true,temp_token,user_email_masked}
- *   POST /api/v1/auth/login/2fa   {temp_token,totp_code}     -> same as login
- *   POST /api/v1/auth/refresh     {refresh_token}            -> {code:0,data:{access_token,refresh_token,expires_in}}
- *   GET  /api/v1/auth/me          Bearer                     -> {code:0,data:user}
- *   GET  /api/v1/settings/public                             -> {code:0,data:{site_name,turnstile_enabled,...}}
+ *   POST /api/v1/auth/login          {email,password}            -> {code:0,data:{access_token,refresh_token,expires_in,user}}
+ *                                                                   or data {requires_2fa:true,temp_token,user_email_masked}
+ *   POST /api/v1/auth/telegram/login {id,first_name,...,hash}    -> same as login (ChatflowsAI Telegram fork)
+ *   POST /api/v1/auth/login/2fa      {temp_token,totp_code}      -> same as login
+ *   POST /api/v1/auth/refresh        {refresh_token}             -> {code:0,data:{access_token,refresh_token,expires_in}}
+ *   GET  /api/v1/auth/me             Bearer                      -> {code:0,data:user}
+ *   GET  /api/v1/settings/public                                 -> {code:0,data:{site_name,turnstile_enabled,tg_login_enabled,tg_bot_username,...}}
+ *   GET  https://oauth.telegram.org/embed/<bot>?origin=<origin>&request_access=write -> public embed HTML carrying numeric bot_id
  * Refresh tokens rotate: every successful refresh returns a new pair that must be stored at once.
  *
  * Check-in is capability-selected per site, because Sub2API deployments differ:
@@ -35,8 +38,6 @@ const CHECKIN_VARIANTS = {
 const DUPLICATE = /already|已签到|重复|今日已/i;
 const DISABLED = /not enabled|未启用|未开启|已关闭|没有签到/i;
 const TURNSTILE = /turnstile|captcha|人机|验证码/i;
-/** A Telegram bot username as the public settings may advertise it (4–32 chars). */
-const TELEGRAM_BOT = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
 
 function jwtExpiry(token) {
   const part = String(token || "").split(".")[1];
@@ -113,7 +114,7 @@ function loginProviders(data) {
   const telegram = data.tg_login_enabled === true;
   const bot = typeof data.tg_bot_username === "string" ? data.tg_bot_username.trim() : "";
   return {
-    telegram: { enabled: telegram, botUsername: telegram && TELEGRAM_BOT.test(bot) ? bot : "" },
+    telegram: { enabled: telegram, botUsername: telegram && BOT_USERNAME.test(bot) ? bot : "" },
     linuxdo: { enabled: data.linuxdo_oauth_enabled === true },
   };
 }
@@ -286,7 +287,7 @@ export const sub2api = {
   },
 
   canLogin(ctx) {
-    return Boolean(ctx.creds.username && ctx.creds.password);
+    return Boolean(ctx.creds.telegram) || Boolean(ctx.creds.username && ctx.creds.password);
   },
 
   clearAccess(ctx) {
@@ -312,15 +313,88 @@ export const sub2api = {
     return { name, info };
   },
 
+  /** Read public site settings and Telegram's public embed page to build an authorization URL. */
+  async telegramStart(ctx) {
+    const res = await call(ctx, "GET", `${API}/settings/public`);
+    if (res.data?.code !== 0) {
+      throw new GatewayError("upstream", "读取站点公开设置失败，无法发起 Telegram 登录");
+    }
+    const providers = loginProviders(res.data.data || {});
+    if (!providers.telegram.enabled || !providers.telegram.botUsername) {
+      throw new GatewayError("disabled", "该站点没有开启 Telegram 登录");
+    }
+    const botUsername = providers.telegram.botUsername;
+    const siteOrigin = originOf(ctx.site.baseUrl);
+    const embedUrl = telegramEmbedUrl({ botUsername, siteOrigin });
+    let embed;
+    try {
+      embed = await requestJson(embedUrl, {
+        headers: { Referer: `${siteOrigin}/` },
+        timeoutMs: ctx.timeoutMs,
+        fetchImpl: ctx.fetch,
+      });
+    } catch (error) {
+      throw fromUpstream(error);
+    }
+    const botId = embed.status === 200 ? botIdFromEmbed(embed.text) : null;
+    if (!botId) {
+      throw new GatewayError("upstream", "Telegram 没有返回该站点的登录机器人（可能未绑定域名）");
+    }
+    // Prefer a script-free plain-text route on the site so `#tgAuthResult=...`
+    // remains intact in the browser address bar for the user to copy.
+    const robotsUrl = `${ctx.site.baseUrl}/robots.txt`;
+    let returnTo = `${ctx.site.baseUrl}${API}/settings/public`;
+    try {
+      const robots = await requestJson(robotsUrl, {
+        headers: { Origin: siteOrigin, Referer: `${siteOrigin}/` },
+        timeoutMs: ctx.timeoutMs,
+        fetchImpl: ctx.fetch,
+      });
+      const contentType = String(robots.headers?.get?.("content-type") || "").toLowerCase();
+      if (robots.status === 200 && contentType.startsWith("text/plain")) returnTo = robotsUrl;
+    } catch {
+      // Fall back to the public settings JSON endpoint on any probe failure.
+    }
+    const authUrl = telegramAuthUrl({ botId, siteOrigin, returnTo });
+    return { authUrl, returnTo, botUsername };
+  },
+
   async login(ctx, { code = "" } = {}) {
     const pending = ctx.takePending();
     let data;
+    let source = pending?.source || "password";
     if (pending?.token) {
       const otp = code || (ctx.creds.totp ? totp(ctx.creds.totp) : "");
       if (!otp) throw new GatewayError("attention", "该账号开启了两步验证：请输入一次验证码", { needCode: true });
       data = await finishTwoFactor(ctx, pending.token, otp);
+    } else if (ctx.creds.telegram) {
+      const auth = ctx.creds.telegram;
+      ctx.rememberSecrets?.(auth.hash);
+      ctx.creds.telegram = null;
+      source = "telegram";
+      const res = await call(ctx, "POST", `${API}/auth/telegram/login`, { body: auth });
+      if (res.status === 404 || res.status === 405) {
+        throw new GatewayError("attention", "站点没有 Telegram 登录接口");
+      }
+      try {
+        data = unwrap(res, "Telegram 授权登录失败");
+      } catch (error) {
+        if (error.kind === "transient") throw error;
+        throw new GatewayError("attention", `Telegram 授权登录失败：${error.message}`);
+      }
+      if (data.requires_2fa === true) {
+        const temp = typeof data.temp_token === "string" ? data.temp_token : "";
+        if (!temp) throw new GatewayError("upstream", "两步验证响应缺少临时凭据");
+        ctx.setPending({ token: temp, expiresAt: Date.now() + TWO_FA_WINDOW_MS, source });
+        const otp = code || (ctx.creds.totp ? totp(ctx.creds.totp) : "");
+        if (!otp) {
+          throw new GatewayError("attention", "该账号开启了两步验证：填写 2FA 密钥可全自动登录，或输入一次验证码", { needCode: true });
+        }
+        data = await finishTwoFactor(ctx, temp, otp);
+      }
     } else {
       if (!this.canLogin(ctx)) throw new GatewayError("attention", "未保存邮箱和密码，无法自动登录");
+      source = "password";
       const input = ctx.creds.turnstile;
       const answer = typeof input === "string" ? input.trim() : "";
       ctx.rememberSecrets?.(answer);
@@ -346,9 +420,10 @@ export const sub2api = {
       }
     }
     adopt(ctx, data);
+    ctx.session.source = source;
     if (ctx.clearPending) ctx.clearPending();
     else ctx.takePending(); // Legacy contexts consume on read and have no clear hook.
-    ctx.note("login", true, "账号密码登录成功");
+    ctx.note("login", true, source === "telegram" ? "Telegram 授权登录成功" : "账号密码登录成功");
   },
 
   async refresh(ctx) {

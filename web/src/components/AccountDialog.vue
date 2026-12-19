@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import BaseModal from "./BaseModal.vue";
 import Icon from "./Icon.vue";
-import { post, put } from "../api.js";
+import { post, put, telegramStart } from "../api.js";
 import { state, replaceAccount, toast } from "../state.js";
 import { requestVerification } from "../verification.js";
 import { GATEWAY_LABEL, hostOf } from "../format.js";
@@ -26,11 +26,16 @@ const form = reactive({
   userId: props.account?.userId || "",
   accessToken: "",
   refreshToken: "",
+  telegramAuth: "",
   scheduleEnabled: props.account ? Boolean(props.account.schedule?.enabled) : true,
   time: props.account?.schedule?.time || "08:05",
   jitter: props.account?.schedule?.jitter ?? 10,
 });
 const showPassword = ref(false);
+const showTelegramAuth = ref(false);
+const startingTelegram = ref(false);
+const submittingTelegram = ref(false);
+const telegramHint = ref(null);
 const tokens = reactive({
   accessToken: { visible: false, saved: "", loading: false, request: 0 },
   refreshToken: { visible: false, saved: "", loading: false, request: 0 },
@@ -91,9 +96,33 @@ watch(result, async (value) => {
 const site = computed(() => state.sites.find((item) => item.id === form.siteId) || null);
 const gateway = computed(() => site.value?.gateway || "sub2api");
 const has = computed(() => current.value?.has || {});
+const showTelegramSection = computed(() => gateway.value === "sub2api" && site.value?.info?.telegram?.enabled !== false);
+const usingTelegramAuth = computed(() => showTelegramSection.value && form.authMode === "token" && Boolean(form.telegramAuth.trim()));
 const groups = computed(() => ["sub2api", "newapi"].map((id) => ({
   id, label: GATEWAY_LABEL[id], sites: state.sites.filter((item) => item.gateway === id),
 })).filter((group) => group.sites.length));
+
+function clearTelegramInput() {
+  form.telegramAuth = "";
+  showTelegramAuth.value = false;
+  telegramHint.value = null;
+}
+
+async function startTelegramAuth() {
+  if (startingTelegram.value || saving.value || !stillCurrent()) return;
+  if (!form.siteId) { toast("请先选择站点", "warning"); return; }
+  startingTelegram.value = true;
+  try {
+    const data = await telegramStart(form.siteId);
+    if (!stillCurrent()) return;
+    telegramHint.value = { returnTo: data.returnTo || "", botUsername: data.botUsername || "" };
+    if (data.authUrl) window.open(data.authUrl, "_blank", "noopener,noreferrer");
+  } catch (error) {
+    toast(error.message || "无法获取 Telegram 授权链接", "danger");
+  } finally {
+    startingTelegram.value = false;
+  }
+}
 
 let operation;
 const invalidated = ref(false);
@@ -108,6 +137,7 @@ const liveAccount = computed(() => current.value && state.accounts.find((account
 let expectedBinding = current.value ? accountBinding(current.value) : null;
 function invalidate() {
   clearTokenDisplays();
+  clearTelegramInput();
   invalidated.value = true;
   operation?.abort();
   result.value = { ok: false, message: "账号信息或站点已改变，请关闭此窗口后重新打开账号", account: current.value };
@@ -120,8 +150,9 @@ function stillCurrent() {
 watch(() => current.value ? accountBinding(liveAccount.value) : null, (binding) => {
   if (current.value && (!binding || binding !== expectedBinding)) invalidate();
 }, { flush: "sync", immediate: true });
-onBeforeUnmount(() => { operation?.abort(); clearTokenDisplays(); });
+onBeforeUnmount(() => { operation?.abort(); clearTokenDisplays(); clearTelegramInput(); });
 watch(() => [form.siteId, form.authMode, form.username, form.userId], clearTokenDisplays, { flush: "sync" });
+watch(() => form.authMode, () => { clearTelegramInput(); }, { flush: "sync" });
 // Credentials belong to the selected site; switching sites must not carry them over.
 watch(() => form.siteId, () => {
   if (editing.value) return;
@@ -131,9 +162,10 @@ watch(() => form.siteId, () => {
   form.userId = "";
   form.accessToken = "";
   form.refreshToken = "";
+  clearTelegramInput();
 }, { flush: "sync" });
-watch(() => state.meta?.authed, (authed) => { if (authed === false) clearTokenDisplays(); }, { flush: "sync" });
-watch(() => [form.siteId, form.authMode, form.username, form.password, form.totp, form.userId, form.accessToken, form.refreshToken], () => {
+watch(() => state.meta?.authed, (authed) => { if (authed === false) { clearTokenDisplays(); clearTelegramInput(); } }, { flush: "sync" });
+watch(() => [form.siteId, form.authMode, form.username, form.password, form.totp, form.userId, form.accessToken, form.refreshToken, form.telegramAuth], () => {
   operation?.abort();
   if (!invalidated.value) result.value = null;
 }, { flush: "sync" });
@@ -148,7 +180,7 @@ const savedToken = computed(() => editing.value && Boolean(has.value.accessToken
 // Both credential sets are submitted together; a token-only account must never be
 // stored as a password account just because the password tab stayed selected.
 function resolvedAuthMode() {
-
+  if (usingTelegramAuth.value) return "token";
   const typedPassword = Boolean(form.password);
   const typedToken = Boolean(form.accessToken.trim() || form.refreshToken.trim());
   const password = typedPassword || savedPassword.value;
@@ -177,8 +209,12 @@ function payload() {
     const userId = String(form.userId).trim();
     if (userId) body.userId = userId;
   }
-  if (form.accessToken.trim()) body.accessToken = form.accessToken.trim();
-  if (form.refreshToken.trim()) body.refreshToken = form.refreshToken.trim();
+  if (usingTelegramAuth.value) {
+    body.telegramAuth = form.telegramAuth.trim();
+  } else {
+    if (form.accessToken.trim()) body.accessToken = form.accessToken.trim();
+    if (form.refreshToken.trim()) body.refreshToken = form.refreshToken.trim();
+  }
   return body;
 }
 
@@ -186,12 +222,16 @@ async function save() {
   if (saving.value || !stillCurrent()) return;
   if (!form.siteId) { toast("请先选择站点", "warning"); return; }
   const retryVerification = editing.value && result.value?.ok === false;
+  let input = payload();
+  if (retryVerification) input.verify = true;
+  // Clear the pasted one-shot Telegram callback BEFORE arming `operation` so
+  // the sync input watcher neither aborts this save nor clears a later error banner.
+  submittingTelegram.value = Boolean(input.telegramAuth);
+  if (form.telegramAuth) form.telegramAuth = "";
   result.value = null;
   saving.value = true;
   const controller = new AbortController();
   operation = controller;
-  let input = payload();
-  if (retryVerification) input.verify = true;
   const operationSite = structuredClone({ baseUrl: site.value?.baseUrl, info: { turnstileSiteKey: site.value?.info?.turnstileSiteKey } });
   try {
     while (!controller.signal.aborted && stillCurrent()) {
@@ -238,12 +278,14 @@ async function save() {
     }
   } finally {
     delete input.turnstile;
+    delete input.telegramAuth;
+    submittingTelegram.value = false;
     if (operation === controller) operation = null;
     saving.value = false;
   }
 }
 
-function closeDialog() { operation?.abort(); clearTokenDisplays(); emit("close"); }
+function closeDialog() { operation?.abort(); clearTokenDisplays(); clearTelegramInput(); emit("close"); }
 
 async function removeTotp() {
   if (!editing.value || !stillCurrent()) return;
@@ -363,19 +405,51 @@ async function removeTotp() {
       </template>
 
       <template v-else>
+        <section v-if="showTelegramSection" class="form-section">
+          <div class="section-title"><Icon name="login" />Telegram 授权</div>
+          <div class="input-row">
+            <button class="btn" type="button" :disabled="startingTelegram || saving || invalidated" @click="startTelegramAuth">
+              <Icon :name="startingTelegram ? 'loader' : 'login'" />{{ startingTelegram ? "正在获取授权链接…" : "打开 Telegram 授权" }}
+            </button>
+          </div>
+          <span class="hint">
+            1. 点击按钮在新标签页完成 Telegram 授权；2. 授权后页面会停留在站点地址且地址栏包含 <code>tgAuthResult=...</code>；3. 复制整条地址栏粘贴到下方并保存，面板会直接换取专属令牌并自动续期。
+          </span>
+          <span v-if="telegramHint?.returnTo" class="hint mono">授权返回页：{{ telegramHint.returnTo }}</span>
+          <div class="field">
+            <label for="acc-tg-auth">粘贴授权后的完整地址</label>
+            <div class="input-wrap">
+              <input
+                id="acc-tg-auth"
+                v-model="form.telegramAuth"
+                class="input mono"
+                :type="showTelegramAuth ? 'text' : 'password'"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="粘贴授权后包含 tgAuthResult=... 的完整网址"
+              />
+              <button class="icon-btn" type="button" :aria-label="showTelegramAuth ? '隐藏 Telegram 授权结果' : '显示 Telegram 授权结果'" @click="showTelegramAuth = !showTelegramAuth">
+                <Icon :name="showTelegramAuth ? 'eyeOff' : 'eye'" />
+              </button>
+            </div>
+            <span class="hint">授权结果仅用于本次换取令牌，不会保存到磁盘或日志中。</span>
+          </div>
+        </section>
+
         <div class="field">
           <label for="acc-at2">Access Token</label>
           <div class="input-wrap">
-            <input id="acc-at2" :value="tokens.accessToken.saved || form.accessToken" class="input mono" :type="tokens.accessToken.visible ? 'text' : 'password'" autocomplete="off" spellcheck="false" :placeholder="keep('accessToken') || 'auth_token，可带 Bearer 前缀'" @input="tokenInput('accessToken', $event)" />
-            <button class="icon-btn" type="button" :aria-label="tokens.accessToken.visible ? '隐藏 Access Token' : '显示 Access Token'" @click="toggleToken('accessToken')"><Icon :name="tokens.accessToken.loading ? 'loader' : tokens.accessToken.visible ? 'eyeOff' : 'eye'" /></button>
+            <input id="acc-at2" :value="tokens.accessToken.saved || form.accessToken" class="input mono" :type="tokens.accessToken.visible ? 'text' : 'password'" autocomplete="off" spellcheck="false" :disabled="usingTelegramAuth || submittingTelegram" :placeholder="(usingTelegramAuth || submittingTelegram) ? '将由 Telegram 授权自动换取' : (keep('accessToken') || 'auth_token，可带 Bearer 前缀')" @input="tokenInput('accessToken', $event)" />
+            <button class="icon-btn" type="button" :disabled="usingTelegramAuth || submittingTelegram" :aria-label="tokens.accessToken.visible ? '隐藏 Access Token' : '显示 Access Token'" @click="toggleToken('accessToken')"><Icon :name="tokens.accessToken.loading ? 'loader' : tokens.accessToken.visible ? 'eyeOff' : 'eye'" /></button>
           </div>
         </div>
         <div class="field">
           <label for="acc-rt">Refresh Token</label>
           <div class="input-wrap">
-            <input id="acc-rt" :value="tokens.refreshToken.saved || form.refreshToken" class="input mono" :type="tokens.refreshToken.visible ? 'text' : 'password'" autocomplete="off" spellcheck="false" :placeholder="keep('refreshToken') || 'refresh_token（推荐填写）'" @input="tokenInput('refreshToken', $event)" />
-            <button class="icon-btn" type="button" :aria-label="tokens.refreshToken.visible ? '隐藏 Refresh Token' : '显示 Refresh Token'" @click="toggleToken('refreshToken')"><Icon :name="tokens.refreshToken.loading ? 'loader' : tokens.refreshToken.visible ? 'eyeOff' : 'eye'" /></button>
+            <input id="acc-rt" :value="tokens.refreshToken.saved || form.refreshToken" class="input mono" :type="tokens.refreshToken.visible ? 'text' : 'password'" autocomplete="off" spellcheck="false" :disabled="usingTelegramAuth || submittingTelegram" :placeholder="(usingTelegramAuth || submittingTelegram) ? '将由 Telegram 授权自动换取' : (keep('refreshToken') || 'refresh_token（推荐填写）')" @input="tokenInput('refreshToken', $event)" />
+            <button class="icon-btn" type="button" :disabled="usingTelegramAuth || submittingTelegram" :aria-label="tokens.refreshToken.visible ? '隐藏 Refresh Token' : '显示 Refresh Token'" @click="toggleToken('refreshToken')"><Icon :name="tokens.refreshToken.loading ? 'loader' : tokens.refreshToken.visible ? 'eyeOff' : 'eye'" /></button>
           </div>
+          <span v-if="usingTelegramAuth || submittingTelegram" class="hint">已填写 Telegram 授权结果，保存时会忽略手动令牌并由服务端换取全新令牌对。</span>
         </div>
       </template>
 
