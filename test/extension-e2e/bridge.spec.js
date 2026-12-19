@@ -2,7 +2,7 @@ import { test, expect, chromium } from "@playwright/test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createApp } from "../server/index.js";
+import { createApp } from "../../server/index.js";
 
 // Hosted-only browser fixture: the installed production manifest is unchanged.
 // CDP triggers the real toolbar action/activeTab grant, not a forged worker message.

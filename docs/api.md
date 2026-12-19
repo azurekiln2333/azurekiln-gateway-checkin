@@ -395,6 +395,6 @@ Web controller 的请求恰有九字段：`version,panelOrigin,pageNonce,request
 
 New API 的 `powEnabled` 与已识别 `powMode` 决定是否获取 `GET /api/user/pow/challenge?action=checkin`。服务端在原 CookieJar/用户会话上取得新 `challenge_id,prefix,difficulty`，用有界 worker 计算 `SHA-256(TextEncoder(prefix + 八位小写十六进制nonce))` 前导零位证明，再向唯一签到 POST 附加 `pow_challenge` / `pow_nonce` 和当次可选 `turnstile`。本地操作期限从 challenge GET 前开始，不捏造上游 TTL；每个挑战最多一次 POST。签到 callback 的 auth 失败不强制重登录或自动重跑挑战/POST；不确定结果只查状态，下一次显式操作另取新挑战。
 
-`e2e/runanytime-checkin.spec.js` 的五个场景覆盖真实构建页面、面板 HTTP/Engine/适配器和真实有界 PoW worker，只有上游响应及扩展最终回传为 synthetic；独立 WebCrypto 校验实际 proof，断言初始请求、login A/checkin B、取消/新 C、Cookie 会话保持及临时操作零 Store.save/live/disk 变化。它们不证明已安装扩展或真实 Cloudflare 用户完成。安装版双批准测试另行验收；真实用户挑战与跨 IP/会话接受仍未验收。
+`test/e2e/runanytime-checkin.spec.js` 的五个场景覆盖真实构建页面、面板 HTTP/Engine/适配器和真实有界 PoW worker，只有上游响应及扩展最终回传为 synthetic；独立 WebCrypto 校验实际 proof，断言初始请求、login A/checkin B、取消/新 C、Cookie 会话保持及临时操作零 Store.save/live/disk 变化。它们不证明已安装扩展或真实 Cloudflare 用户完成。安装版双批准测试另行验收；真实用户挑战与跨 IP/会话接受仍未验收。
 
 适配器只将会话交给服务端内存和加密存储；前端和公共 API 不接收上游登录/刷新令牌或 Cookie。

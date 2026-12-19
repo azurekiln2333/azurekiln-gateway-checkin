@@ -2,7 +2,7 @@ import { test as base, expect } from "@playwright/test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createApp } from "../server/index.js";
+import { createApp } from "../../server/index.js";
 
 // Real panel HTTP/routes/Store/Engine/adapters and built Vue UI. Only upstream
 // responses and the extension's final postMessage are synthetic; no real widget

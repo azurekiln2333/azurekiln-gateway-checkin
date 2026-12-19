@@ -1,6 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { PASSWORD, TOTP_SECRET, UPSTREAMS } from "./test-data.js";
-import { totp } from "../server/totp.js";
+import { totp } from "../../server/totp.js";
 import { accountCard, addSite, addSub2Account, closeAccountDialog } from "./helpers.js";
 
 // The account dialog only offers Cancel and Save since 2026-12-13, so the two
