@@ -33,14 +33,31 @@ export class ExtensionController {
     return tab.id;
   }
 
-  async inject(tabId, func, { documentId, args = [], world = "ISOLATED" } = {}) {
+  /** Firefox MV3 results/ports carry no documentId: bind a per-document injected ID instead. */
+  async inject(tabId, func, { documentId, args = [], world = "ISOLATED", frameTarget = false, verifyIdentity = true } = {}) {
+    const native = Boolean(documentId && !documentId.startsWith("ff:"));
     const results = await this.api.scripting.executeScript({
-      target: documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] }, world, func, args,
+      target: native ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] }, world, func, args,
     });
-    if (results.length !== 1 || results[0].frameId !== 0 || !results[0].documentId || !results[0].result) throw fixedError("PAGE_CHANGED");
+    if (results.length !== 1 || results[0].frameId !== 0 || !results[0].result) throw fixedError("PAGE_CHANGED");
     const item = results[0];
-    if (documentId && item.documentId !== documentId) throw fixedError("PAGE_CHANGED");
-    return { value: item.result, identity: { tabId, frameId: 0, documentId: item.documentId, url: item.result.url } };
+    if (documentId && item.documentId && item.documentId !== documentId) throw fixedError("PAGE_CHANGED");
+    if (item.documentId) {
+      return { value: item.result, identity: { tabId, frameId: 0, documentId: item.documentId, url: item.result.url } };
+    }
+    // Firefox: no native documentIds. frameTarget pins injections to frame 0 of
+    // the approved tab; a missing/blank injected identity is never accepted.
+    if (!frameTarget) throw fixedError("PAGE_CHANGED");
+    if (verifyIdentity) {
+      if (typeof item.result.docId !== "string" || !item.result.docId) throw fixedError("PAGE_CHANGED");
+      const observed = `ff:${item.result.docId}`;
+      if (documentId && documentId !== observed) throw fixedError("PAGE_CHANGED");
+      return { value: item.result, identity: { tabId, frameId: 0, documentId: observed, url: item.result.url } };
+    }
+    // The MAIN-world widget reports neither url nor identity: approve("upstream")
+    // and run() verify the exact injected document immediately before it.
+    if (!documentId) throw fixedError("PAGE_CHANGED");
+    return { value: item.result, identity: { tabId, frameId: 0, documentId, url: "" } };
   }
 
   async inspect() {
@@ -50,7 +67,7 @@ export class ExtensionController {
     const operation = this.operation;
     const entry = this.broker.snapshot();
     if (entry?.popupTabId === tabId) {
-      const { identity } = await this.inject(tabId, readDocument);
+      const { identity } = await this.inject(tabId, readDocument, { frameTarget: true });
       if (!this.current(operation)) throw fixedError("SESSION_LOST");
       const url = new URL(identity.url);
       if (url.origin !== entry.request.siteOrigin || url.pathname !== UPSTREAMS[url.origin]?.loginPath) throw fixedError("WRONG_PAGE");
@@ -58,8 +75,9 @@ export class ExtensionController {
       this.review = { id: this.nonce(), type: "upstream", identity, request: entry.request, operation };
     } else {
       if (entry) return { type: "busy", request: entry.request, expiresAt: entry.expiresAt };
-      const { value, identity } = await this.inject(tabId, readPanelRequest);
+      const { value, identity } = await this.inject(tabId, readPanelRequest, { frameTarget: true });
       if (this.operation) throw fixedError("SESSION_LOST");
+      if (!value || typeof value !== "object") throw fixedError("PAGE_CHANGED");
       const request = normalizeRequest(value.request);
       if (new URL(identity.url).origin !== request.panelOrigin) throw fixedError("WRONG_PAGE");
       this.review = { id: this.nonce(), type: "panel", identity, request };
@@ -72,8 +90,8 @@ export class ExtensionController {
     this.review = null; // Approval messages cannot replay after any await.
     if (!review || review.id !== reviewId || review.type !== type || await this.activeTab() !== review.identity.tabId) throw fixedError("PAGE_CHANGED");
     if (type === "panel") {
-      const { value, identity } = await this.inject(review.identity.tabId, readPanelRequest, { documentId: review.identity.documentId });
-      if (this.operation || identity.url !== review.identity.url
+      const { value, identity } = await this.inject(review.identity.tabId, readPanelRequest, { documentId: review.identity.documentId, frameTarget: true });
+      if (this.operation || !value || identity.url !== review.identity.url
           || JSON.stringify(normalizeRequest(value.request)) !== JSON.stringify(review.request)) throw fixedError("PAGE_CHANGED");
       const operation = { entry: this.broker.begin({ panel: identity, request: review.request, userGesture: true }), port: null, timer: null, closed: false };
       this.operation = operation;
@@ -81,8 +99,14 @@ export class ExtensionController {
       let stage = "panel-connect-injection";
       try {
         operation.timer = this.setTimer(() => { void this.cancel("EXPIRED", operation); }, Math.max(0, entry.expiresAt - this.now()));
+        // Chrome binds the native documentId; Firefox additionally checks the
+        // per-document injected ID it observes this isolated world generated.
+        const fallbackDocId = identity.documentId.startsWith("ff:") ? identity.documentId.slice(3) : undefined;
+        const panelArgs = fallbackDocId
+          ? { request: entry.request, expiresAt: entry.expiresAt, expectedDocId: fallbackDocId }
+          : { request: entry.request, expiresAt: entry.expiresAt };
         const connected = await this.inject(identity.tabId, connectPanel, { documentId: identity.documentId,
-          args: [{ request: entry.request, expiresAt: entry.expiresAt }] });
+          frameTarget: true, args: [panelArgs] });
         stage = "panel-current-operation";
         if (!this.current(operation)) throw fixedError("SESSION_LOST");
         stage = "panel-injected-identity";
@@ -110,7 +134,7 @@ export class ExtensionController {
     }
     const operation = review.operation;
     if (!this.current(operation)) throw fixedError("SESSION_LOST");
-    const { identity } = await this.inject(review.identity.tabId, readDocument, { documentId: review.identity.documentId });
+    const { identity } = await this.inject(review.identity.tabId, readDocument, { documentId: review.identity.documentId, frameTarget: true });
     if (!this.current(operation) || identity.url !== review.identity.url) throw fixedError("PAGE_CHANGED");
     operation.entry = this.broker.arm({ upstream: identity, userGesture: true });
     // Only this operation receives the MAIN result; popup UI never sees tokens.
@@ -125,7 +149,15 @@ export class ExtensionController {
     const identity = { tabId: sender?.tab?.id, documentId: sender?.documentId, frameId: sender?.frameId, url: sender?.url };
     let stage = "panel-port-current-operation";
     try {
-      if (!this.current(operation) || operation.port || port.name !== `gc-verification-panel:${entry.request.requestNonce}`) throw fixedError("SESSION_LOST");
+      if (!this.current(operation) || operation.port) throw fixedError("SESSION_LOST");
+      const expectedPortName = `gc-verification-panel:${entry.request.requestNonce}`;
+      if (entry.panel.documentId.startsWith("ff:")) {
+        // Firefox ports carry no documentId: the exact port name proves the
+        // connected isolated world is the approved panel document instance.
+        const rawDocId = entry.panel.documentId.slice(3);
+        if (port.name !== `${expectedPortName}:${rawDocId}`) throw fixedError("SESSION_LOST");
+        if (!identity.documentId) identity.documentId = entry.panel.documentId;
+      } else if (port.name !== expectedPortName) throw fixedError("SESSION_LOST");
       stage = "panel-port-sender-identity";
       this.broker.assertPanel(identity, entry.request.pageNonce, entry.request.requestNonce);
     } catch { diagnostic(stage); port.disconnect(); return; }
@@ -151,7 +183,14 @@ export class ExtensionController {
     const { entry } = operation;
     let value;
     try {
+      if (entry.upstream.documentId.startsWith("ff:")) {
+        // Re-verify the injected per-document identity immediately before the
+        // MAIN-world widget: a same-origin reload must not render into it.
+        const fresh = await this.inject(entry.upstream.tabId, readDocument, { documentId: entry.upstream.documentId, frameTarget: true });
+        if (fresh.identity.documentId !== entry.upstream.documentId || fresh.identity.url !== entry.upstream.origin + entry.upstream.path) throw fixedError("PAGE_CHANGED");
+      }
       const injected = await this.inject(entry.upstream.tabId, runOwnedWidget, { world: "MAIN", documentId: entry.upstream.documentId,
+        frameTarget: true, verifyIdentity: false,
         args: [{ siteKey: entry.request.siteKey, requestNonce: entry.request.requestNonce, expiresAt: entry.expiresAt }] });
       value = injected.value;
       if (!this.current(operation)) {
@@ -200,7 +239,10 @@ export class ExtensionController {
       try { port.disconnect(); } catch { /* Already disconnected. */ }
     }
     if (entry.upstream) {
-      await this.api.scripting.executeScript({ target: { tabId: entry.upstream.tabId, documentIds: [entry.upstream.documentId] },
+      const target = entry.upstream.documentId.startsWith("ff:")
+        ? { tabId: entry.upstream.tabId, frameIds: [0] }
+        : { tabId: entry.upstream.tabId, documentIds: [entry.upstream.documentId] };
+      await this.api.scripting.executeScript({ target,
         world: "ISOLATED", func: cancelOwnedWidget, args: [entry.request.requestNonce] }).catch(() => {});
     }
     if (Number.isInteger(entry.popupTabId)) await this.api.tabs.remove(entry.popupTabId).catch(() => {});

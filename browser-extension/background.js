@@ -1,2 +1,3 @@
 import { installWorker } from "./worker.js";
-installWorker(chrome);
+// Firefox exposes WebExtension APIs on `browser` and keeps `chrome` as an alias.
+installWorker(globalThis.browser || globalThis.chrome);
