@@ -222,16 +222,16 @@ async function save() {
   if (saving.value || !stillCurrent()) return;
   if (!form.siteId) { toast("请先选择站点", "warning"); return; }
   const retryVerification = editing.value && result.value?.ok === false;
+  let input = payload();
+  if (retryVerification) input.verify = true;
+  // Clear the pasted one-shot Telegram callback BEFORE arming `operation` so
+  // the sync input watcher neither aborts this save nor clears a later error banner.
+  submittingTelegram.value = Boolean(input.telegramAuth);
+  if (form.telegramAuth) form.telegramAuth = "";
   result.value = null;
   saving.value = true;
   const controller = new AbortController();
   operation = controller;
-  let input = payload();
-  if (retryVerification) input.verify = true;
-  // Clear the pasted one-shot Telegram callback before awaiting the request so
-  // the sync input watcher cannot wipe an error banner set after the response.
-  submittingTelegram.value = Boolean(input.telegramAuth);
-  if (form.telegramAuth) form.telegramAuth = "";
   const operationSite = structuredClone({ baseUrl: site.value?.baseUrl, info: { turnstileSiteKey: site.value?.info?.turnstileSiteKey } });
   try {
     while (!controller.signal.aborted && stillCurrent()) {
