@@ -14,7 +14,7 @@ import { normalizeTotpSecret } from "./totp.js";
 import { GatewayError } from "./gateways/common.js";
 import { NotificationService } from "./notifications.js";
 import { EphemeralSessions } from "./ephemeral-sessions.js";
-import { ClusterService, ClusterError, CLUSTER_MAX_BODY, isPlainObject } from "./cluster.js";
+import { ClusterService, ClusterError, CLUSTER_MAX_BODY, isPlainObject, stripPrototypeKeys } from "./cluster.js";
 
 const VERSION = "2.0.0";
 const MAX_BODY = 64 * 1024;
@@ -194,7 +194,7 @@ export function createApp(options = {}) {
       authed: isAuthed(req),
       renewAheadMinutes: config.renewAheadMinutes,
     };
-    if (cluster) result.cluster = cluster.meta();
+    if (cluster && result.authed === true) result.cluster = cluster.meta();
     if (trustedMode) {
       const context = trustedContexts.get(req) || null;
       const principal = context?.principal || null;
@@ -218,7 +218,8 @@ export function createApp(options = {}) {
       });
     }
     if (result.cluster) {
-      // Cluster status is public metadata; only a legacy administrator may change it.
+      // Only an authenticated caller sees cluster metadata; an authenticated legacy
+      // administrator may additionally change it.
       const context = trustedMode ? trustedContexts.get(req) || null : null;
       const canManage = trustedMode
         ? Boolean(context && context.selectedWorkspaceId === "legacy"
@@ -825,6 +826,14 @@ export function createApp(options = {}) {
   async function handleClusterInternal(req, res, url) {
     if (!cluster) return send(res, 404, { error: { code: "NOT_FOUND", message: "接口不存在" } });
     const method = req.method || "GET";
+    const remoteIp = req.socket?.remoteAddress || "unknown";
+    if (cluster.isRateLimited(remoteIp)) {
+      return send(res, 429, { error: { code: "RATE_LIMITED", message: "认证失败次数过多，请稍后重试" } });
+    }
+    const rejectAuth = async () => {
+      await cluster.recordAuthFailure(remoteIp);
+      return send(res, 401, { error: { code: "CLUSTER_AUTH_FAILED", message: "集群签名校验失败" } });
+    };
     const raw = [];
     let size = 0;
     if (method !== "GET" && method !== "HEAD") {
@@ -842,18 +851,22 @@ export function createApp(options = {}) {
       return send(res, 401, { error: { code: "CLUSTER_AUTH_REQUIRED", message: "集群尚未设置共享密钥" } });
     }
     const verdict = cluster.verifySignature(req.headers, method, url.pathname, rawBody);
-    if (!verdict.ok) {
-      return send(res, 401, { error: { code: "CLUSTER_AUTH_FAILED", message: "集群签名校验失败" } });
-    }
+    if (!verdict.ok) return rejectAuth();
     let body = {};
     if (rawBody.length) {
       try {
         const parsed = JSON.parse(rawBody.toString("utf8"));
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-        body = parsed;
+        body = stripPrototypeKeys(parsed);
       } catch {
         return send(res, 400, { error: { code: "BAD_REQUEST", message: "请求体必须是 JSON 对象" } });
       }
+    }
+    // The signature proves possession of the shared secret; the body identity must
+    // still match the signing node so a peer cannot speak for another node.
+    if (method !== "GET" && body.nodeId !== undefined && body.nodeId !== verdict.nodeId) {
+      await cluster.recordAuthFailure(remoteIp);
+      return send(res, 403, { error: { code: "NODE_IDENTITY_MISMATCH", message: "请求体节点身份与签名不一致" } });
     }
     try {
       if (method === "POST" && url.pathname === "/api/cluster/internal/join") {
@@ -869,7 +882,7 @@ export function createApp(options = {}) {
         return send(res, 200, await cluster.handlePush(body, verdict.nodeId));
       }
       if (method === "POST" && url.pathname === "/api/cluster/internal/execute-checkin") {
-        return send(res, 200, await cluster.handleExecuteCheckin(body));
+        return send(res, 200, await cluster.handleExecuteCheckin(body, verdict.nodeId));
       }
       return send(res, 404, { error: { code: "NOT_FOUND", message: "接口不存在" } });
     } catch (error) {
@@ -887,7 +900,8 @@ export function createApp(options = {}) {
       const service = requireCluster();
       try {
         const { cluster: view, generatedSecret } = await service.update(body);
-        return generatedSecret ? { cluster: view, generatedSecret } : { cluster: view };
+        // ClusterDialog applies the response directly, so the view stays flat.
+        return generatedSecret ? { ...view, generatedSecret } : { ...view };
       } catch (error) { throw clusterError(error); }
     }],
     ["POST", /^\/api\/cluster\/peers$/, async (req, res, body) => {

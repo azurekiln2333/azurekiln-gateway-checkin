@@ -20,6 +20,12 @@ const SEEN_LIMIT = 2048;
 const HKDF_SALT = "gateway-checkin-cluster-sync-v1";
 const HKDF_INFO = "gateway-checkin-cluster-sync-v1";
 const NODE_ID_PATTERN = /^[A-Za-z0-9_.-]{3,80}$/;
+const NONCE_PATTERN = /^[0-9a-f]{16,64}$/i;
+const MIN_CLUSTER_SECRET = 24;
+const MAX_CLUSTER_SECRET = 1024;
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT_MAX_FAILURES = 30;
+const RATE_LIMIT_BACKOFF_MS = 150;
 const SECRET_PREFIX = "enc:v1:";
 const NOTIFICATION_SECRET_FIELDS = ["url", "headers", "botToken", "chatId", "deviceKey"];
 
@@ -76,6 +82,29 @@ function epoch(value) {
 function secretFingerprint(value) {
   if (typeof value !== "string" || !value) return "";
   return crypto.createHash("sha256").update(value, "utf8").digest("hex").slice(0, 32);
+}
+
+/** Strip prototype-polluting keys from untrusted inbound JSON before use. */
+export function stripPrototypeKeys(value) {
+  if (Array.isArray(value)) {
+    for (const item of value) stripPrototypeKeys(item);
+    return value;
+  }
+  if (!isPlainObject(value)) return value;
+  for (const key of Object.keys(value)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      delete value[key];
+      continue;
+    }
+    stripPrototypeKeys(value[key]);
+  }
+  return value;
+}
+
+/** Manual cluster secrets must be strong, printable, and bounded. */
+function validClusterSecret(value) {
+  return typeof value === "string" && value.length >= MIN_CLUSTER_SECRET && value.length <= MAX_CLUSTER_SECRET
+    && /[\u0021-\u007e]/.test(value) && !/[\u0000-\u0020\u007f]/.test(value);
 }
 
 function laterIso(left, right) {
@@ -551,6 +580,9 @@ export class ClusterService {
     if (this.env.selfUrl) {
       try { this.doc.selfUrl = normalizeClusterUrl(this.env.selfUrl, { allowPath: true }); } catch { /* keep the stored URL */ }
     }
+    this.lastSyncAt = "";
+    this.lastSyncError = "";
+    this.authFailures = new Map();
     this.#syncSettings();
     if (typeof store.onCommit === "function") {
       this.unsubscribe = store.onCommit((meta) => this.#handleLocalCommit(meta));
@@ -724,10 +756,24 @@ export class ClusterService {
       peers,
       peerCount: peers.length,
       onlinePeerCount: peers.filter((peer) => peer.status === "online").length,
+      stateDigest: this.digest(),
+      lastSyncAt: this.lastSyncAt || null,
+      lastSyncError: this.lastSyncError || "",
+      siteCount: this.store.sites.length,
+      accountCount: this.store.accounts.length,
     };
   }
 
-  /** Compact metadata attached to GET /api/state. */
+  #recordSyncSuccess() {
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = "";
+  }
+
+  #recordSyncFailure(error) {
+    this.lastSyncError = error?.message || String(error || "");
+  }
+
+  /** Compact metadata; the router only attaches it for authenticated callers. */
   meta() {
     const view = this.view();
     return {
@@ -747,14 +793,20 @@ export class ClusterService {
     return Buffer.from(crypto.hkdfSync("sha256", Buffer.from(secret, "utf8"), HKDF_SALT, HKDF_INFO, 32));
   }
 
+  #signingPayload(method, pathname, timestampText, nonce, digest) {
+    return `${method.toUpperCase()}\n${pathname}\n${timestampText}\n${nonce}\n${digest}`;
+  }
+
   signHeaders(method, pathname, bodyText, timestamp = Date.now()) {
     const secret = this.secretValue();
     const timestampText = String(timestamp);
+    const nonce = crypto.randomBytes(16).toString("hex");
     const digest = crypto.createHash("sha256").update(bodyText || "").digest("hex");
-    const payload = `${method.toUpperCase()}\n${pathname}\n${timestampText}\n${digest}`;
+    const payload = this.#signingPayload(method, pathname, timestampText, nonce, digest);
     return {
       "X-Cluster-Node-Id": this.doc.nodeId,
       "X-Cluster-Timestamp": timestampText,
+      "X-Cluster-Nonce": nonce,
       "X-Cluster-Signature": crypto.createHmac("sha256", secret).update(payload).digest("hex"),
     };
   }
@@ -767,19 +819,21 @@ export class ClusterService {
     };
     const nodeId = read("x-cluster-node-id");
     const timestampText = read("x-cluster-timestamp");
+    const nonce = read("x-cluster-nonce");
     const signature = read("x-cluster-signature");
-    if (!nodeId || !timestampText || !signature) return { ok: false, nodeId, reason: "missing" };
+    if (!nodeId || !timestampText || !nonce || !signature) return { ok: false, nodeId, reason: "missing" };
     if (!NODE_ID_PATTERN.test(nodeId)) return { ok: false, nodeId, reason: "node" };
-    if (!/^\d{10,16}$/.test(timestampText)) return { ok: false, nodeId, reason: "timestamp" };
+    if (!timestampText.length || !/^\d{10,16}$/.test(timestampText)) return { ok: false, nodeId, reason: "timestamp" };
+    if (!NONCE_PATTERN.test(nonce)) return { ok: false, nodeId, reason: "nonce" };
     const timestamp = Number(timestampText);
     if (!Number.isFinite(timestamp) || Math.abs(now - timestamp) > windowMs) return { ok: false, nodeId, reason: "stale" };
     const secret = this.secretValue();
     if (!secret) return { ok: false, nodeId, reason: "disabled" };
     const digest = crypto.createHash("sha256").update(rawBody || Buffer.alloc(0)).digest("hex");
-    const payload = `${method.toUpperCase()}\n${pathname}\n${timestampText}\n${digest}`;
+    const payload = this.#signingPayload(method, pathname, timestampText, nonce, digest);
     const expected = crypto.createHmac("sha256", secret).update(payload).digest("hex");
     if (!constantTimeEqual(expected, signature)) return { ok: false, nodeId, reason: "signature" };
-    const seenKey = `${nodeId}\n${signature}`;
+    const seenKey = `${nodeId}\n${nonce}`;
     if (this.seen.has(seenKey) && now - this.seen.get(seenKey) < windowMs) {
       return { ok: false, nodeId, reason: "replay" };
     }
@@ -790,15 +844,50 @@ export class ClusterService {
     return { ok: true, nodeId };
   }
 
-  #encryptPayload(payload) {
+  /**
+   * Sliding-window limiter for failed internal authentication per source IP.
+   * Failures stay recorded for the window so sustained brute force is slowed.
+   */
+  isRateLimited(ip, now = Date.now()) {
+    const entry = this.authFailures.get(String(ip || "unknown"));
+    if (!entry) return false;
+    if (now - entry.firstAt >= RATE_LIMIT_WINDOW_MS) {
+      this.authFailures.delete(String(ip || "unknown"));
+      return false;
+    }
+    return entry.count > RATE_LIMIT_MAX_FAILURES;
+  }
+
+  async recordAuthFailure(ip, now = Date.now()) {
+    const key = String(ip || "unknown");
+    const entry = this.authFailures.get(key);
+    if (!entry || now - entry.firstAt >= RATE_LIMIT_WINDOW_MS) {
+      this.authFailures.set(key, { firstAt: now, count: 1 });
+    } else {
+      entry.count += 1;
+    }
+    if (this.authFailures.size > SEEN_LIMIT) {
+      for (const [existing, record] of this.authFailures) {
+        if (now - record.firstAt >= RATE_LIMIT_WINDOW_MS) this.authFailures.delete(existing);
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_BACKOFF_MS));
+  }
+
+  #aadFor(nodeId) {
+    return Buffer.from(`${nodeId}:${HKDF_INFO}`, "utf8");
+  }
+
+  #encryptPayload(payload, senderNodeId) {
     const key = this.syncKey();
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    cipher.setAAD(this.#aadFor(senderNodeId));
     const body = Buffer.concat([cipher.update(JSON.stringify(payload), "utf8"), cipher.final()]);
     return { v: 1, iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: body.toString("base64") };
   }
 
-  #decryptPayload(envelope) {
+  #decryptPayload(envelope, expectedNodeId) {
     if (!isPlainObject(envelope) || envelope.v !== 1 || typeof envelope.iv !== "string"
       || typeof envelope.tag !== "string" || typeof envelope.data !== "string") {
       throw new ClusterError(400, "INVALID_SYNC_PAYLOAD", "同步载荷格式不正确");
@@ -811,6 +900,7 @@ export class ClusterService {
       if (iv.length !== 12 || tag.length !== 16) throw new Error("bad envelope");
       const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
       decipher.setAuthTag(tag);
+      decipher.setAAD(this.#aadFor(expectedNodeId));
       return JSON.parse(Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8"));
     } catch (error) {
       if (error instanceof ClusterError) throw error;
@@ -891,12 +981,13 @@ export class ClusterService {
       nodeName: this.doc.nodeName,
       role: this.role(),
       digest: this.digest(),
-      state: this.#encryptPayload(plain),
+      state: this.#encryptPayload(plain, this.doc.nodeId),
     };
   }
 
-  #openSyncEnvelope(envelope) {
-    return this.#sealedFromSync(this.#decryptPayload(envelope.state));
+  /** Decrypt an inbound envelope, binding AAD to the authenticated sender identity. */
+  #openSyncEnvelope(envelope, senderNodeId) {
+    return this.#sealedFromSync(this.#decryptPayload(envelope.state, senderNodeId));
   }
 
   /** Business digest of this node's live state, including current core-node config. */
@@ -922,17 +1013,19 @@ export class ClusterService {
   }
 
   async handleJoin(body, nodeId) {
-    void nodeId;
     this.requireEnabled();
+    if (!NODE_ID_PATTERN.test(String(nodeId || "")) || nodeId === this.doc.nodeId) {
+      throw new ClusterError(400, "INVALID_NODE", "节点身份不正确");
+    }
     if (!isPlainObject(body) || !NODE_ID_PATTERN.test(String(body.nodeId || "")) || body.nodeId === this.doc.nodeId) {
       throw new ClusterError(400, "INVALID_NODE", "节点身份不正确");
+    }
+    if (body.nodeId !== nodeId) {
+      throw new ClusterError(403, "NODE_IDENTITY_MISMATCH", "请求体节点身份与签名不一致");
     }
     const url = normalizeClusterUrl(body.url || "", { allowPath: true });
     if (body.name !== undefined && body.name !== null && !validName(body.name)) {
       throw new ClusterError(400, "INVALID_NODE", "节点名称不正确");
-    }
-    if (!constantTimeEqual(String(body.clusterSecret || ""), this.secretValue())) {
-      throw new ClusterError(403, "CLUSTER_AUTH_FAILED", "集群共享密钥不正确");
     }
     const incomingNodeId = body.nodeId;
     const existing = this.doc.peers.find((peer) => peer.nodeId === incomingNodeId);
@@ -949,8 +1042,14 @@ export class ClusterService {
     this.#syncSettings();
     this.#peerState(peer.nodeId);
     let merged = false;
-    if (isPlainObject(body.state)) {
-      merged = await this.#mergeRemote(this.#openSyncEnvelope(body));
+    try {
+      if (isPlainObject(body.state)) {
+        merged = await this.#mergeRemote(this.#openSyncEnvelope(body, incomingNodeId));
+      }
+      this.#recordSyncSuccess();
+    } catch (error) {
+      this.#recordSyncFailure(error);
+      throw error;
     }
     return {
       nodeId: this.doc.nodeId, nodeName: this.doc.nodeName, role: this.role(),
@@ -959,14 +1058,24 @@ export class ClusterService {
     };
   }
 
+  #requireBoundPeer(nodeId) {
+    const peer = this.doc.peers.find((item) => item.nodeId === nodeId && item.enabled !== false);
+    if (!peer) throw new ClusterError(403, "PEER_UNKNOWN", "节点尚未绑定或已停用");
+    return peer;
+  }
+
   handleHeartbeat(body, nodeId) {
     this.requireEnabled();
-    const peer = this.doc.peers.find((item) => item.nodeId === nodeId);
-    if (!peer) throw new ClusterError(403, "PEER_UNKNOWN", "节点尚未绑定");
-    if (isPlainObject(body) && validName(body.name) && body.name !== peer.name) {
-      peer.name = body.name;
-      this.#saveDoc();
-      this.#syncSettings();
+    const peer = this.#requireBoundPeer(nodeId);
+    if (isPlainObject(body)) {
+      if (body.nodeId !== undefined && body.nodeId !== nodeId) {
+        throw new ClusterError(403, "NODE_IDENTITY_MISMATCH", "请求体节点身份与签名不一致");
+      }
+      if (validName(body.name) && body.name !== peer.name) {
+        peer.name = body.name;
+        this.#saveDoc();
+        this.#syncSettings();
+      }
     }
     const state = this.#peerState(peer.nodeId);
     state.status = "online";
@@ -983,19 +1092,26 @@ export class ClusterService {
 
   handleSnapshot(nodeId) {
     this.requireEnabled();
-    if (!this.doc.peers.some((item) => item.nodeId === nodeId)) {
-      throw new ClusterError(403, "PEER_UNKNOWN", "节点尚未绑定");
-    }
+    this.#requireBoundPeer(nodeId);
     return { nodeId: this.doc.nodeId, digest: this.digest(), state: this.#syncEnvelope() };
   }
 
   async handlePush(envelope, nodeId) {
     this.requireEnabled();
-    if (!this.doc.peers.some((item) => item.nodeId === nodeId)) {
-      throw new ClusterError(403, "PEER_UNKNOWN", "节点尚未绑定");
+    this.#requireBoundPeer(nodeId);
+    if (!isPlainObject(envelope)) throw new ClusterError(400, "INVALID_REQUEST", "同步载荷格式不正确");
+    if (envelope.nodeId !== undefined && envelope.nodeId !== nodeId) {
+      throw new ClusterError(403, "NODE_IDENTITY_MISMATCH", "请求体节点身份与签名不一致");
     }
     const remoteDigest = typeof envelope?.digest === "string" ? envelope.digest : "";
-    const merged = await this.#mergeRemote(this.#openSyncEnvelope(envelope));
+    let merged;
+    try {
+      merged = await this.#mergeRemote(this.#openSyncEnvelope(envelope, nodeId));
+      this.#recordSyncSuccess();
+    } catch (error) {
+      this.#recordSyncFailure(error);
+      throw error;
+    }
     const digest = this.digest();
     return {
       nodeId: this.doc.nodeId, role: this.role(),
@@ -1004,8 +1120,9 @@ export class ClusterService {
     };
   }
 
-  async handleExecuteCheckin(body) {
+  async handleExecuteCheckin(body, nodeId) {
     this.requireEnabled();
+    this.#requireBoundPeer(nodeId);
     if (this.role() === "standby") throw new ClusterError(409, "NOT_CHECKIN_CORE", "当前节点不是签到核心机");
     if (!this.engine) throw new ClusterError(503, "ENGINE_UNAVAILABLE", "签到引擎不可用");
     if (!isPlainObject(body)) throw new ClusterError(400, "INVALID_REQUEST", "请求格式不正确");
@@ -1131,6 +1248,10 @@ export class ClusterService {
     const text = await response.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    // Redirects leak signed headers to whatever the peer points at next.
+    if (response.status >= 300 && response.status < 400) {
+      throw new ClusterError(502, "PEER_REDIRECT_FORBIDDEN", "对端节点返回重定向，已拒绝跟随");
+    }
     if (response.status === 401 || response.status === 403) {
       throw new ClusterError(502, "CLUSTER_AUTH_FAILED", data?.error?.message || "集群认证失败");
     }
@@ -1189,7 +1310,8 @@ export class ClusterService {
           state.siteCount = this.store.sites.length;
           state.accountCount = this.store.accounts.length;
           state.synced = typeof reply?.digest === "string" && reply.digest === this.digest();
-          if (!state.synced) {
+          if (state.synced) this.#recordSyncSuccess();
+          else {
             void this.#pullFrom(peer).catch((error) => {
               state.lastError = error.message;
               state.synced = false;
@@ -1201,6 +1323,7 @@ export class ClusterService {
           state.status = "offline";
           state.synced = false;
           state.lastError = error.message;
+          this.#recordSyncFailure(error);
           return { nodeId: peer.nodeId, ok: false, code: error.code || "PEER_ERROR", message: error.message };
         }
       }));
@@ -1219,7 +1342,7 @@ export class ClusterService {
       if (!isPlainObject(reply) || !isPlainObject(reply.state)) {
         throw new ClusterError(502, "INVALID_SNAPSHOT", "节点快照格式不正确");
       }
-      const merged = await this.#mergeRemote(this.#openSyncEnvelope(reply.state));
+      const merged = await this.#mergeRemote(this.#openSyncEnvelope(reply.state, peer.nodeId));
       const now = new Date().toISOString();
       const currentDigest = this.digest();
       state.status = "online";
@@ -1229,6 +1352,7 @@ export class ClusterService {
       state.siteCount = this.store.sites.length;
       state.accountCount = this.store.accounts.length;
       state.synced = typeof reply.digest === "string" && reply.digest === currentDigest;
+      if (state.synced) this.#recordSyncSuccess();
       if (pushBack && typeof reply.digest === "string" && reply.digest !== currentDigest) {
         try {
           const answer = await this.#request(peer, "POST", "/api/cluster/internal/push", this.#syncEnvelope(), {
@@ -1236,14 +1360,18 @@ export class ClusterService {
           });
           this.#absorbCore(answer);
           state.synced = typeof answer?.digest === "string" && answer.digest === this.digest();
-          if (state.synced) state.lastSyncAt = new Date().toISOString();
-        } catch { /* the next heartbeat retries */ }
+          if (state.synced) {
+            state.lastSyncAt = new Date().toISOString();
+            this.#recordSyncSuccess();
+          }
+        } catch (error) { this.#recordSyncFailure(error); /* the next heartbeat retries */ }
       }
       return { nodeId: peer.nodeId, ok: true, synced: state.synced, merged, digest: reply.digest || "" };
     } catch (error) {
       state.status = "offline";
       state.synced = false;
       state.lastError = error.message;
+      this.#recordSyncFailure(error);
       throw error;
     }
   }
@@ -1280,26 +1408,37 @@ export class ClusterService {
         this.#absorbCore(reply);
         const remoteDigest = typeof reply?.digest === "string" ? reply.digest : "";
         state.synced = Boolean(remoteDigest) && remoteDigest === this.digest();
+        if (state.synced) this.#recordSyncSuccess();
         if ((remoteDigest && remoteDigest !== this.digest()) || previous === "offline") {
           // Fetch anything missed while offline, merge, then push our own changes back.
-          const pulled = await this.#pullFrom(peer, { pushBack: false }).catch(() => null);
+          const pulled = await this.#pullFrom(peer, { pushBack: false }).catch((error) => {
+            this.#recordSyncFailure(error);
+            return null;
+          });
           if (pulled) {
             const after = this.digest();
             const needsPush = previous === "offline" || remoteDigest !== after || pulled.digest !== after;
             if (needsPush) {
               const answer = await this.#request(peer, "POST", "/api/cluster/internal/push", this.#syncEnvelope(), {
                 timeoutMs: Math.max(DEFAULT_TIMEOUT_MS, this.doc.heartbeatIntervalMs * 2),
-              }).catch(() => null);
+              }).catch((error) => {
+                this.#recordSyncFailure(error);
+                return null;
+              });
               if (answer) this.#absorbCore(answer);
               if (typeof answer?.digest === "string") {
                 state.synced = answer.digest === this.digest();
-                if (state.synced) state.lastSyncAt = new Date().toISOString();
+                if (state.synced) {
+                  state.lastSyncAt = new Date().toISOString();
+                  this.#recordSyncSuccess();
+                }
               } else {
                 state.synced = false;
               }
             } else {
               state.synced = true;
               state.lastSyncAt = new Date().toISOString();
+              this.#recordSyncSuccess();
             }
           }
         }
@@ -1309,6 +1448,7 @@ export class ClusterService {
         state.status = "offline";
         state.synced = false;
         state.lastError = error.message;
+        this.#recordSyncFailure(error);
         return { nodeId: peer.nodeId, ok: false, status: "offline", code: error.code || "PEER_ERROR", message: error.message };
       }
     })));
@@ -1334,6 +1474,7 @@ export class ClusterService {
         }
         if (failure) {
           state.lastError = failure.message;
+          this.#recordSyncFailure(failure);
           return { nodeId: peer.nodeId, ok: false, synced: false, merged: pulled.merged,
             code: failure.code || "PEER_ERROR", message: failure.message };
         }
@@ -1343,12 +1484,14 @@ export class ClusterService {
         state.status = "online";
         state.lastSeenAt = state.lastSyncAt;
         state.lastError = "";
+        this.#recordSyncSuccess();
         return { nodeId: peer.nodeId, ok: true, synced: state.synced, merged: pulled.merged };
       } catch (error) {
         const state = this.#peerState(peer.nodeId);
         state.status = "offline";
         state.synced = false;
         state.lastError = error.message;
+        this.#recordSyncFailure(error);
         return { nodeId: peer.nodeId, ok: false, code: error.code || "PEER_ERROR", message: error.message };
       }
     }));
@@ -1428,9 +1571,8 @@ export class ClusterService {
       generatedSecret = crypto.randomBytes(32).toString("base64url");
       next.secret = this.box.seal(generatedSecret);
     } else if (patch.clusterSecret !== undefined && patch.clusterSecret !== "") {
-      if (typeof patch.clusterSecret !== "string" || patch.clusterSecret.length < 16 || patch.clusterSecret.length > 1024
-        || /[\u0000-\u001f\u007f]/.test(patch.clusterSecret)) {
-        throw new ClusterError(400, "BAD_REQUEST", "集群密钥至少 16 个字符");
+      if (!validClusterSecret(patch.clusterSecret)) {
+        throw new ClusterError(400, "BAD_REQUEST", `集群密钥需为 ${MIN_CLUSTER_SECRET}–${MAX_CLUSTER_SECRET} 个非空白字符`);
       }
       next.secret = this.box.seal(patch.clusterSecret);
     }
@@ -1453,9 +1595,8 @@ export class ClusterService {
       throw new ClusterError(400, "BAD_REQUEST", "节点名称格式不正确");
     }
     if (body.clusterSecret !== undefined && body.clusterSecret !== "") {
-      if (typeof body.clusterSecret !== "string" || body.clusterSecret.length < 16 || body.clusterSecret.length > 1024
-        || /[\u0000-\u001f\u007f]/.test(body.clusterSecret)) {
-        throw new ClusterError(400, "BAD_REQUEST", "集群密钥至少 16 个字符");
+      if (!validClusterSecret(body.clusterSecret)) {
+        throw new ClusterError(400, "BAD_REQUEST", `集群密钥需为 ${MIN_CLUSTER_SECRET}–${MAX_CLUSTER_SECRET} 个非空白字符`);
       }
       const current = this.secretValue();
       if (current && !constantTimeEqual(current, body.clusterSecret)) {
@@ -1476,12 +1617,15 @@ export class ClusterService {
     const envelope = this.#syncEnvelope();
     let reply;
     try {
+      // The shared secret authenticates the handshake through the HMAC headers;
+      // it is never placed in the request body in plaintext.
       reply = await this.#request({ nodeId: "handshake", url }, "POST", "/api/cluster/internal/join", {
         nodeId: this.doc.nodeId, nodeName: this.doc.nodeName, url: this.doc.selfUrl,
-        clusterSecret: secret, state: envelope.state, digest: envelope.digest,
+        state: envelope.state, digest: envelope.digest,
       }, { timeoutMs: DEFAULT_TIMEOUT_MS });
     } catch (error) {
-      if (error.code === "CLUSTER_AUTH_FAILED" || error.code === "PEER_ERROR" || error.code === "BAD_REQUEST") {
+      if (error.code === "CLUSTER_AUTH_FAILED" || error.code === "PEER_ERROR" || error.code === "BAD_REQUEST"
+        || error.code === "PEER_REDIRECT_FORBIDDEN") {
         throw new ClusterError(502, "CLUSTER_HANDSHAKE_FAILED", error.message);
       }
       throw error;
@@ -1504,7 +1648,7 @@ export class ClusterService {
         throw new ClusterError(502, "CLUSTER_HANDSHAKE_FAILED", "对端节点身份不一致");
       }
       reply.state.nodeId = reply.nodeId;
-      await this.#mergeRemote(this.#openSyncEnvelope(reply.state));
+      await this.#mergeRemote(this.#openSyncEnvelope(reply.state, reply.nodeId));
     }
     this.#saveDoc();
     this.#syncSettings();
