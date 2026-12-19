@@ -14,7 +14,7 @@ docker compose up -d
 docker compose logs -f gateway-checkin
 ```
 
-只有 `docker-compose.yml` 时，`docker compose up -d` 会按需拉取并启动应用和 Watchtower；显式 `pull` 可在创建容器前检查镜像可用性。打开 `http://127.0.0.1:21831`。应用以非 root 用户运行，状态与自动生成的加密密钥保存在 `/data`。
+只有 `docker-compose.yml` 时，`docker compose up -d` 会按需拉取并启动单个应用容器；显式 `pull` 可在创建容器前检查镜像可用性。打开 `http://127.0.0.1:21831`。应用以非 root 用户运行，状态与自动生成的加密密钥保存在 `/data`。
 
 ### 为拉取版安装人机验证扩展
 
@@ -43,20 +43,13 @@ Write-Output "扩展说明：$(Join-Path $extension 'README.md')"
 
 ## 源码构建部署
 
-在完整源码目录运行，不能单独使用 override：
+`docker-compose.yml` 已内置本地源码构建配置段（默认注释）。在完整源码目录中，注释掉默认的 `image: ${GATEWAY_IMAGE:-...}` 行并取消「方式二：本地源码构建」的 5 行注释后运行：
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+docker compose up -d --build
 ```
 
-默认构建 `gateway-checkin:local`，`pull_policy: build` 使用本目录的 `Dockerfile`。应用更新标签固定为 `false`，Watchtower 带 `auto-update` profile，默认不会启动；不要添加 `--profile auto-update` 或设置 `COMPOSE_PROFILES=auto-update` 来部署构建版。重建与运行时都继续挂载原来的 `gateway-data:/data`，不会切换为新的宿主机绑定目录。
-
-从拉取版切换时，已运行的 Watchtower 不会因增加 profile 自动退出，先停止它，再执行双文件命令：
-
-```sh
-docker compose stop watchtower
-docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
-```
+默认构建 `gateway-checkin:local`，`pull_policy: build` 使用本目录的 `Dockerfile`。重建与运行时都继续挂载原来的 `gateway-data:/data`，不会切换为新的宿主机绑定目录。
 
 只有前端构建阶段安装 npm 开发依赖；最终应用镜像不复制 `node_modules`、Playwright 或浏览器内核。人机验证辅助扩展使用用户已安装的浏览器，不向服务器镜像引入 Chromium/Electron。
 
@@ -157,13 +150,13 @@ OIDC_ADMIN_SUBJECTS=replace-with-exact-admin-sub
 2. 在 `.env` 中设置强 `ADMIN_PASSWORD`，设 `OIDC_ENABLED=false`，并移除或更正已失效的 `OIDC_*`、`PUBLIC_URL` 和 `AUTH_MODE` 初始化配置。
 3. 使用原 Compose 项目名和数据卷重建应用容器。用密码登录 `legacy`，重新配置并验证 SSO，再决定是否关闭密码入口。
 
-Compose 将环境配置传入应用容器；源码构建 override 继承同一配置。修改 `.env` 后重建应用容器：
+Compose 将环境配置传入应用容器。修改 `.env` 后重建应用容器：
 
 ```sh
 docker compose up -d --force-recreate gateway-checkin
 ```
 
-源码构建部署继续使用前述两个 `-f` 参数。保留原 `gateway-data:/data`、Compose 项目名和加密密钥；工作区注册表及所有用户数据都保存在该持久卷中。服务重启后恢复各用户已启用的定时任务，无需保持浏览器登录。登录会话保存在服务端内存，重启后重新登录。Client Secret 仅在可信的 HTTPS 后台或私有 `.env` 中填写，不写入公开日志；`.env` 中包含字面 `$` 的值用单引号包裹。
+保留原 `gateway-data:/data`、Compose 项目名和加密密钥；工作区注册表及所有用户数据都保存在该持久卷中。服务重启后恢复各用户已启用的定时任务，无需保持浏览器登录。登录会话保存在服务端内存，重启后重新登录。Client Secret 仅在可信的 HTTPS 后台或私有 `.env` 中填写，不写入公开日志；`.env` 中包含字面 `$` 的值用单引号包裹。
 
 ## 环境变量
 
@@ -191,30 +184,19 @@ docker compose up -d --force-recreate gateway-checkin
 | `OIDC_ADMIN_ROLE_CLAIM` / `OIDC_ADMIN_ROLE_VALUES` | 空 | 明确的已签名 ID Token 管理员声明映射；允许值逗号分隔 |
 | `AUTH_SESSION_TTL_MS` | `43200000` | 面板登录会话有效期，毫秒，默认 12 小时 |
 | `AUTH_TRANSACTION_TTL_MS` | `600000` | 单次 OIDC 登录事务有效期，毫秒，默认 10 分钟 |
-| `GATEWAY_AUTO_UPDATE` | `true` | 拉取版应用是否允许自动更新；构建版固定 `false` |
-| `GATEWAY_WATCHTOWER_SCOPE` | `azurekiln-gateway-checkin` | 本应用与其 Watchtower 共用的独立 scope |
-| `WATCHTOWER_IMAGE` | `nickfedor/watchtower:1.23.2` | 固定版本的自动更新器 |
-| `WATCHTOWER_RESTART` | `unless-stopped` | 更新器重启策略 |
-| `WATCHTOWER_POLL_INTERVAL` | `600` | 更新检查间隔，秒 |
-| `WATCHTOWER_CLEANUP` | `true` | 更新后清理旧镜像 |
-| `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker socket 的宿主机路径 |
 
-容器 `HOST=0.0.0.0`、`DATA_DIR=/data` 由配置固定，避免端口不可达或数据写出持久卷。`RENEW_AHEAD_MINUTES`、`RENEW_INTERVAL_MINUTES`、`REQUEST_TIMEOUT_MS` 可放入 `.env`，保留服务端原有范围与默认值。多实例使用不同的 Compose 项目名、容器名、端口和 `GATEWAY_WATCHTOWER_SCOPE`；升级已有部署时不要改变项目名，否则 Compose 会选择另一套项目数据卷。
+容器 `HOST=0.0.0.0`、`DATA_DIR=/data` 由配置固定，避免端口不可达或数据写出持久卷。`RENEW_AHEAD_MINUTES`、`RENEW_INTERVAL_MINUTES`、`REQUEST_TIMEOUT_MS` 及可选 `CLUSTER_*` 可放入 `.env`，保留服务端原有范围与默认值。多实例使用不同的 Compose 项目名、容器名和端口；升级已有部署时不要改变项目名，否则 Compose 会选择另一套项目数据卷。
 
-## Watchtower 范围与固定版本
+## 手动更新与固定版本
 
-`WATCHTOWER_LABEL_ENABLE` 在配置中固定为 `true`；只有应用带启用标签，更新器自身标签固定为 `false`。应用和更新器共用独立 scope，同时限定标签与 scope，避免管理主机上其他项目的容器。不要给无关容器使用本项目相同的 scope 与启用标签。
-
-Watchtower 需要访问 Docker socket，拥有较高主机权限，只在可信主机运行，不公开 Docker API。它会拉取新镜像并重建应用容器；提前备份持久卷。设 `GATEWAY_AUTO_UPDATE=false` 后重建应用可停止其自动更新资格，或用 `docker compose stop watchtower` 停止更新器。手动更新：
+镜像不内置自动更新容器；需要更新时手动拉取最新镜像并重建容器：
 
 ```sh
 docker compose pull gateway-checkin
 docker compose up -d gateway-checkin
 ```
 
-固定已发布镜像时在 `.env` 设置 `GATEWAY_IMAGE=ghcr.io/azurekiln2333/azurekiln-gateway-checkin@sha256:<实际digest>`，并设 `GATEWAY_AUTO_UPDATE=false`。使用真实发布记录里的 digest，不要照抄占位值。
-
-所参考的维护者正式版本是 [Watchtower v1.23.2](https://github.com/nicholas-fedor/watchtower/releases/tag/v1.23.2)（非预发布，2026-10-22 发布）。[维护者 Docker Hub tag 元数据](https://hub.docker.com/v2/repositories/nickfedor/watchtower/tags/1.23.2)确认该 tag 为 active，并提供 Linux amd64/arm64 等镜像；这不是对 Gateway 镜像发布状态的声明。
+固定已发布镜像时在 `.env` 设置 `GATEWAY_IMAGE=ghcr.io/azurekiln2333/azurekiln-gateway-checkin@sha256:<实际digest>`。使用真实发布记录里的 digest，不要照抄占位值。
 
 ## HTTPS 与远程访问
 
@@ -230,4 +212,4 @@ docker compose stop gateway-checkin
 docker compose up -d
 ```
 
-构建版使用同样的双 `-f` 参数停止或重启。`docker compose down` 停止并移除服务但保留命名卷；**不要加 `-v`**，它会删除账号状态和加密密钥。自动更新或手动重建均不应删除该卷。
+`docker compose down` 停止并移除服务但保留命名卷；**不要加 `-v`**，它会删除账号状态和加密密钥。重建或升级均不应删除该卷。
